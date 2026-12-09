@@ -20,7 +20,7 @@ classifiers = [
 dependencies = []  # only the standard library; needs KiCad 10's kicad-cli
 
 [project.urls]
-Homepage = "https://github.com/lumascet/boardatlas"
+Homepage = "https://github.com/fantana21/boardatlas"
 
 [project.scripts]
 boardatlas = "boardatlas.viewer:main"

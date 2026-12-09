@@ -5,7 +5,7 @@
   "description": "BoardAtlas page: schematic and board of a KiCad project, cross-probed. Filled with design data by the boardatlas command.",
   "author": "lumascet (https://github.com/lumascet)",
   "license": "MIT",
-  "homepage": "https://github.com/lumascet/boardatlas",
+  "homepage": "https://github.com/fantana21/boardatlas",
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build",

@@ -140,7 +140,7 @@ export function App() {
           Click a part or wire to find it on the other side · wheel to zoom · drag to pan · double-click to fit · Esc clears
         </span>
         <span className="max-md:ml-auto">
-          <a href="https://github.com/lumascet/boardatlas" target="_blank" rel="noreferrer"
+          <a href="https://github.com/fantana21/boardatlas" target="_blank" rel="noreferrer"
              className="hover:text-sky-600 dark:hover:text-sky-400" title="BoardAtlas on GitHub">
             BoardAtlas v{__VIEWER_VERSION__}
           </a>{" "}
