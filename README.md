@@ -7,6 +7,12 @@ Action.
 The file opens in any current browser with no server, no internet connection and no
 KiCad, so it can travel with a release, a review or a production hand-over.
 
+![BoardAtlas showing a schematic page and both board sides, with the net VSYS highlighted](docs/screenshot.png)
+
+*The RoyalBlue54L Feather by Lord's Boards, one of KiCad's demo projects (CERN-OHL-P v2).
+The net VSYS is selected: it is highlighted on its schematic page and on both board
+sides, and the inspector lists its pages and pads.*
+
 ## What is in the file
 
 - **Schematic and board** side by side (or stacked), each with its own pan and zoom.
@@ -20,7 +26,9 @@ KiCad, so it can travel with a release, a review or a production hand-over.
 - **BOM** grouped by value and part number. Clicking a line selects its parts; the BOM
   scrolls to whatever you select elsewhere.
 - **Board front and back**, rotatable in 90° steps, in three looks:
-  - **CAD:** KiCad's layer colours.
+  - **CAD:** KiCad's layer colours. **Layers** picks what is drawn: copper, solder
+    mask, fabrication, silkscreen, courtyard and board edge (fabrication, courtyard and
+    mask start hidden).
   - **Populated:** green soldermask, gold pads, white silkscreen and a body on every part.
   - **Rendered:** KiCad's ray-traced picture of each side. Parts without a 3D model get a
     simple stand-in body, sized from their IPC footprint name (`CAPC1005X06N` =
