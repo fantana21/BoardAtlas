@@ -83,17 +83,37 @@ _TOKENS = re.compile(r'\(|\)|"(?:[^"\\]|\\.)*"|[^\s()"]+')
 
 
 def parse_sexpr(text: str) -> list:
+    """The first s-expression in text, as nested lists of strings.
+
+    Some KiCad versions wrote a list without its opening parenthesis right after the
+    previous one ("(curved_edges no)filter_ratio 0.9)" in pad teardrop settings). KiCad
+    reads that as "(filter_ratio 0.9)", and so does this: a bare word directly after a
+    closing parenthesis, with no space between, opens a new list. Writers always put
+    whitespace there, so well-formed files read the same either way.
+    """
     stack: list[list] = [[]]
-    for tok in _TOKENS.findall(text):
+    after_close = -1  # end position of the last ")"
+    for m in _TOKENS.finditer(text):
+        tok = m.group(0)
         if tok == "(":
             stack.append([])
         elif tok == ")":
+            if len(stack) == 1:
+                line = text.count("\n", 0, m.start()) + 1
+                raise ValueError(f"unbalanced ')' in line {line}")
             node = stack.pop()
             stack[-1].append(node)
+            after_close = m.end()
+            continue
         elif tok[0] == '"':
             stack[-1].append(tok[1:-1].replace('\\"', '"').replace("\\\\", "\\"))
         else:
+            if m.start() == after_close:
+                stack.append([])  # the missing "(" (see above)
             stack[-1].append(tok)
+        after_close = -1
+    if len(stack) != 1 or not stack[0]:
+        raise ValueError("unclosed '(' at the end of the file" if len(stack) != 1 else "no s-expression found")
     return stack[0][0]
 
 
