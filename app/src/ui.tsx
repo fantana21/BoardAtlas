@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { usePref } from "./prefs";
 
 export function PaneHeader({ icon, title, children }: { icon: ReactNode; title: string; children?: ReactNode }) {
@@ -24,6 +24,43 @@ export function IconButton({ active, className, ...rest }: ButtonHTMLAttributes<
           : "text-zinc-600 hover:bg-zinc-200 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
       } ${className ?? ""}`}
     />
+  );
+}
+
+/** A header button that opens a small panel below it; a click elsewhere closes it. */
+export function Dropdown({ icon, label, title, children }: { icon: ReactNode; label: string; title: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [open]);
+  return (
+    <div ref={ref} className="relative">
+      <IconButton title={title} active={open} onClick={() => setOpen(!open)}>
+        {icon}
+        <span className="text-[11px] font-medium">{label}</span>
+      </IconButton>
+      {open && (
+        <div className="absolute top-full right-0 z-30 mt-1 min-w-44 rounded-lg border border-zinc-200 bg-white p-1 shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A row with a checkbox, for dropdown panels. */
+export function CheckRow({ checked, onChange, children }: { checked: boolean; onChange: (v: boolean) => void; children: ReactNode }) {
+  return (
+    <label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="accent-sky-600" />
+      {children}
+    </label>
   );
 }
 

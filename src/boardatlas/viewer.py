@@ -374,14 +374,22 @@ def assign_wire_nets(sheets: list[Sheet], pin_net: dict, net_names: set[str]) ->
 # --------------------------------------------------------------------------
 # Board
 # --------------------------------------------------------------------------
-def net_of(node: list) -> str | None:
+def net_of(node: list, numbers: dict[str, str]) -> str | None:
+    """The net name of a pad, track, via or zone. KiCad 10 writes (net "name"). Older versions
+    write (net 5 "name") on pads but only (net 5) on tracks, vias and zones, and list the
+    numbers once at the top of the file (numbers: number -> name)."""
     n = child(node, "net")
-    return n[-1] if n is not None and len(n) > 1 and isinstance(n[-1], str) else None
+    if n is None or len(n) < 2 or not isinstance(n[1], str):
+        return None
+    if len(n) > 2:
+        return n[2] if isinstance(n[2], str) else None
+    return numbers.get(n[1], n[1])
 
 
 def load_board(pcb: Path) -> dict:
     """Footprints with pads, front/back tracks, vias and zone outlines, in board mm."""
     b = parse_sexpr(pcb.read_text(encoding="utf-8"))
+    numbers = {n[1]: n[2] for n in children(b, "net") if len(n) > 2 and isinstance(n[2], str)}
     nets: dict[str, int] = {}
 
     def nid(name: str | None) -> int:
@@ -408,7 +416,7 @@ def load_board(pcb: Path) -> dict:
             layers = " ".join(child(p, "layers")[1:]) if child(p, "layers") else ""
             on = "FB" if "*.Cu" in layers or ("F.Cu" in layers and "B.Cu" in layers) else (
                 "B" if "B.Cu" in layers else "F")
-            net = net_of(p)
+            net = net_of(p, numbers)
             if net:
                 pad_net[(ref, p[1])] = net
             pads.append([nid(net), p[1], shape, r3(px), r3(py), r3(w), r3(h), round(ang, 1), on])
@@ -435,22 +443,22 @@ def load_board(pcb: Path) -> dict:
         layer = child(s, "layer")[1]
         if layer in ("F.Cu", "B.Cu"):
             (x1, y1), (x2, y2) = xy(child(s, "start")), xy(child(s, "end"))
-            tracks.append([nid(net_of(s)), layer[0], r3(x1), r3(y1), r3(x2), r3(y2), r3(float(child(s, "width")[1]))])
+            tracks.append([nid(net_of(s, numbers)), layer[0], r3(x1), r3(y1), r3(x2), r3(y2), r3(float(child(s, "width")[1]))])
     for a in children(b, "arc"):
         layer = child(a, "layer")[1]
         if layer in ("F.Cu", "B.Cu"):
             p1, pm, p2 = xy(child(a, "start")), xy(child(a, "mid")), xy(child(a, "end"))
             w = r3(float(child(a, "width")[1]))
             for q1, q2 in ((p1, pm), (pm, p2)):  # coarse, good enough for highlighting
-                tracks.append([nid(net_of(a)), layer[0], r3(q1[0]), r3(q1[1]), r3(q2[0]), r3(q2[1]), w])
+                tracks.append([nid(net_of(a, numbers)), layer[0], r3(q1[0]), r3(q1[1]), r3(q2[0]), r3(q2[1]), w])
     vias = []
     for v in children(b, "via"):
         x, y = xy(child(v, "at"))
-        vias.append([nid(net_of(v)), r3(x), r3(y), r3(float(child(v, "size")[1]))])
+        vias.append([nid(net_of(v, numbers)), r3(x), r3(y), r3(float(child(v, "size")[1]))])
     zones = []  # the poured copper as filled (with clearances), front and back only
     for z in children(b, "zone"):
         layers = [child(z, "layer")[1]] if child(z, "layer") else list(child(z, "layers")[1:]) if child(z, "layers") else []
-        net = nid(net_of(z) or (child(z, "net_name") or [None, None])[1])
+        net = nid(net_of(z, numbers) or (child(z, "net_name") or [None, None])[1])
         for fill in children(z, "filled_polygon"):
             layer = child(fill, "layer")[1] if child(fill, "layer") else (layers[0] if layers else "")
             if layer in ("F.Cu", "B.Cu"):
@@ -526,14 +534,33 @@ def board_outline(b: list) -> list[list[tuple[float, float]]]:
     return loops
 
 
-def board_svg(cli: KiCadCli, pcb: Path, side: str, tmp: Path) -> tuple[str, float, float]:
-    out = tmp / f"board_{side}.svg"
-    cli("pcb", "export", "svg", "--mode-single", "--page-size-mode", "1", "--exclude-drawing-sheet",
-        "--drill-shape-opt", "2", "-l", f"{side}.Cu,{side}.SilkS,{side}.Fab,Edge.Cuts", "-o", str(out), str(pcb), quiet=True)
-    text = out.read_text(encoding="utf-8")
-    text = text.replace("fill:#FFFFFF", "fill:#0B0D10")  # drill holes: dark instead of white
-    vb = re.search(r'viewBox="([\d.\s-]+)"', text).group(1).split()
-    return text, float(vb[2]), float(vb[3])
+# The CAD look's layers, bottom to top: (key in the page, KiCad layer, file name suffix that
+# kicad-cli's --mode-multi gives it). The page stacks the ones switched on in its layer filter.
+CAD_LAYERS = [("cu", "{s}.Cu", "{s}_Cu"), ("mask", "{s}.Mask", "{s}_Mask"), ("fab", "{s}.Fab", "{s}_Fab"),
+              ("silk", "{s}.SilkS", "{s}_Silkscreen"), ("crtyd", "{s}.CrtYd", "{s}_Courtyard"),
+              ("edge", "Edge.Cuts", "Edge_Cuts")]
+
+
+def board_layer_svgs(cli: KiCadCli, pcb: Path, side: str, tmp: Path) -> tuple[list[tuple[str, str]], float, float]:
+    """The CAD layers of one side, each as its own SVG in KiCad's colours, all on the same page
+    (one kicad-cli call): ([(key, svg text)], page width, page height)."""
+    out = tmp / f"cad_{side}"
+    out.mkdir()
+    cli("pcb", "export", "svg", "--mode-multi", "--page-size-mode", "1", "--exclude-drawing-sheet",
+        "--drill-shape-opt", "2", "-l", ",".join(layer.format(s=side) for _, layer, _ in CAD_LAYERS),
+        "-o", str(out), str(pcb), quiet=True)
+    layers, size = [], (0.0, 0.0)
+    for key, _, suffix in CAD_LAYERS:
+        found = [f for f in out.glob("*.svg") if f.stem.endswith("-" + suffix.format(s=side))]
+        if not found:
+            continue
+        text = found[0].read_text(encoding="utf-8").replace("fill:#FFFFFF", "fill:#0B0D10")  # holes: dark
+        vb = re.search(r'viewBox="([\d.\s-]+)"', text).group(1).split()
+        size = (float(vb[2]), float(vb[3]))
+        layers.append((key, text))
+    if not layers:
+        sys.exit(f"kicad-cli wrote no board layers for side {side}")
+    return layers, size[0], size[1]
 
 
 # Populated look (2D): classic green soldermask, ENIG (gold) pads, white silkscreen.
@@ -836,9 +863,11 @@ def main() -> None:
             svgs.append(gz64(text))
         sides, renders, images = {}, {}, []
         for side in ("F", "B"):
-            text, w, h = board_svg(cli, pcb, side, tmp)
-            sides[side] = {"svg": len(svgs), "w": w, "h": h}
-            svgs.append(gz64(text))
+            layers, w, h = board_layer_svgs(cli, pcb, side, tmp)
+            sides[side] = {"layers": [], "w": w, "h": h}
+            for key, text in layers:
+                sides[side]["layers"].append([key, len(svgs)])
+                svgs.append(gz64(text))
             sides[side]["real"] = len(svgs)
             svgs.append(gz64(realistic_svg(cli, pcb, side, board["outline"], tmp)))
         if not args.no_render:

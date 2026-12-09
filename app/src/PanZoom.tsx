@@ -79,6 +79,8 @@ export function PanZoom(p: Props) {
   const [settled, setSettled] = useState<View>({ z: 0, x: 0, y: 0 });
   const live = useRef<View>(settled); // what the user sees right now
   const size = useRef({ w: 0, h: 0 });
+  // still showing the fitted overview (no zoom, pan or focus since): refit when the size changes
+  const fitted = useRef(true);
   const maxZoom = p.maxZoom ?? 30;
   const rot = ((p.rotation ?? 0) % 360 + 360) % 360;
   const mirror = !!p.mirror;
@@ -155,7 +157,10 @@ export function PanZoom(p: Props) {
     },
     [rot, L, p.w, p.h, maxZoom, setLive],
   );
-  const fitAll = useCallback(() => fitTo(p.fitBox ?? [0, 0, p.w, p.h]), [fitTo, p.fitBox, p.w, p.h]);
+  const fitAll = useCallback(() => {
+    fitTo(p.fitBox ?? [0, 0, p.w, p.h]);
+    fitted.current = true;
+  }, [fitTo, p.fitBox, p.w, p.h]);
   useImperativeHandle(p.handle, () => ({
     fit: fitAll,
     view: () => {
@@ -166,6 +171,7 @@ export function PanZoom(p: Props) {
       const { w: W, h: H } = size.current;
       if (!W) return;
       const [ex, ey] = L.fwd(c[0] - p.w / 2, c[1] - p.h / 2);
+      fitted.current = false;
       setLive({ z, x: W / 2 - ex * z, y: H / 2 - ey * z }, immediate, true);
     },
   }), [fitAll, L, p.w, p.h, setLive]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -177,7 +183,7 @@ export function PanZoom(p: Props) {
       const W = el.clientWidth, H = el.clientHeight;
       const old = size.current;
       size.current = { w: W, h: H };
-      if (!old.w || !live.current.z) fitAll();
+      if (!old.w || !live.current.z || fitted.current) fitAll();
       else {
         const v = live.current;
         setLive({ ...v, x: v.x + (W - old.w) / 2, y: v.y + (H - old.h) / 2 }, true);
@@ -193,7 +199,10 @@ export function PanZoom(p: Props) {
   }, [p.fitKey, mirror, rot]);
 
   useEffect(() => {
-    if (p.focus) fitTo(p.focus.box, 1);
+    if (p.focus) {
+      fitTo(p.focus.box, 1);
+      fitted.current = false;
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.focus?.seq]);
 
@@ -206,6 +215,7 @@ export function PanZoom(p: Props) {
       const cx = e.clientX - r.left, cy = e.clientY - r.top;
       const v = live.current;
       const z = Math.min(maxZoom, Math.max(0.05, v.z * Math.exp(-e.deltaY * 0.0015)));
+      fitted.current = false;
       setLive({ z, x: cx - ((cx - v.x) / v.z) * z, y: cy - ((cy - v.y) / v.z) * z });
     };
     el.addEventListener("wheel", onWheel, { passive: false });
@@ -294,6 +304,7 @@ export function PanZoom(p: Props) {
           if (!d.moved && Math.hypot(dx, dy) < 4) return;
           if (!d.moved) setCursor("grabbing");
           d.moved = true;
+          fitted.current = false;
           setLive({ ...live.current, x: d.vx + dx, y: d.vy + dy });
         } else if (p.hoverTest && settled.z) {
           // at most one hit test per frame

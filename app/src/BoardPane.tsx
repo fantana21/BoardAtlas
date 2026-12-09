@@ -1,10 +1,10 @@
-import { CircuitBoard, Link2, Maximize, RotateCw, SunDim } from "lucide-react";
+import { CircuitBoard, Layers, Link2, Maximize, RotateCw, SunDim } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { boxUnion, grow, renderedPicture, segDist, selectBoardNet, selectParts, svgUrl, type Box, type Footprint, type Model, type Pad, type Picture, type Selection, type Side } from "./data";
+import { boxUnion, CAD_LAYERS, grow, renderedPicture, segDist, selectBoardNet, selectParts, stackedSvgUrl, svgUrl, type Box, type Footprint, type Model, type Pad, type Picture, type Selection, type Side } from "./data";
 import { boxesOverlap, circlesPath, GridIndex, inBox, padsPath, polygonsPath, segmentsPath } from "./geom";
 import { PanZoom, uprightTransform, type Focus, type PanZoomHandle } from "./PanZoom";
 import { usePref } from "./prefs";
-import { IconButton, PaneHeader, Segmented, VectorToggle } from "./ui";
+import { CheckRow, Dropdown, IconButton, PaneHeader, Segmented, VectorToggle } from "./ui";
 
 export type BoardMode = "F" | "B" | "FB";
 // CAD: layer colours as in KiCad; real ("Populated"): board colours with part bodies; render: KiCad ray-traced picture
@@ -29,13 +29,22 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
   const hasRender = Object.keys(model.data.board.renders ?? {}).length > 0;
   const look: BoardLook = wanted === "render" && !hasRender ? "cad" : wanted;
   const wrap = useRef<HTMLDivElement>(null);
-  const [wide, setWide] = useState(true);
+  // front and back next to each other or one above the other: whichever shows the board larger
+  // (a wide board stacks, a tall one sits side by side), for the current rotation
+  const [row, setRow] = useState(true);
+  const bbox = model.data.board.bbox;
   useEffect(() => {
     const el = wrap.current!;
-    const ro = new ResizeObserver(() => setWide(el.clientWidth >= el.clientHeight));
+    const turned = rotation % 180 !== 0;
+    const bw = Math.max(turned ? bbox[3] - bbox[1] : bbox[2] - bbox[0], 1);
+    const bh = Math.max(turned ? bbox[2] - bbox[0] : bbox[3] - bbox[1], 1);
+    const ro = new ResizeObserver(() => {
+      const W = el.clientWidth, H = el.clientHeight;
+      setRow(Math.min(W / 2 / bw, H / bh) >= Math.min(W / bw, H / 2 / bh));
+    });
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [rotation, bbox]);
   const sides: Side[] = mode === "FB" ? ["F", "B"] : [mode];
   const handles = { F: useRef<PanZoomHandle>(null), B: useRef<PanZoomHandle>(null) };
   // locked: both sides keep the same zoom and the same board point in the middle; the back is
@@ -43,6 +52,11 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
   const [lock, setLock] = usePref<boolean>("boardLock", false);
   // dim: darken the board under the highlight, so only what is selected stands out
   const [dim, setDim] = usePref<boolean>("boardDim", false);
+  // the CAD look's layers that are shown (comma-separated keys, see CAD_LAYERS)
+  const [cadLayers, setCadLayers] = usePref<string>("boardLayers", CAD_LAYERS.filter((l) => l.on).map((l) => l.key).join(","));
+  const shownLayers = cadLayers.split(",");
+  const setLayer = (key: string, on: boolean) =>
+    setCadLayers(CAD_LAYERS.filter((l) => (l.key === key ? on : shownLayers.includes(l.key))).map((l) => l.key).join(","));
   const locked = lock && mode === "FB";
   const onView = (s: Side) =>
     locked ? (c: [number, number], z: number, immediate: boolean) => handles[s === "F" ? "B" : "F"].current?.follow(c, z, immediate) : undefined;
@@ -68,6 +82,15 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
             ...(hasRender ? [{ value: "render" as BoardLook, label: "Rendered", title: "KiCad ray-traced picture (3D models where the parts have them)" }] : []),
           ]}
         />
+        {look === "cad" && (
+          <Dropdown icon={<Layers size={14} />} label="Layers" title="Board layers shown in the CAD look">
+            {CAD_LAYERS.map((l) => (
+              <CheckRow key={l.key} checked={shownLayers.includes(l.key)} onChange={(on) => setLayer(l.key, on)}>
+                {l.label}
+              </CheckRow>
+            ))}
+          </Dropdown>
+        )}
         {mode === "FB" && (
           <IconButton title="Lock front and back: same zoom, panning one moves the other (the back mirrored, as seen through the board)"
                       active={lock} onClick={() => setLock(!lock)}>
@@ -88,11 +111,11 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
           <Maximize size={14} />
         </IconButton>
       </PaneHeader>
-      <div ref={wrap} className={`flex min-h-0 flex-1 gap-px bg-zinc-300 dark:bg-zinc-800 ${wide ? "flex-row" : "flex-col"}`}>
+      <div ref={wrap} className={`flex min-h-0 flex-1 gap-px bg-zinc-300 dark:bg-zinc-800 ${row ? "flex-row" : "flex-col"}`}>
         {sides.map((s) => (
           <BoardSide key={s} side={s} model={model} selection={selection} onSelect={onSelect} labels={labels}
                      autoZoom={autoZoom} rotation={rotation} vector={vector} look={look} handle={handles[s]}
-                     locked={locked} onView={onView(s)} dim={dim} />
+                     locked={locked} onView={onView(s)} dim={dim} cadLayers={cadLayers} />
         ))}
       </div>
     </div>
@@ -137,10 +160,10 @@ function useSideIndex(model: Model, side: Side) {
   }, [model, side]);
 }
 
-function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotation, vector, look, handle, locked, onView, dim }: {
+function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotation, vector, look, handle, locked, onView, dim, cadLayers }: {
   side: Side; model: Model; selection: Selection | null; onSelect: (s: Selection) => void; labels: boolean;
   autoZoom: boolean; rotation: number; vector: boolean; look: BoardLook; handle: RefObject<PanZoomHandle | null>;
-  locked: boolean; onView?: (c: [number, number], z: number, immediate: boolean) => void; dim: boolean;
+  locked: boolean; onView?: (c: [number, number], z: number, immediate: boolean) => void; dim: boolean; cadLayers: string;
 }) {
   const b = model.data.board;
   const info = b.sides[side];
@@ -154,11 +177,16 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
     setPicture(null);
     const r = b.renders?.[side];
     if (look === "render" && r !== undefined) renderedPicture(r, side, b.bbox).then((p) => live && setPicture(p));
-    else svgUrl(look === "real" ? info.real : info.svg).then((u) => live && setSrc(u));
+    else if (look === "real") svgUrl(info.real).then((u) => live && setSrc(u));
+    else {
+      const shown = cadLayers.split(",");
+      const ids = info.layers.filter(([key]) => shown.includes(key)).map(([, i]) => i);
+      if (ids.length) stackedSvgUrl(ids).then((u) => live && setSrc(u));
+    }
     return () => {
       live = false;
     };
-  }, [info, look, side, b]);
+  }, [info, look, side, b, cadLayers]);
 
   const idx = useSideIndex(model, side);
   // pre-render the board area plus a margin for parts overhanging the edge

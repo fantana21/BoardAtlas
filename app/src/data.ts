@@ -58,7 +58,8 @@ export interface Data {
   board: {
     nets: string[];
     bbox: Box;
-    sides: Record<Side, { svg: number; real: number; w: number; h: number }>; // CAD and populated-look SVG
+    // CAD layers ([key, SVG index], bottom to top) and the populated-look SVG
+    sides: Record<Side, { layers: [string, number][]; real: number; w: number; h: number }>;
     renders: Partial<Record<Side, number>>; // ray-traced PNG per side (index into KV_IMGS)
     footprints: Footprint[];
     tracks: Track[];
@@ -142,6 +143,37 @@ export function svgUrl(i: number, dark = false): Promise<string> {
       URL.createObjectURL(new Blob([dark ? recolor(t) : t], { type: "image/svg+xml" })),
     );
     svgCache.set(key, p);
+  }
+  return p;
+}
+
+// The CAD look's layers (keys as written by the boardatlas command) and which are on by default.
+// Fabrication drawings carry every part's value and overlap the silkscreen, so they start hidden.
+export const CAD_LAYERS: { key: string; label: string; on: boolean }[] = [
+  { key: "cu", label: "Copper", on: true },
+  { key: "mask", label: "Solder mask", on: false },
+  { key: "fab", label: "Fabrication", on: false },
+  { key: "silk", label: "Silkscreen", on: true },
+  { key: "crtyd", label: "Courtyard", on: false },
+  { key: "edge", label: "Board edge", on: true },
+];
+
+const stackCache = new Map<string, Promise<string>>();
+/** Several SVGs of the same page drawn on top of each other (in the given order), as one image. */
+export function stackedSvgUrl(ids: number[]): Promise<string> {
+  const key = ids.join(",");
+  let p = stackCache.get(key);
+  if (!p) {
+    p = Promise.all(ids.map((i) => gunzipText(window.KV_SVGS![i]))).then((texts) => {
+      let head = "";
+      const bodies = texts.map((t) => {
+        const start = t.indexOf("<svg"), end = t.indexOf(">", start) + 1;
+        head ||= t.slice(start, end);
+        return t.slice(end, t.lastIndexOf("</svg>")).replace(/<title>[\s\S]*?<\/title>|<desc>[\s\S]*?<\/desc>/g, "");
+      });
+      return URL.createObjectURL(new Blob([head + bodies.join("") + "</svg>"], { type: "image/svg+xml" }));
+    });
+    stackCache.set(key, p);
   }
   return p;
 }
