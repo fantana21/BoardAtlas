@@ -541,6 +541,27 @@ CAD_LAYERS = [("cu", "{s}.Cu", "{s}_Cu"), ("mask", "{s}.Mask", "{s}_Mask"), ("fa
               ("edge", "Edge.Cuts", "Edge_Cuts")]
 
 
+def plain_layer_names(pcb: Path, tmp: Path) -> Path:
+    """A copy of the board whose layers have KiCad's standard names.
+
+    kicad-cli --mode-multi names each file after the layer's user name, which a board may
+    have changed: an Altium import calls F.Cu "TOP" and F.SilkS "Board Layer Stack Top
+    Overlay". Dropping the user names from the layer table brings back KiCad's defaults
+    (F_Cu, F_Silkscreen, ...), so the files can be found. Nothing else changes.
+    """
+    text = pcb.read_text(encoding="utf-8")
+    start = text.find("\n\t(layers")
+    end = text.find("\n\t)", start + 1) if start >= 0 else -1
+    if start < 0 or end < 0:
+        return pcb
+    table = re.sub(r'^(\s*\(\d+ "[^"]+" \w+) "[^"]*"\)', r"\1)", text[start:end], flags=re.M)
+    if table == text[start:end]:
+        return pcb  # no renamed layers
+    out = tmp / f"plain_layers_{pcb.name}"
+    out.write_text(text[:start] + table + text[end:], encoding="utf-8")
+    return out
+
+
 def board_layer_svgs(cli: KiCadCli, pcb: Path, side: str, tmp: Path) -> tuple[list[tuple[str, str]], float, float]:
     """The CAD layers of one side, each as its own SVG in KiCad's colours, all on the same page
     (one kicad-cli call): ([(key, svg text)], page width, page height)."""
@@ -548,11 +569,12 @@ def board_layer_svgs(cli: KiCadCli, pcb: Path, side: str, tmp: Path) -> tuple[li
     out.mkdir()
     cli("pcb", "export", "svg", "--mode-multi", "--page-size-mode", "1", "--exclude-drawing-sheet",
         "--drill-shape-opt", "2", "-l", ",".join(layer.format(s=side) for _, layer, _ in CAD_LAYERS),
-        "-o", str(out), str(pcb), quiet=True)
+        "-o", str(out), str(plain_layer_names(pcb, tmp)), quiet=True)
     layers, size = [], (0.0, 0.0)
-    for key, _, suffix in CAD_LAYERS:
+    for key, layer, suffix in CAD_LAYERS:
         found = [f for f in out.glob("*.svg") if f.stem.endswith("-" + suffix.format(s=side))]
         if not found:
+            log(f"warning: kicad-cli wrote no file for {layer.format(s=side)}; it is left out of the CAD look")
             continue
         text = found[0].read_text(encoding="utf-8").replace("fill:#FFFFFF", "fill:#0B0D10")  # holes: dark
         vb = re.search(r'viewBox="([\d.\s-]+)"', text).group(1).split()
