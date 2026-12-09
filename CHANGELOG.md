@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- CAD look: boards whose layers carry their own names showed only the board edge. An
+  Altium import, for example, calls F.Cu "TOP". Copper, solder mask and silkscreen are
+  now found on such boards too.
+
 ## 0.1.1
 
 - Boards saved by KiCad 9 and older: tracks, vias and copper pours now highlight with
