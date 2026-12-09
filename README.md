@@ -132,6 +132,6 @@ demo project with the command and with the action.
 **Releasing:** raise the version in both files, rebuild the page, commit, and tag
 `vX.Y.Z`.
 
-## Author
+## Author and licence
 
-[@lumascet](https://github.com/lumascet)
+[@lumascet](https://github.com/lumascet). MIT licence, see [LICENSE](LICENSE).
