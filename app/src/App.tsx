@@ -1,0 +1,197 @@
+import { Columns2, CircuitBoard, ListChecks, Loader2, Moon, Rows2, ScanSearch, Sun, Tag } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { usePref } from "./prefs";
+import { BoardPane, type BoardLook, type BoardMode } from "./BoardPane";
+import { BomPanel } from "./BomPanel";
+import { loadModel, type Model, type Selection } from "./data";
+import { Inspector } from "./Inspector";
+import { SchematicPane } from "./SchematicPane";
+import { SearchBox } from "./SearchBox";
+import { IconButton, Segmented } from "./ui";
+
+type Layout = "side" | "stacked";
+
+export function App() {
+  const [model, setModel] = useState<Model | null | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [goto, setGoto] = useState<{ sheet: number; seq: number } | null>(null);
+  const [dark, setDark] = usePref<boolean>("dark", true);
+  const [layout, setLayout] = usePref<Layout>("layout", "side");
+  const [boardMode, setBoardMode] = usePref<BoardMode>("board", "FB");
+  const [labels, setLabels] = usePref<boolean>("labels", true);
+  const [split, setSplit] = usePref<number>("split", 0.5);
+  const [autoZoom, setAutoZoom] = usePref<boolean>("autoZoom", true);
+  const [rotation, setRotation] = usePref<number>("rotation", 0);
+  const [schVector, setSchVector] = usePref<boolean>("schVector", true);
+  const [pcbVector, setPcbVector] = usePref<boolean>("pcbVector", false);
+  const [boardLook, setBoardLook] = usePref<BoardLook>("boardLook", "cad");
+  const [bom, setBom] = useState(false);
+
+  useEffect(() => {
+    if (typeof DecompressionStream === "undefined") {
+      setError("This browser is too old for the viewer (it needs DecompressionStream). Use a current Chrome, Edge, Firefox or Safari.");
+      return;
+    }
+    loadModel().then(setModel, (e) => setError(String(e)));
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+  }, [dark]);
+
+  useEffect(() => {
+    if (model) document.title = `${model.data.title}${model.data.version ? ` ${model.data.version}` : ""}`;
+  }, [model]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !(e.target instanceof HTMLInputElement)) {
+        setSelection(null);
+        setBom(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  if (error) return <Splash>{error}</Splash>;
+  if (model === undefined) return <Splash><Loader2 className="animate-spin" size={22} /> Loading design…</Splash>;
+  if (model === null) return <Splash>No design data in this page. It is filled in by the boardatlas command.</Splash>;
+
+  const d = model.data;
+  const select = (s: Selection) => setSelection(s);
+  return (
+    <div className="flex h-screen flex-col bg-zinc-100 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-zinc-200 bg-white px-4 dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="flex size-8 items-center justify-center rounded-lg bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow">
+            <CircuitBoard size={17} />
+          </span>
+          <div className="min-w-0 leading-tight">
+            <div className="truncate text-sm font-semibold">{d.title}</div>
+            <div className="truncate text-[11px] text-zinc-500">
+              {d.version ? <span className="mr-1.5 rounded bg-sky-500/15 px-1.5 font-medium text-sky-700 dark:text-sky-300">{d.version}</span> : null}
+              generated {d.generated}
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-1 justify-center px-2">
+          <SearchBox model={model} onSelect={select} />
+        </div>
+        <div className="flex items-center gap-2">
+          <Segmented<Layout>
+            value={layout}
+            onChange={setLayout}
+            options={[
+              { value: "side", label: <Columns2 size={14} />, title: "Schematic and board side by side" },
+              { value: "stacked", label: <Rows2 size={14} />, title: "Schematic above the board" },
+            ]}
+          />
+          <Segmented<BoardMode>
+            value={boardMode}
+            onChange={setBoardMode}
+            options={[
+              { value: "F", label: "Front", title: "Board front" },
+              { value: "B", label: "Back", title: "Board back (mirrored)" },
+              { value: "FB", label: "Both", title: "Front and back" },
+            ]}
+          />
+          <IconButton title="Zoom to the selection (when off, views only switch to the right sheet)" active={autoZoom} onClick={() => setAutoZoom(!autoZoom)}>
+            <ScanSearch size={15} />
+            <span className="text-[11px] font-medium">Auto zoom</span>
+          </IconButton>
+          <IconButton title="Reference labels on the board" active={labels} onClick={() => setLabels(!labels)}>
+            <Tag size={14} />
+          </IconButton>
+          <IconButton title="Bill of materials" active={bom} onClick={() => setBom(!bom)}>
+            <ListChecks size={15} />
+          </IconButton>
+          <IconButton title={dark ? "Light mode" : "Dark mode"} onClick={() => setDark(!dark)}>
+            {dark ? <Sun size={15} /> : <Moon size={15} />}
+          </IconButton>
+        </div>
+      </header>
+
+      <main className="relative min-h-0 flex-1">
+        <Split vertical={layout === "stacked"} ratio={split} onRatio={setSplit}
+               a={<SchematicPane model={model} selection={selection} onSelect={select} goto={goto} dark={dark} autoZoom={autoZoom}
+                    vector={schVector} onToggleVector={() => setSchVector(!schVector)}
+                    floating={selection && (
+                      <Inspector model={model} selection={selection} onSelect={select} onClose={() => setSelection(null)}
+                                 onGotoSheet={(sheet) => setGoto({ sheet, seq: Date.now() })} />
+                    )} />}
+               b={<BoardPane model={model} selection={selection} onSelect={select} mode={boardMode} labels={labels}
+                              autoZoom={autoZoom} rotation={rotation} onRotate={() => setRotation((rotation + 90) % 360)}
+                              vector={pcbVector} onToggleVector={() => setPcbVector(!pcbVector)}
+                              look={boardLook} onLook={setBoardLook} />} />
+        {bom && (
+          <div className="absolute inset-y-0 right-0 z-30">
+            <BomPanel model={model} selection={selection} onSelect={select} onClose={() => setBom(false)} />
+          </div>
+        )}
+      </main>
+
+      <footer className="flex h-7 shrink-0 items-center gap-4 border-t border-zinc-200 bg-white px-4 text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
+        <span>{d.schematic.sheets.length} sheets</span>
+        <span>{Object.keys(d.parts).length} parts</span>
+        <span>{d.board.nets.length} board nets</span>
+        <span className="ml-auto hidden md:inline">
+          Click a part or wire to find it on the other side · wheel to zoom · drag to pan · double-click to fit · Esc clears
+        </span>
+        <span className="max-md:ml-auto">
+          <a href="https://github.com/lumascet/boardatlas" target="_blank" rel="noreferrer"
+             className="hover:text-sky-600 dark:hover:text-sky-400" title="BoardAtlas on GitHub">
+            BoardAtlas v{__VIEWER_VERSION__}
+          </a>{" "}
+          by{" "}
+          <a href="https://github.com/lumascet" target="_blank" rel="noreferrer"
+             className="hover:text-sky-600 dark:hover:text-sky-400" title="Author">
+            @lumascet
+          </a>
+        </span>
+      </footer>
+    </div>
+  );
+}
+
+function Split({ vertical, ratio, onRatio, a, b }: {
+  vertical: boolean; ratio: number; onRatio: (r: number) => void; a: ReactNode; b: ReactNode;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const [live, setLive] = useState(ratio);
+  useEffect(() => setLive(ratio), [ratio]);
+  const pct = `${(live * 100).toFixed(2)}%`;
+  return (
+    <div ref={box} className={`flex h-full w-full ${vertical ? "flex-col" : "flex-row"}`}>
+      <div className="min-h-0 min-w-0 overflow-hidden" style={{ flex: `0 0 ${pct}` }}>{a}</div>
+      <div
+        className={`group relative z-10 shrink-0 bg-zinc-200 transition-colors hover:bg-sky-500 dark:bg-zinc-800 dark:hover:bg-sky-500 ${vertical ? "h-1 cursor-row-resize" : "w-1 cursor-col-resize"}`}
+        onPointerDown={(e) => {
+          (e.target as Element).setPointerCapture(e.pointerId);
+          const r = box.current!.getBoundingClientRect();
+          const move = (ev: PointerEvent) => {
+            const v = vertical ? (ev.clientY - r.top) / r.height : (ev.clientX - r.left) / r.width;
+            setLive(Math.min(0.85, Math.max(0.15, v)));
+          };
+          const up = (ev: PointerEvent) => {
+            move(ev);
+            window.removeEventListener("pointermove", move);
+            window.removeEventListener("pointerup", up);
+            const v = vertical ? (ev.clientY - r.top) / r.height : (ev.clientX - r.left) / r.width;
+            onRatio(Math.min(0.85, Math.max(0.15, v)));
+          };
+          window.addEventListener("pointermove", move);
+          window.addEventListener("pointerup", up);
+        }}
+      />
+      <div className="min-h-0 min-w-0 flex-1 overflow-hidden">{b}</div>
+    </div>
+  );
+}
+
+function Splash({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex h-screen items-center justify-center gap-3 bg-zinc-950 p-8 text-center text-sm text-zinc-300">{children}</div>
+  );
+}

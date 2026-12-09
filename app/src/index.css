@@ -1,0 +1,25 @@
+@import "tailwindcss";
+
+/* dark mode follows the "dark" class on <html> (default on, toggled in the header) */
+@custom-variant dark (&:where(.dark, .dark *));
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+body {
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  overflow: hidden;
+}
+
+/* schematic sheets bring their own paper colour (recoloured for dark mode in data.ts) */
+.sch-sheet {
+  box-shadow: 0 1px 12px rgb(0 0 0 / 0.3);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(113 113 122 / 0.5) transparent;
+}

@@ -1,0 +1,13 @@
+node_modules/
+__pycache__/
+*.egg-info/
+build/
+dist/
+.venv/
+
+# generated atlases and KiCad scratch files: they contain design data, keep them out
+*.atlas.html
+boardatlas.html
+demo-*.html
+*.kicad_prl
+fp-info-cache

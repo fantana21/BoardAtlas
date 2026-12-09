@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "boardatlas"
+dynamic = ["version"]
+description = "One offline HTML file per KiCad project: schematic and board side by side, cross-probed, with search, BOM and ray-traced renders."
+readme = "README.md"
+requires-python = ">=3.9"
+authors = [{ name = "lumascet" }]
+keywords = ["kicad", "pcb", "schematic", "viewer", "eda", "bom"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+  "Environment :: Console",
+]
+dependencies = []  # only the standard library; needs KiCad 10's kicad-cli
+
+[project.urls]
+Homepage = "https://github.com/lumascet/boardatlas"
+
+[project.scripts]
+boardatlas = "boardatlas.viewer:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "boardatlas.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+boardatlas = ["template/index.html"]

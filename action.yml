@@ -1,0 +1,47 @@
+name: BoardAtlas
+description: >-
+  One offline HTML file per KiCad project: schematic and board side by side, cross-probed,
+  with search, BOM and ray-traced renders.
+author: lumascet
+branding:
+  icon: map
+  color: blue
+
+inputs:
+  project:
+    description: Path to the .kicad_pro file; the .kicad_sch and .kicad_pcb next to it are used.
+    required: true
+  output:
+    description: HTML file to write.
+    default: boardatlas.html
+  title:
+    description: Title shown in the page (default the project name).
+    default: ""
+  version-label:
+    description: >-
+      Shown next to the title. Default `git describe --tags` of the checkout (check out with
+      fetch-depth 0 so the tags are there).
+    default: ""
+  render:
+    description: Include KiCad's ray-traced pictures of both board sides ("true" or "false").
+    default: "true"
+  standins:
+    description: >-
+      In the ray-traced pictures, give parts without a 3D model a generated stand-in body
+      ("true" or "false").
+    default: "true"
+
+outputs:
+  file:
+    description: Path of the written HTML file.
+
+runs:
+  using: docker
+  image: Dockerfile
+  args:
+    - ${{ inputs.project }}
+    - ${{ inputs.output }}
+    - ${{ inputs.title }}
+    - ${{ inputs.version-label }}
+    - ${{ inputs.render }}
+    - ${{ inputs.standins }}

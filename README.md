@@ -1,0 +1,137 @@
+# BoardAtlas
+
+One offline HTML file per KiCad project: schematic and board side by side, cross-probed,
+with search, BOM and ray-traced renders. Use it as a command-line tool or as a GitHub
+Action.
+
+The file opens in any current browser with no server, no internet connection and no
+KiCad, so it can travel with a release, a review or a production hand-over.
+
+## What is in the file
+
+- **Schematic and board** side by side (or stacked), each with its own pan and zoom.
+- **Cross-probing:** click a part, wire, label, power symbol, track, via or copper pour.
+  It is highlighted in both views, and the other view jumps to it (**Auto zoom** turns the
+  jumping off).
+- **Search** (Ctrl+K) for references, values, part numbers and nets.
+- **Outline:** the sheet hierarchy, all parts and all net labels. **Related** narrows
+  these lists to the selected part or net.
+- **Inspector:** a part's fields, pins and nets, or a net's pins and pages.
+- **BOM** grouped by value and part number. Clicking a line selects its parts; the BOM
+  scrolls to whatever you select elsewhere.
+- **Board front and back**, rotatable in 90° steps, in three looks:
+  - **CAD:** KiCad's layer colours.
+  - **Populated:** green soldermask, gold pads, white silkscreen and a body on every part.
+  - **Rendered:** KiCad's ray-traced picture of each side. Parts without a 3D model get a
+    simple stand-in body, sized from their IPC footprint name (`CAPC1005X06N` =
+    1.0 × 0.5 × 0.6 mm) or their fabrication outline.
+- **Lock** front and back: same zoom, and panning one side moves the other, mirrored,
+  as if looking through the board.
+- **Dim** the board except what is highlighted.
+- **HD:** draw a view as vectors (sharp at any zoom) or from bitmaps (smoother zooming
+  on large boards).
+- Dark and light theme; the version of the design (its git tag) next to the title.
+
+> **The file contains your whole design** (schematic, layout, BOM). Share it like you
+> would share the KiCad files.
+
+## Requirements
+
+- KiCad 10 (`kicad-cli`), found on the PATH, through `KICAD_BIN`, `--kicad-bin`, or in
+  the usual install folders.
+- Python 3.9 or newer. No Python packages beyond the standard library.
+
+## Command line
+
+```sh
+pipx install git+https://github.com/lumascet/boardatlas@v0.1.0
+boardatlas path/to/board.kicad_pro -o board-atlas.html
+```
+
+The `.kicad_sch` and `.kicad_pcb` next to the `.kicad_pro` are used.
+
+| Option | |
+| --- | --- |
+| `-o, --output FILE` | HTML file to write (required) |
+| `--title TEXT` | title in the page (default: the project name) |
+| `--version-label TEXT` | shown next to the title (default: `git describe --tags` of the project folder) |
+| `--no-render` | leave out the ray-traced pictures (faster, smaller file) |
+| `--no-standins` | ray-trace only the 3D models the footprints have |
+| `--render-size PX` | size of the ray-traced pictures (default 2400) |
+| `--kicad-bin DIR` | folder with `kicad-cli` |
+| `--version` | BoardAtlas's own version |
+
+## GitHub Action
+
+```yaml
+jobs:
+  atlas:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the tags, for the version label
+
+      - id: atlas
+        uses: lumascet/boardatlas@v0.1.0
+        with:
+          project: hardware/board.kicad_pro
+          output: board-atlas.html
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: board-atlas
+          path: ${{ steps.atlas.outputs.file }}
+```
+
+The action runs in the `kicad/kicad:10.0.0` image; building it takes a few minutes the
+first time in each job.
+
+| Input | Default | |
+| --- | --- | --- |
+| `project` | | the `.kicad_pro` file (required) |
+| `output` | `boardatlas.html` | HTML file to write |
+| `title` | project name | title in the page |
+| `version-label` | `git describe --tags` | shown next to the title |
+| `render` | `true` | include the ray-traced pictures |
+| `standins` | `true` | stand-in bodies for parts without a 3D model |
+
+Output: `file`, the path of the written HTML file.
+
+For a private design, keep the atlas as a workflow artifact or a release asset of the
+private repository, not on a public page.
+
+## How it works
+
+`kicad-cli` exports every schematic sheet and both board sides as SVG, the netlist, and
+optionally the ray-traced pictures. BoardAtlas reads the `.kicad_sch` and `.kicad_pcb`
+files for the geometry it needs to highlight and hit-test (symbols, pins, wires, labels,
+footprints, pads, tracks, vias, poured copper). Parts match by reference. Nets match
+through the pins they connect, because schematic and board name them differently
+(`/MCU/SDA` and `SDA`).
+
+All of it is compressed into the page: a React app built into a single HTML file
+(`src/boardatlas/template/index.html`), which decompresses it in the browser.
+
+## Development
+
+- `src/boardatlas/`: the command (Python, standard library only).
+- `app/`: the page (React, TypeScript, Tailwind CSS, Vite). The built page is committed
+  as `src/boardatlas/template/index.html`, so neither the command nor the action needs
+  Node.
+
+```sh
+cd app && npm ci && npm run build   # rebuilds src/boardatlas/template/index.html
+cd .. && PYTHONPATH=src python -m boardatlas path/to/board.kicad_pro -o atlas.html
+```
+
+CI builds the app, checks that the committed page is current and that the versions in
+`app/package.json` and `src/boardatlas/__init__.py` agree, and builds atlases of a KiCad
+demo project with the command and with the action.
+
+**Releasing:** raise the version in both files, rebuild the page, commit, and tag
+`vX.Y.Z`.
+
+## Author
+
+[@lumascet](https://github.com/lumascet)

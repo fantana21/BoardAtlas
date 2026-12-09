@@ -1,0 +1,299 @@
+// Design data written by the boardatlas command (src/boardatlas/viewer.py), plus lookup indexes and selection helpers.
+
+export type Box = [number, number, number, number];
+export type Side = "F" | "B";
+
+export interface Sheet {
+  name: string;
+  path: string;
+  page: string;
+  parent: number;
+  w: number;
+  h: number;
+  svg: number;
+  symbols: [string, number, number, number, number][]; // ref, box
+  pins: [number, number, number][]; // schematic net, x, y
+  wires: [number, number, number, number, number][]; // schematic net, x1, y1, x2, y2
+  sheetsyms: [number, number, number, number, number][]; // child sheet, box
+  labels: [number, LabelKind, string, number, number][]; // schematic net (-1 = none), kind, text, x, y
+}
+
+// L = local label, G = global label, H = hierarchical label, P = power symbol
+export type LabelKind = "L" | "G" | "H" | "P";
+export interface LabelGroup {
+  text: string;
+  net: number;
+  kinds: Set<LabelKind>;
+  occ: { sheet: number; x: number; y: number }[];
+}
+
+export interface Part {
+  value: string;
+  footprint: string;
+  side?: Side;
+  [field: string]: string | undefined;
+}
+
+// net, pad number, shape, x, y, w, h, angle, copper sides ("F", "B" or "FB")
+export type Pad = [number, string, string, number, number, number, number, number, string];
+export interface Footprint {
+  ref: string;
+  side: Side;
+  x: number;
+  y: number;
+  rot: number;
+  box: Box;
+  pads: Pad[];
+}
+export type Track = [number, Side, number, number, number, number, number]; // net, side, x1, y1, x2, y2, width
+export type Via = [number, number, number, number]; // net, x, y, diameter
+export type Zone = [number, Side, number[]]; // net, side, flat outline points
+
+export interface Data {
+  title: string;
+  version: string;
+  generated: string;
+  parts: Record<string, Part>;
+  schematic: { nets: string[]; sheets: Sheet[] };
+  board: {
+    nets: string[];
+    bbox: Box;
+    sides: Record<Side, { svg: number; real: number; w: number; h: number }>; // CAD and populated-look SVG
+    renders: Partial<Record<Side, number>>; // ray-traced PNG per side (index into KV_IMGS)
+    footprints: Footprint[];
+    tracks: Track[];
+    vias: Via[];
+    zones: Zone[];
+  };
+  netMap: { schToBoard: number[]; boardToSch: Record<string, number[]> };
+}
+
+export interface Model {
+  data: Data;
+  refLoc: Map<string, { sheet: number; box: Box }[]>; // where each part's symbol units are
+  netSheets: Map<number, Set<number>>; // schematic net -> sheets it appears on
+  fpByRef: Map<string, Footprint>;
+  netPins: Map<number, string[]>; // board net -> "REF.pad"
+  pageOrder: number[]; // sheet indexes sorted by page number
+  tree: { sheet: number; depth: number }[]; // sheets in hierarchy order
+  labelGroups: LabelGroup[]; // labels grouped by name
+}
+
+declare global {
+  interface Window {
+    KV_DATA?: string;
+    KV_SVGS?: string[];
+    KV_IMGS?: string[];
+  }
+}
+
+export async function gunzipText(b64: string): Promise<string> {
+  const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const stream = new Blob([bin]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return await new Response(stream).text();
+}
+
+// ------------------------------------------------------------------ SVG images
+// Schematic sheets are drawn for white paper. For dark mode their colours are
+// rewritten: lines, text and dark fills become bright (same hue), light fills
+// become dark tints, and the paper becomes dark grey.
+const PAPER = "F5F4EF";
+
+function hexToHsl(hex: string): [number, number, number] {
+  const n = parseInt(hex, 16), r = ((n >> 16) & 255) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, d = max - min;
+  if (!d) return [0, 0, l];
+  const s = d / (1 - Math.abs(2 * l - 1));
+  const h = max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h * 60, s, l];
+}
+
+function hslToHex(h: number, s: number, l: number): string {
+  const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = l - c / 2;
+  const [r, g, b] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+  return "#" + [r, g, b].map((v) => Math.round((v + m) * 255).toString(16).padStart(2, "0")).join("");
+}
+
+export function darkColor(hex: string, kind: string): string {
+  if (hex.toUpperCase() === PAPER) return "#1b1d22";
+  const [h, s, l] = hexToHsl(hex);
+  if (kind === "stroke" || l < 0.5) {
+    return hslToHex(h, s * 0.8, Math.min(0.86, Math.max(0.64, l < 0.5 ? 1 - l : l)));
+  }
+  return hslToHex(h, Math.min(s, 0.5), Math.min(0.24, Math.max(0.1, (1 - l) * 0.9 + 0.05)));
+}
+
+function recolor(svg: string): string {
+  const seen = new Map<string, string>();
+  return svg.replace(/(fill|stroke):#([0-9A-Fa-f]{6})/g, (_, kind: string, hex: string) => {
+    const k = kind + hex;
+    let v = seen.get(k);
+    if (!v) seen.set(k, (v = darkColor(hex, kind)));
+    return `${kind}:${v}`;
+  });
+}
+
+const svgCache = new Map<string, Promise<string>>();
+export function svgUrl(i: number, dark = false): Promise<string> {
+  const key = `${i}:${dark}`;
+  let p = svgCache.get(key);
+  if (!p) {
+    p = gunzipText(window.KV_SVGS![i]).then((t) =>
+      URL.createObjectURL(new Blob([dark ? recolor(t) : t], { type: "image/svg+xml" })),
+    );
+    svgCache.set(key, p);
+  }
+  return p;
+}
+
+export interface Picture {
+  src: string;
+  box: Box; // where the image lies, in board mm
+  flipX: boolean;
+}
+
+const renderCache = new Map<string, Promise<Picture>>();
+/**
+ * A ray-traced board picture, placed on the board: the board's pixels are found from the
+ * image's transparency and matched to the board outline's box. KiCad renders the bottom as
+ * seen from below (mirrored left-right); it is flipped back to board coordinates here.
+ */
+export function renderedPicture(i: number, side: Side, board: Box): Promise<Picture> {
+  const key = `${i}:${side}`;
+  let p = renderCache.get(key);
+  if (!p) {
+    p = (async () => {
+      const bin = Uint8Array.from(atob(window.KV_IMGS![i]), (c) => c.charCodeAt(0));
+      const src = URL.createObjectURL(new Blob([bin], { type: "image/png" }));
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      const W = img.naturalWidth, H = img.naturalHeight;
+      const c = document.createElement("canvas");
+      c.width = W;
+      c.height = H;
+      const ctx = c.getContext("2d", { willReadFrequently: true })!;
+      ctx.drawImage(img, 0, 0);
+      const a = ctx.getImageData(0, 0, W, H).data;
+      let x1 = W, y1 = H, x2 = 0, y2 = 0;
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          if (a[(y * W + x) * 4 + 3] > 8) {
+            if (x < x1) x1 = x;
+            if (x > x2) x2 = x;
+            if (y < y1) y1 = y;
+            if (y > y2) y2 = y;
+          }
+        }
+      }
+      const flipX = side === "B";
+      const fx1 = flipX ? W - 1 - x2 : x1, fx2 = flipX ? W - 1 - x1 : x2;
+      const sx = (board[2] - board[0]) / (fx2 - fx1 + 1), sy = (board[3] - board[1]) / (y2 - y1 + 1);
+      const box: Box = [board[0] - fx1 * sx, board[1] - y1 * sy, board[0] + (W - fx1) * sx, board[1] + (H - y1) * sy];
+      return { src, box, flipX };
+    })();
+    renderCache.set(key, p);
+  }
+  return p;
+}
+
+export async function loadModel(): Promise<Model | null> {
+  if (!window.KV_DATA) return null;
+  const data: Data = JSON.parse(await gunzipText(window.KV_DATA));
+  const refLoc = new Map<string, { sheet: number; box: Box }[]>();
+  const netSheets = new Map<number, Set<number>>();
+  const addNet = (n: number, s: number) => {
+    let set = netSheets.get(n);
+    if (!set) netSheets.set(n, (set = new Set()));
+    set.add(s);
+  };
+  data.schematic.sheets.forEach((sh, i) => {
+    for (const [ref, x1, y1, x2, y2] of sh.symbols) {
+      const list = refLoc.get(ref) ?? [];
+      list.push({ sheet: i, box: [x1, y1, x2, y2] });
+      refLoc.set(ref, list);
+    }
+    for (const w of sh.wires) addNet(w[0], i);
+    for (const p of sh.pins) addNet(p[0], i);
+  });
+  const fpByRef = new Map(data.board.footprints.map((f) => [f.ref, f]));
+  const netPins = new Map<number, string[]>();
+  for (const f of data.board.footprints) {
+    for (const p of f.pads) {
+      if (p[0] < 0) continue;
+      const list = netPins.get(p[0]) ?? [];
+      list.push(`${f.ref}.${p[1]}`);
+      netPins.set(p[0], list);
+    }
+  }
+  for (const list of netPins.values()) list.sort(naturalCompare);
+  const pageOrder = data.schematic.sheets
+    .map((_, i) => i)
+    .sort((a, b) => naturalCompare(data.schematic.sheets[a].page, data.schematic.sheets[b].page));
+  const sheets = data.schematic.sheets;
+  const kids = new Map<number, number[]>();
+  sheets.forEach((s, i) => s.parent >= 0 && kids.set(s.parent, [...(kids.get(s.parent) ?? []), i]));
+  const tree: { sheet: number; depth: number }[] = [];
+  const walk = (i: number, depth: number) => {
+    tree.push({ sheet: i, depth });
+    for (const c of (kids.get(i) ?? []).sort((a, b) => naturalCompare(sheets[a].page, sheets[b].page))) walk(c, depth + 1);
+  };
+  sheets.forEach((s, i) => s.parent === -1 && walk(i, 0));
+  const groups = new Map<string, LabelGroup>();
+  sheets.forEach((s, i) => {
+    for (const [net, kind, text, x, y] of s.labels) {
+      let g = groups.get(text);
+      if (!g) groups.set(text, (g = { text, net: -1, kinds: new Set(), occ: [] }));
+      if (g.net < 0 && net >= 0) g.net = net;
+      g.kinds.add(kind);
+      g.occ.push({ sheet: i, x, y });
+    }
+  });
+  const labelGroups = [...groups.values()].sort((a, b) => naturalCompare(a.text, b.text));
+  return { data, refLoc, netSheets, fpByRef, netPins, pageOrder, tree, labelGroups };
+}
+
+export const naturalCompare = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
+
+// ------------------------------------------------------------------ selection
+export type Origin = "sch" | "board" | "ui";
+export interface Selection {
+  refs: string[];
+  schNets: number[];
+  boardNets: number[];
+  origin: Origin;
+  seq: number;
+  jump?: boolean; // false: highlight only, the views stay where they are
+}
+
+let seq = 0;
+export function selectParts(refs: string[], origin: Origin): Selection {
+  return { refs: [...new Set(refs)], schNets: [], boardNets: [], origin, seq: ++seq };
+}
+
+export function selectSchNet(m: Model, n: number, origin: Origin): Selection {
+  const b = m.data.netMap.schToBoard[n];
+  const sch = b >= 0 ? m.data.netMap.boardToSch[b] ?? [] : [];
+  return { refs: [], schNets: [...new Set([n, ...sch])], boardNets: b >= 0 ? [b] : [], origin, seq: ++seq };
+}
+
+export function selectBoardNet(m: Model, b: number, origin: Origin): Selection {
+  return { refs: [], schNets: m.data.netMap.boardToSch[b] ?? [], boardNets: [b], origin, seq: ++seq };
+}
+
+export function boxUnion(boxes: Box[]): Box | null {
+  if (!boxes.length) return null;
+  return boxes.reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]);
+}
+
+export function grow(b: Box, minSize: number, factor = 1.6): Box {
+  const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
+  const w = Math.max((b[2] - b[0]) * factor, minSize), h = Math.max((b[3] - b[1]) * factor, minSize);
+  return [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2];
+}
+
+export function segDist(x: number, y: number, x1: number, y1: number, x2: number, y2: number): number {
+  const dx = x2 - x1, dy = y2 - y1, L = dx * dx + dy * dy;
+  const t = L ? Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / L)) : 0;
+  return Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy));
+}

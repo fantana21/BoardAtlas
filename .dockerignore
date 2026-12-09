@@ -1,0 +1,5 @@
+# The action image needs only the Python package and the entry point.
+*
+!src
+!action/entrypoint.sh
+**/__pycache__

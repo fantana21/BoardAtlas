@@ -1,0 +1,343 @@
+import { CircuitBoard, Link2, Maximize, RotateCw, SunDim } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { boxUnion, grow, renderedPicture, segDist, selectBoardNet, selectParts, svgUrl, type Box, type Footprint, type Model, type Pad, type Picture, type Selection, type Side } from "./data";
+import { boxesOverlap, circlesPath, GridIndex, inBox, padsPath, polygonsPath, segmentsPath } from "./geom";
+import { PanZoom, uprightTransform, type Focus, type PanZoomHandle } from "./PanZoom";
+import { usePref } from "./prefs";
+import { IconButton, PaneHeader, Segmented, VectorToggle } from "./ui";
+
+export type BoardMode = "F" | "B" | "FB";
+// CAD: layer colours as in KiCad; real ("Populated"): board colours with part bodies; render: KiCad ray-traced picture
+export type BoardLook = "cad" | "real" | "render";
+
+interface Props {
+  model: Model;
+  selection: Selection | null;
+  onSelect: (s: Selection) => void;
+  mode: BoardMode;
+  labels: boolean;
+  autoZoom: boolean;
+  rotation: number;
+  onRotate: () => void;
+  vector: boolean;
+  onToggleVector: () => void;
+  look: BoardLook;
+  onLook: (l: BoardLook) => void;
+}
+
+export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, rotation, onRotate, vector, onToggleVector, look: wanted, onLook }: Props) {
+  const hasRender = Object.keys(model.data.board.renders ?? {}).length > 0;
+  const look: BoardLook = wanted === "render" && !hasRender ? "cad" : wanted;
+  const wrap = useRef<HTMLDivElement>(null);
+  const [wide, setWide] = useState(true);
+  useEffect(() => {
+    const el = wrap.current!;
+    const ro = new ResizeObserver(() => setWide(el.clientWidth >= el.clientHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const sides: Side[] = mode === "FB" ? ["F", "B"] : [mode];
+  const handles = { F: useRef<PanZoomHandle>(null), B: useRef<PanZoomHandle>(null) };
+  // locked: both sides keep the same zoom and the same board point in the middle; the back is
+  // drawn mirrored (seen from below), so it moves mirrored, as if looking through the board
+  const [lock, setLock] = usePref<boolean>("boardLock", false);
+  // dim: darken the board under the highlight, so only what is selected stands out
+  const [dim, setDim] = usePref<boolean>("boardDim", false);
+  const locked = lock && mode === "FB";
+  const onView = (s: Side) =>
+    locked ? (c: [number, number], z: number, immediate: boolean) => handles[s === "F" ? "B" : "F"].current?.follow(c, z, immediate) : undefined;
+  useEffect(() => {
+    if (!locked) return;
+    const v = handles.F.current?.view();
+    if (v) handles.B.current?.follow(v.c, v.z, true);
+  }, [locked]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <PaneHeader icon={<CircuitBoard size={15} />} title="Board">
+        <span className="flex-1 truncate text-xs text-zinc-500 dark:text-zinc-400">
+          {mode === "FB" ? "Front and back" : mode === "F" ? "Front" : "Back (seen from below, mirrored)"}
+          {rotation ? ` · rotated ${rotation}°` : ""}
+        </span>
+        <Segmented<BoardLook>
+          value={look}
+          onChange={onLook}
+          options={[
+            { value: "cad", label: "CAD", title: "Layer colours as in KiCad" },
+            { value: "real", label: "Populated", title: "Board colours (green soldermask, gold pads, white silkscreen) with a body on every part" },
+            ...(hasRender ? [{ value: "render" as BoardLook, label: "Rendered", title: "KiCad ray-traced picture (3D models where the parts have them)" }] : []),
+          ]}
+        />
+        {mode === "FB" && (
+          <IconButton title="Lock front and back: same zoom, panning one moves the other (the back mirrored, as seen through the board)"
+                      active={lock} onClick={() => setLock(!lock)}>
+            <Link2 size={14} />
+            <span className="text-[11px] font-medium">Lock</span>
+          </IconButton>
+        )}
+        <IconButton title="Dim the board except what is highlighted" active={dim} onClick={() => setDim(!dim)}>
+          <SunDim size={14} />
+          <span className="text-[11px] font-medium">Dim</span>
+        </IconButton>
+        <IconButton title="Rotate the board by 90°" onClick={onRotate}>
+          <RotateCw size={14} />
+          <span className="font-mono text-[10px]">{rotation}°</span>
+        </IconButton>
+        {look !== "render" && <VectorToggle vector={vector} onToggle={onToggleVector} />}
+        <IconButton title="Fit board (or double-click)" onClick={() => sides.forEach((s) => handles[s].current?.fit())}>
+          <Maximize size={14} />
+        </IconButton>
+      </PaneHeader>
+      <div ref={wrap} className={`flex min-h-0 flex-1 gap-px bg-zinc-300 dark:bg-zinc-800 ${wide ? "flex-row" : "flex-col"}`}>
+        {sides.map((s) => (
+          <BoardSide key={s} side={s} model={model} selection={selection} onSelect={onSelect} labels={labels}
+                     autoZoom={autoZoom} rotation={rotation} vector={vector} look={look} handle={handles[s]}
+                     locked={locked} onView={onView(s)} dim={dim} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function inPolygon(x: number, y: number, pts: number[]): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 2; i < pts.length; j = i, i += 2) {
+    const xi = pts[i], yi = pts[i + 1], xj = pts[j], yj = pts[j + 1];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+function polyBox(pts: number[]): Box {
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+  for (let i = 0; i < pts.length; i += 2) {
+    x1 = Math.min(x1, pts[i]); x2 = Math.max(x2, pts[i]);
+    y1 = Math.min(y1, pts[i + 1]); y2 = Math.max(y2, pts[i + 1]);
+  }
+  return [x1, y1, x2, y2];
+}
+
+/** Everything one board side needs for hit tests, built once. */
+function useSideIndex(model: Model, side: Side) {
+  return useMemo(() => {
+    const b = model.data.board;
+    const fps = b.footprints.filter((f) => f.side === side);
+    const tracks = b.tracks.filter((t) => t[1] === side && t[0] >= 0);
+    const vias = b.vias.filter((v) => v[0] >= 0);
+    const zones = b.zones.filter((z) => z[1] === side && z[0] >= 0).map((z) => ({ net: z[0], pts: z[2], box: polyBox(z[2]) }));
+    zones.sort((a, c) => (a.box[2] - a.box[0]) * (a.box[3] - a.box[1]) - (c.box[2] - c.box[0]) * (c.box[3] - c.box[1]));
+    const fpGrid = new GridIndex(5), trackGrid = new GridIndex(2), viaGrid = new GridIndex(2);
+    fps.forEach((f, i) => fpGrid.add(i, f.box));
+    tracks.forEach((t, i) => {
+      const r = t[6] / 2;
+      trackGrid.add(i, [Math.min(t[2], t[4]) - r, Math.min(t[3], t[5]) - r, Math.max(t[2], t[4]) + r, Math.max(t[3], t[5]) + r]);
+    });
+    vias.forEach((v, i) => viaGrid.add(i, [v[1] - v[3] / 2, v[2] - v[3] / 2, v[1] + v[3] / 2, v[2] + v[3] / 2]));
+    return { fps, tracks, vias, zones, fpGrid, trackGrid, viaGrid };
+  }, [model, side]);
+}
+
+function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotation, vector, look, handle, locked, onView, dim }: {
+  side: Side; model: Model; selection: Selection | null; onSelect: (s: Selection) => void; labels: boolean;
+  autoZoom: boolean; rotation: number; vector: boolean; look: BoardLook; handle: RefObject<PanZoomHandle | null>;
+  locked: boolean; onView?: (c: [number, number], z: number, immediate: boolean) => void; dim: boolean;
+}) {
+  const b = model.data.board;
+  const info = b.sides[side];
+  const mirror = side === "B";
+  const [src, setSrc] = useState<string | null>(null);
+  const [picture, setPicture] = useState<Picture | null>(null);
+  const [focus, setFocus] = useState<Focus | null>(null);
+  useEffect(() => {
+    let live = true;
+    setSrc(null);
+    setPicture(null);
+    const r = b.renders?.[side];
+    if (look === "render" && r !== undefined) renderedPicture(r, side, b.bbox).then((p) => live && setPicture(p));
+    else svgUrl(look === "real" ? info.real : info.svg).then((u) => live && setSrc(u));
+    return () => {
+      live = false;
+    };
+  }, [info, look, side, b]);
+
+  const idx = useSideIndex(model, side);
+  // pre-render the board area plus a margin for parts overhanging the edge
+  const bitmapBox = useMemo<Box>(() => [b.bbox[0] - 6, b.bbox[1] - 6, b.bbox[2] + 6, b.bbox[3] + 6], [b.bbox]);
+  const refs = useMemo(() => new Set(selection?.refs ?? []), [selection]);
+  const nets = useMemo(() => new Set(selection?.boardNets ?? []), [selection]);
+  const padsOn = (p: Pad) => p[8].includes(side);
+
+  // highlight geometry, built once per selection as a few combined paths
+  const netPaths = useMemo(() => {
+    if (!nets.size) return null;
+    const byWidth = new Map<number, [number, number, number, number][]>();
+    for (const t of idx.tracks) {
+      if (!nets.has(t[0])) continue;
+      const list = byWidth.get(t[6]) ?? [];
+      list.push([t[2], t[3], t[4], t[5]]);
+      byWidth.set(t[6], list);
+    }
+    const pads: Pad[] = [];
+    for (const f of b.footprints) for (const p of f.pads) if (nets.has(p[0]) && padsOn(p)) pads.push(p);
+    return {
+      tracks: [...byWidth].map(([w, segs]) => [w, segmentsPath(segs)] as const),
+      vias: circlesPath(idx.vias.filter((v) => nets.has(v[0])).map((v) => [v[1], v[2], v[3] / 2])),
+      pads: padsPath(pads),
+      zones: polygonsPath(idx.zones.filter((z) => nets.has(z.net)).map((z) => z.pts)),
+      boxes: [
+        ...idx.tracks.filter((t) => nets.has(t[0])).map((t): Box => [Math.min(t[2], t[4]), Math.min(t[3], t[5]), Math.max(t[2], t[4]), Math.max(t[3], t[5])]),
+        ...pads.map((p): Box => [p[3], p[4], p[3], p[4]]),
+      ],
+    };
+  }, [nets, idx, b]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const partFps = useMemo(() => idx.fps.filter((f) => refs.has(f.ref)), [idx, refs]);
+  const partPads = useMemo(() => padsPath(partFps.flatMap((f) => f.pads)), [partFps]);
+
+  // follow selections made in the schematic or the UI
+  useEffect(() => {
+    if (!autoZoom || !selection || selection.origin === "board" || selection.jump === false) return;
+    // locked views zoom once: on the side with the selected parts, or the front for a net
+    if (locked && (refs.size ? partFps.length === 0 : side === "B")) return;
+    const boxes: Box[] = partFps.map((f) => f.box);
+    if (netPaths) boxes.push(...netPaths.boxes);
+    const u = boxUnion(boxes);
+    if (u) setFocus({ box: grow(u, refs.size ? 12 : 8, refs.size ? 4 : 1.3), seq: selection.seq });
+  }, [selection?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const hit = (x: number, y: number, tol: number) => {
+    let ref: string | undefined, area = Infinity;
+    for (const i of idx.fpGrid.near(x, y, 0)) {
+      const f = idx.fps[i], [x1, y1, x2, y2] = f.box;
+      if (inBox(f.box, x, y) && (x2 - x1) * (y2 - y1) < area) [area, ref] = [(x2 - x1) * (y2 - y1), f.ref];
+    }
+    if (ref) return { ref };
+    let net: number | undefined, bestD = tol;
+    for (const i of idx.trackGrid.near(x, y, tol)) {
+      const t = idx.tracks[i], d = segDist(x, y, t[2], t[3], t[4], t[5]) - t[6] / 2;
+      if (d < bestD) [bestD, net] = [d, t[0]];
+    }
+    for (const i of idx.viaGrid.near(x, y, tol)) {
+      const v = idx.vias[i], d = Math.hypot(x - v[1], y - v[2]) - v[3] / 2;
+      if (d < bestD) [bestD, net] = [d, v[0]];
+    }
+    if (net !== undefined) return { net };
+    for (const z of idx.zones) if (inBox(z.box, x, y) && inPolygon(x, y, z.pts)) return { net: z.net }; // pours
+    return null;
+  };
+
+  return (
+    <div className="relative min-h-0 min-w-0 flex-1 bg-[#0b0d10]">
+      <PanZoom
+        handle={handle}
+        onView={onView}
+        w={info.w}
+        h={info.h}
+        src={src}
+        mirror={mirror}
+        rotation={rotation}
+        fitBox={b.bbox}
+        bitmapBox={bitmapBox}
+        raster={!vector}
+        picture={picture}
+        focus={focus}
+        maxZoom={80}
+        hoverTest={(x, y, t) => !!hit(x, y, t)}
+        onPick={(x, y, t) => {
+          const h = hit(x, y, t);
+          if (h?.ref) onSelect(selectParts([h.ref], "board"));
+          else if (h?.net !== undefined) onSelect(selectBoardNet(model, h.net, "board"));
+        }}
+      >
+        {(z, visible) => (
+          <>
+            {look === "real" && <Bodies fps={idx.fps} />}
+            {dim && (refs.size > 0 || nets.size > 0) && (
+              <rect x={-info.w} y={-info.h} width={info.w * 3} height={info.h * 3} fill="#000" opacity={0.7} />
+            )}
+            {netPaths && (
+              <g className="fill-amber-400 stroke-amber-400">
+                {netPaths.zones && <path d={netPaths.zones} className="fill-amber-400/25" strokeWidth={0.1} />}
+                {netPaths.tracks.map(([w, d]) => (
+                  <path key={w} d={d} fill="none" strokeWidth={w} strokeLinecap="round" />
+                ))}
+                {netPaths.vias && <path d={netPaths.vias} stroke="none" />}
+                {netPaths.pads && <path d={netPaths.pads} stroke="none" />}
+              </g>
+            )}
+            {partFps.length > 0 && (
+              <g>
+                <path d={partPads} className="fill-amber-400" />
+                {partFps.map((f) => (
+                  <rect key={f.ref} x={f.box[0]} y={f.box[1]} width={f.box[2] - f.box[0]} height={f.box[3] - f.box[1]}
+                        className="fill-amber-400/10 stroke-amber-400" strokeWidth={2} vectorEffect="non-scaling-stroke" />
+                ))}
+              </g>
+            )}
+            {labels && <Labels fps={idx.fps} z={z} visible={visible} upright={uprightTransform(rotation, mirror)} refs={refs} />}
+          </>
+        )}
+      </PanZoom>
+      <div className="pointer-events-none absolute top-2 left-2 rounded bg-black/55 px-2 py-0.5 text-[11px] font-medium tracking-wide text-zinc-200">
+        {side === "F" ? "FRONT" : "BACK"}
+      </div>
+    </div>
+  );
+}
+
+// body colours for the populated look, by reference prefix
+const BODY: [RegExp, string][] = [
+  [/^C\d/, "#c9a46a"], // ceramic capacitors
+  [/^(R|RN)\d/, "#1d1d1f"],
+  [/^(L|FB|FL)\d/, "#3a3b3f"],
+  [/^(IC|U|Q)\d/, "#1b1b1e"],
+  [/^(D|LED)\d/, "#2b2b2d"],
+  [/^(Y|X)\d/, "#b9bdc3"], // crystals: metal cans
+  [/^(J|CON|P|H)\d/, "#e4dfd1"], // connectors
+];
+
+function Bodies({ fps }: { fps: Footprint[] }) {
+  return (
+    <g>
+      {fps.map((f) => {
+        const color = BODY.find(([re]) => re.test(f.ref))?.[1];
+        if (!color) return null; // mounting holes, test points, logos: no body
+        const w = f.box[2] - f.box[0], h = f.box[3] - f.box[1], inset = Math.min(0.25, Math.min(w, h) * 0.15);
+        return (
+          <rect key={f.ref} x={f.box[0] + inset} y={f.box[1] + inset} width={w - 2 * inset} height={h - 2 * inset}
+                rx={Math.min(0.3, Math.min(w, h) * 0.12)} fill={color} fillOpacity={0.94} stroke="#000" strokeOpacity={0.35}
+                strokeWidth={0.06} />
+        );
+      })}
+    </g>
+  );
+}
+
+function Labels({ fps, z, visible, upright, refs }: { fps: Footprint[]; z: number; visible: Box; upright: string; refs: Set<string> }) {
+  return (
+    <g className="font-mono" style={{ paintOrder: "stroke" }}>
+      {fps.map((f) => {
+        const w = f.box[2] - f.box[0], h = f.box[3] - f.box[1];
+        const size = Math.min(Math.max(Math.min(w, h) * 0.38, 0.25), 2.2);
+        const sel = refs.has(f.ref);
+        if ((size * z < 7 && !sel) || !boxesOverlap(f.box, visible)) return null; // unreadable or off screen
+        const cx = (f.box[0] + f.box[2]) / 2, cy = (f.box[1] + f.box[3]) / 2;
+        return (
+          <text
+            key={f.ref}
+            transform={`translate(${cx} ${cy}) ${upright}`}
+            fontSize={sel ? Math.max(size, 11 / z) : size}
+            textAnchor="middle"
+            dominantBaseline="central"
+            className={sel ? "fill-amber-300 font-bold" : "fill-white/85"}
+            stroke="#000"
+            strokeOpacity={0.75}
+            strokeWidth={size * 0.18}
+          >
+            {f.ref}
+          </text>
+        );
+      })}
+    </g>
+  );
+}

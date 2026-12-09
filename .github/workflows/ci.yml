@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: App builds; committed template and versions match
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Build the app (type check + bundle)
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      - name: The committed template is the built one
+        run: |
+          git diff --exit-code -- src/boardatlas/template/index.html ||
+            { echo "::error::src/boardatlas/template/index.html is out of date: run 'npm run build' in app/ and commit it"; exit 1; }
+
+      - name: Versions match
+        run: |
+          app=$(node -p "require('./app/package.json').version")
+          py=$(sed -n 's/^__version__ = "\(.*\)".*/\1/p' src/boardatlas/__init__.py)
+          echo "app/package.json $app, src/boardatlas/__init__.py $py"
+          test "$app" = "$py" || { echo "::error::versions differ"; exit 1; }
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            test "${GITHUB_REF_NAME}" = "v$py" || { echo "::error::tag ${GITHUB_REF_NAME} is not v$py"; exit 1; }
+          fi
+
+  demo:
+    name: Atlas of a KiCad demo project (CLI)
+    runs-on: ubuntu-latest
+    container:
+      image: kicad/kicad:10.0.0
+      options: --user root
+    outputs:
+      project: ${{ steps.find.outputs.project }}
+    steps:
+      - name: Python
+        run: command -v python3 >/dev/null || (apt-get update && apt-get install -y --no-install-recommends python3)
+
+      - uses: actions/checkout@v4
+
+      - name: Find a demo project in the image
+        id: find
+        run: |
+          demo=$(find / -path '*/demos/complex_hierarchy/complex_hierarchy.kicad_pro' 2>/dev/null | head -1 || true)
+          echo "project=$demo" >> "$GITHUB_OUTPUT"
+          [ -n "$demo" ] || echo "::warning::The KiCad image has no demo projects; skipping the demo atlas."
+
+      - name: Build the atlas
+        if: steps.find.outputs.project != ''
+        run: |
+          mkdir -p "$HOME/.config"
+          cp -r /home/kicad/.config/kicad "$HOME/.config/" 2>/dev/null || true
+          PYTHONPATH=src python3 -m boardatlas "${{ steps.find.outputs.project }}" -o demo-cli.html --version-label ci
+
+      - uses: actions/upload-artifact@v4
+        if: steps.find.outputs.project != ''
+        with:
+          name: demo-cli
+          path: demo-cli.html
+
+  action:
+    name: Atlas of a KiCad demo project (the action)
+    needs: demo
+    if: needs.demo.outputs.project != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: atlas
+        uses: ./
+        with:
+          project: ${{ needs.demo.outputs.project }}
+          output: demo-action.html
+          version-label: ci
+
+      - name: The output exists
+        run: test -s "${{ steps.atlas.outputs.file }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: demo-action
+          path: demo-action.html

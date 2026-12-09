@@ -1,0 +1,880 @@
+"""BoardAtlas: one self-contained HTML file with a KiCad project's schematic and board,
+cross-probed.
+
+    boardatlas PROJECT.kicad_pro -o atlas.html [--title TEXT]
+
+The page itself is the React app in app/ (built with `npm run build` into
+src/boardatlas/template/index.html, which ships with the package). This module fills
+it with the design data:
+
+* schematic: every sheet as SVG from kicad-cli, plus symbol outlines, pins and wires
+  parsed from the .kicad_sch files and the nets from kicad-cli's netlist;
+* board: front and back as SVG from kicad-cli, plus footprints, pads, tracks, vias
+  and poured copper parsed from the .kicad_pcb file, for highlighting and hit tests;
+  optionally KiCad's ray-traced pictures of both sides.
+
+Parts match by reference. Nets match through the pins they connect (reference +
+pin number), because schematic and board net names differ ("/MCU1/SDA" vs. "SDA").
+Only kicad-cli (KiCad 10) and Python are needed; the page opens offline in any
+current browser.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import gzip
+import html as html_text
+import json
+import math
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from boardatlas import __version__
+from boardatlas.kicad import KiCadCli, child, children, find_kicad_bin, log, parse_sexpr
+
+TEMPLATE = Path(__file__).resolve().parent / "template" / "index.html"
+PLACEHOLDER = "<!--KV_DATA-->"
+
+# --------------------------------------------------------------------------
+# S-expression reading
+# --------------------------------------------------------------------------
+def xy(node) -> tuple[float, float]:
+    return float(node[1]), float(node[2])
+
+
+def prop(node: list, name: str) -> str | None:
+    for p in children(node, "property"):
+        if len(p) > 2 and p[1] == name:
+            return p[2]
+    return None
+
+
+def r3(v: float) -> float:
+    return round(v, 3)
+
+
+# --------------------------------------------------------------------------
+# Schematic
+# --------------------------------------------------------------------------
+PART_FIELDS = ["Description", "ALTIUM_VALUE", "PARTNUMBER", "MANUFACTURER 1", "MANUFACTURER PART NUMBER 1",
+               "MANUFACTURER 2", "MANUFACTURER PART NUMBER 2", "Manufacturer", "MPN", "Datasheet"]
+
+
+def lib_geometry(libsym: list, libs: dict) -> dict:
+    """{unit: {"pts": [(x, y)...], "pins": [(number, x, y)]}} in library coordinates (y up)."""
+    ext = child(libsym, "extends")
+    if ext and ext[1] in libs:
+        return lib_geometry(libs[ext[1]], libs)
+    units: dict[int, dict] = {}
+    for sub in children(libsym, "symbol"):
+        m = re.search(r"_(\d+)_(\d+)$", sub[1])
+        if not m or int(m.group(2)) > 1:  # unit, body style (0 = common, 1 = normal)
+            continue
+        g = units.setdefault(int(m.group(1)), {"pts": [], "pins": []})
+        for it in sub[2:]:
+            if not isinstance(it, list) or not it:
+                continue
+            k = it[0]
+            if k == "rectangle":
+                g["pts"] += [xy(child(it, "start")), xy(child(it, "end"))]
+            elif k in ("polyline", "bezier"):
+                g["pts"] += [xy(p) for p in children(child(it, "pts"), "xy")]
+            elif k == "circle":
+                (cx, cy), r = xy(child(it, "center")), float(child(it, "radius")[1])
+                g["pts"] += [(cx - r, cy - r), (cx + r, cy + r)]
+            elif k == "arc":
+                g["pts"] += [xy(child(it, n)) for n in ("start", "mid", "end") if child(it, n)]
+            elif k == "pin":
+                at = child(it, "at")
+                x, y = float(at[1]), float(at[2])
+                a = math.radians(float(at[3])) if len(at) > 3 else 0.0
+                length = float(child(it, "length")[1]) if child(it, "length") else 0.0
+                number = child(it, "number")
+                g["pts"] += [(x, y), (x + length * math.cos(a), y + length * math.sin(a))]
+                g["pins"].append((number[1] if number else "", x, y))
+    return units
+
+
+def placement(at: list, mirror: str | None):
+    """Map library coordinates (y up) of a placed symbol to sheet coordinates (y down).
+
+    The shape is rotated counter-clockwise by the placement angle, then mirrored
+    along the sheet's axes. Measured on this design with check_placement(): CCW vs.
+    CW puts 91% vs. 49% of pins on a wire, and rotate-then-mirror beats
+    mirror-then-rotate on the mirrored parts.
+    """
+    x0, y0 = float(at[1]), float(at[2])
+    a = math.radians(float(at[3]) if len(at) > 3 else 0.0)
+    c, s = round(math.cos(a), 9), round(math.sin(a), 9)
+
+    def f(px: float, py: float) -> tuple[float, float]:
+        x, y = px, -py  # library y points up, the sheet's y points down
+        x, y = x * c + y * s, -x * s + y * c
+        if mirror == "x":
+            y = -y
+        elif mirror == "y":
+            x = -x
+        return x0 + x, y0 + y
+
+    return f
+
+
+def key(x: float, y: float) -> tuple[int, int]:
+    return round(x * 100), round(y * 100)  # 0.01 mm grid for coincidence tests
+
+
+def resolve_vars(text: str, fields: dict) -> str:
+    return re.sub(r"\$\{([^}]+)\}", lambda m: fields.get(m.group(1), m.group(0)), text or "")
+
+
+class Sheet:
+    def __init__(self, name: str, names: list[str], file: str, page: str, inst_path: str):
+        self.name, self.names, self.file, self.page, self.inst_path = name, names, file, page, inst_path
+        self.symbols: list = []      # [ref, x1, y1, x2, y2]
+        self.pins: list = []         # [ref, number, x, y]
+        self.wires: list = []        # [x1, y1, x2, y2]
+        self.labels: list = []       # [kind, text, x, y]
+        self.power: list = []        # [net name, x, y] (power symbol pins)
+        self.junctions: list = []
+        self.no_connects: list = []
+        self.sheetsyms: list = []    # [child index, x1, y1, x2, y2]
+        self.parent = -1
+
+
+def load_schematic(root: Path) -> tuple[list[Sheet], dict]:
+    """Sheets in hierarchy order, and part details {ref: {...}} from the symbols' fields."""
+    cache: dict[str, list] = {}
+    parts: dict[str, dict] = {}
+
+    def tree(file: str) -> list:
+        if file not in cache:
+            cache[file] = parse_sexpr((root.parent / file).read_text(encoding="utf-8"))
+        return cache[file]
+
+    sheets: list[Sheet] = []
+    root_tree = tree(root.name)
+    root_uuid = child(root_tree, "uuid")[1]
+    root_page = "1"
+    si = child(root_tree, "sheet_instances")
+    if si is not None:
+        for p in children(si, "path"):
+            if p[1] == "/" and child(p, "page"):
+                root_page = child(p, "page")[1]
+
+    def walk(file: str, names: list[str], inst_path: str, page: str, parent: int) -> int:
+        t = tree(file)
+        sh = Sheet(names[-1] if names else "Top", names, file, page, inst_path)
+        sh.parent = parent
+        idx = len(sheets)
+        sheets.append(sh)
+        lib_node = child(t, "lib_symbols")
+        libs = {c[1]: c for c in children(lib_node, "symbol")} if lib_node else {}
+        geo_cache: dict[str, dict] = {}
+        for sym in children(t, "symbol"):
+            lib_id = child(sym, "lib_name") or child(sym, "lib_id")
+            libsym = libs.get(lib_id[1]) if lib_id else None
+            if libsym is None:
+                continue
+            if lib_id[1] not in geo_cache:
+                geo_cache[lib_id[1]] = lib_geometry(libsym, libs)
+            geo = geo_cache[lib_id[1]]
+            unit = int(child(sym, "unit")[1]) if child(sym, "unit") else 1
+            ref = prop(sym, "Reference") or "?"
+            inst = child(sym, "instances")
+            if inst is not None:
+                for proj in children(inst, "project"):
+                    for p in children(proj, "path"):
+                        if p[1] == inst_path:
+                            ref = child(p, "reference")[1] if child(p, "reference") else ref
+                            unit = int(child(p, "unit")[1]) if child(p, "unit") else unit
+            mirror = child(sym, "mirror")
+            f = placement(child(sym, "at"), mirror[1] if mirror else None)
+            geos = [geo.get(0, {"pts": [], "pins": []}), geo.get(unit, {"pts": [], "pins": []})]
+            pts = [f(x, y) for g in geos for x, y in g["pts"]]
+            is_power = child(libsym, "power") is not None or ref.startswith("#")
+            for g in geos:
+                for number, x, y in g["pins"]:
+                    px, py = f(x, y)
+                    if is_power:
+                        sh.power.append([prop(sym, "Value") or "", px, py])
+                    else:
+                        sh.pins.append([ref, number, px, py])
+            if is_power:
+                continue
+            if pts:
+                xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+                sh.symbols.append([ref, min(xs), min(ys), max(xs), max(ys)])
+            if ref not in parts:
+                fields = {p[1]: p[2] for p in children(sym, "property") if len(p) > 2}
+                info = {"value": resolve_vars(fields.get("Value", ""), fields),
+                        "footprint": fields.get("Footprint", "")}
+                for name in PART_FIELDS:
+                    if fields.get(name, "").strip() and fields[name] not in ("~",):
+                        info[name] = resolve_vars(fields[name], fields)
+                parts[ref] = info
+        for w in children(t, "wire"):
+            (x1, y1), (x2, y2) = [xy(p) for p in children(child(w, "pts"), "xy")][:2]
+            sh.wires.append([x1, y1, x2, y2])
+        for j in children(t, "junction"):
+            sh.junctions.append(xy(child(j, "at")))
+        for nc in children(t, "no_connect"):
+            sh.no_connects.append(xy(child(nc, "at")))
+        for kind in ("label", "global_label", "hierarchical_label"):
+            for lb in children(t, kind):
+                x, y = xy(child(lb, "at"))
+                sh.labels.append([kind, lb[1], x, y])
+        for s in children(t, "sheet"):
+            sname, sfile = prop(s, "Sheetname") or prop(s, "Sheet name"), prop(s, "Sheetfile") or prop(s, "Sheet file")
+            suuid = child(s, "uuid")[1]
+            spage = "?"
+            inst = child(s, "instances")
+            if inst is not None:
+                for proj in children(inst, "project"):
+                    for p in children(proj, "path"):
+                        if p[1] == inst_path and child(p, "page"):
+                            spage = child(p, "page")[1]
+            (x, y), (w, h) = xy(child(s, "at")), xy(child(s, "size"))
+            ci = walk(sfile, names + [sname], f"{inst_path}/{suuid}", spage, idx)
+            sh.sheetsyms.append([ci, x, y, x + w, y + h])
+        return idx
+
+    walk(root.name, [], f"/{root_uuid}", root_page, -1)
+    return sheets, parts
+
+
+def check_placement(sheets: list[Sheet]) -> float:
+    """Share of component pins on a wire end, junction, label, no-connect, power pin or other pin."""
+    hits = total = 0
+    for sh in sheets:
+        spots = Counter()
+        for x1, y1, x2, y2 in sh.wires:
+            spots[key(x1, y1)] += 1
+            spots[key(x2, y2)] += 1
+        for x, y in sh.junctions + sh.no_connects:
+            spots[key(x, y)] += 1
+        for _, _, x, y in sh.labels:
+            spots[key(x, y)] += 1
+        for _, x, y in sh.power:
+            spots[key(x, y)] += 1
+        pin_spots = Counter(key(x, y) for _, _, x, y in sh.pins)
+        for _, _, x, y in sh.pins:
+            k = key(x, y)
+            total += 1
+            hits += spots[k] > 0 or pin_spots[k] > 1
+    return hits / total if total else 1.0
+
+
+class UnionFind:
+    def __init__(self):
+        self.parent: dict = {}
+
+    def find(self, a):
+        self.parent.setdefault(a, a)
+        while self.parent[a] != a:
+            self.parent[a] = self.parent[self.parent[a]]
+            a = self.parent[a]
+        return a
+
+    def union(self, a, b):
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.parent[ra] = rb
+
+
+def netlist_nets(cli: KiCadCli, sch: Path, tmp: Path) -> dict[str, list[tuple[str, str]]]:
+    out = tmp / "netlist.net"
+    cli("sch", "export", "netlist", "--format", "kicadsexpr", "-o", str(out), str(sch), quiet=True)
+    t = parse_sexpr(out.read_text(encoding="utf-8"))
+    nets: dict[str, list] = {}
+    for n in children(child(t, "nets"), "net"):
+        nets[child(n, "name")[1]] = [(child(nd, "ref")[1], child(nd, "pin")[1]) for nd in children(n, "node")]
+    return nets
+
+
+LABEL_KINDS = {"label": "L", "global_label": "G", "hierarchical_label": "H", "power": "P"}
+
+
+def assign_wire_nets(sheets: list[Sheet], pin_net: dict, net_names: set[str]) -> tuple[list[list], list[list]]:
+    """Per sheet: wires [[net, x1, y1, x2, y2], ...] whose net could be identified, and
+    labels [[net or None, kind, text, x, y], ...] (net labels and power symbols)."""
+    result, label_result = [], []
+    for sh in sheets:
+        uf = UnionFind()
+        horiz, vert = defaultdict(list), defaultdict(list)
+        for i, (x1, y1, x2, y2) in enumerate(sh.wires):
+            uf.union(key(x1, y1), key(x2, y2))
+            uf.union(("w", i), key(x1, y1))
+            if round(y1, 2) == round(y2, 2):
+                horiz[round(y1 * 100)].append((min(x1, x2), max(x1, x2), i))
+            elif round(x1, 2) == round(x2, 2):
+                vert[round(x1 * 100)].append((min(y1, y2), max(y1, y2), i))
+
+        def on_wire(x: float, y: float):
+            for lo, hi, i in horiz.get(round(y * 100), ()):
+                if lo - 0.01 <= x <= hi + 0.01:
+                    yield i
+            for lo, hi, i in vert.get(round(x * 100), ()):
+                if lo - 0.01 <= y <= hi + 0.01:
+                    yield i
+
+        points = [(x1, y1) for x1, y1, _, _ in sh.wires] + [(x2, y2) for _, _, x2, y2 in sh.wires]
+        points += list(sh.junctions)
+        for x, y in points:  # a wire end or junction on another wire connects to it
+            for i in on_wire(x, y):
+                uf.union(key(x, y), ("w", i))
+        votes: dict = defaultdict(Counter)
+        for ref, number, x, y in sh.pins:
+            net = pin_net.get((ref, number))
+            if net:
+                for i in on_wire(x, y):
+                    votes[uf.find(("w", i))][net] += 1
+        path = "/" + "/".join(sh.names) + "/" if sh.names else "/"
+        for kind, text, x, y in sh.labels:
+            for cand in ((text,) if kind == "global_label" else (path + text, text)):
+                if cand in net_names:
+                    for i in on_wire(x, y):
+                        votes[uf.find(("w", i))][cand] += 1
+                    break
+        for name, x, y in sh.power:
+            if name in net_names:
+                for i in on_wire(x, y):
+                    votes[uf.find(("w", i))][name] += 1
+        wires = []
+        for i, (x1, y1, x2, y2) in enumerate(sh.wires):
+            v = votes.get(uf.find(("w", i)))
+            if v:
+                wires.append([v.most_common(1)[0][0], x1, y1, x2, y2])
+        result.append(wires)
+
+        # labels: the net of the wire they sit on, else the net their name stands for
+        labels, seen = [], set()
+        for kind, text, x, y in sh.labels + [["power", n, x, y] for n, x, y in sh.power]:
+            if (kind, text, key(x, y)) in seen:
+                continue
+            seen.add((kind, text, key(x, y)))
+            net = None
+            for i in on_wire(x, y):
+                v = votes.get(uf.find(("w", i)))
+                if v:
+                    net = v.most_common(1)[0][0]
+                    break
+            if net is None:
+                cands = (text,) if kind in ("global_label", "power") else (path + text, text)
+                net = next((c for c in cands if c in net_names), None)
+            labels.append([net, LABEL_KINDS[kind], text, x, y])
+        label_result.append(labels)
+    return result, label_result
+
+
+# --------------------------------------------------------------------------
+# Board
+# --------------------------------------------------------------------------
+def net_of(node: list) -> str | None:
+    n = child(node, "net")
+    return n[-1] if n is not None and len(n) > 1 and isinstance(n[-1], str) else None
+
+
+def load_board(pcb: Path) -> dict:
+    """Footprints with pads, front/back tracks, vias and zone outlines, in board mm."""
+    b = parse_sexpr(pcb.read_text(encoding="utf-8"))
+    nets: dict[str, int] = {}
+
+    def nid(name: str | None) -> int:
+        if not name:
+            return -1
+        return nets.setdefault(name, len(nets))
+
+    footprints, pad_net = [], {}
+    for fp in children(b, "footprint"):
+        ref = prop(fp, "Reference") or "?"
+        side = "B" if child(fp, "layer")[1].startswith("B.") else "F"
+        at = child(fp, "at")
+        X, Y = float(at[1]), float(at[2])
+        A = math.radians(float(at[3]) if len(at) > 3 else 0.0)
+        c, s = math.cos(A), math.sin(A)
+        place = lambda lx, ly: (X + lx * c + ly * s, Y - lx * s + ly * c)  # KiCad: CCW, y down
+        pads, pts = [], []
+        for p in children(fp, "pad"):
+            pa, size = child(p, "at"), child(p, "size")
+            px, py = place(float(pa[1]), float(pa[2]))
+            ang = float(pa[3]) if len(pa) > 3 else 0.0  # pad angle in the file is absolute
+            w, h = (float(size[1]), float(size[2])) if size else (0.5, 0.5)
+            shape = p[3] if len(p) > 3 else "rect"
+            layers = " ".join(child(p, "layers")[1:]) if child(p, "layers") else ""
+            on = "FB" if "*.Cu" in layers or ("F.Cu" in layers and "B.Cu" in layers) else (
+                "B" if "B.Cu" in layers else "F")
+            net = net_of(p)
+            if net:
+                pad_net[(ref, p[1])] = net
+            pads.append([nid(net), p[1], shape, r3(px), r3(py), r3(w), r3(h), round(ang, 1), on])
+            rr = math.hypot(w, h) / 2
+            pts += [(px - rr, py - rr), (px + rr, py + rr)]
+        for g in fp[1:]:  # courtyard outline, if any, defines the part's extent
+            if isinstance(g, list) and g and g[0] in ("fp_line", "fp_rect", "fp_poly", "fp_circle", "fp_arc"):
+                layer = child(g, "layer")
+                if layer is None or not layer[1].endswith("CrtYd"):
+                    continue
+                for k in ("start", "end", "mid", "center"):
+                    if child(g, k):
+                        pts.append(place(*xy(child(g, k))))
+                if child(g, "pts"):
+                    pts += [place(*xy(q)) for q in children(child(g, "pts"), "xy")]
+        if not pts:
+            pts = [(X - 0.5, Y - 0.5), (X + 0.5, Y + 0.5)]
+        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+        footprints.append({"ref": ref, "side": side, "x": r3(X), "y": r3(Y), "rot": round(math.degrees(A), 1),
+                           "box": [r3(min(xs)), r3(min(ys)), r3(max(xs)), r3(max(ys))], "pads": pads})
+
+    tracks = []
+    for s in children(b, "segment"):
+        layer = child(s, "layer")[1]
+        if layer in ("F.Cu", "B.Cu"):
+            (x1, y1), (x2, y2) = xy(child(s, "start")), xy(child(s, "end"))
+            tracks.append([nid(net_of(s)), layer[0], r3(x1), r3(y1), r3(x2), r3(y2), r3(float(child(s, "width")[1]))])
+    for a in children(b, "arc"):
+        layer = child(a, "layer")[1]
+        if layer in ("F.Cu", "B.Cu"):
+            p1, pm, p2 = xy(child(a, "start")), xy(child(a, "mid")), xy(child(a, "end"))
+            w = r3(float(child(a, "width")[1]))
+            for q1, q2 in ((p1, pm), (pm, p2)):  # coarse, good enough for highlighting
+                tracks.append([nid(net_of(a)), layer[0], r3(q1[0]), r3(q1[1]), r3(q2[0]), r3(q2[1]), w])
+    vias = []
+    for v in children(b, "via"):
+        x, y = xy(child(v, "at"))
+        vias.append([nid(net_of(v)), r3(x), r3(y), r3(float(child(v, "size")[1]))])
+    zones = []  # the poured copper as filled (with clearances), front and back only
+    for z in children(b, "zone"):
+        layers = [child(z, "layer")[1]] if child(z, "layer") else list(child(z, "layers")[1:]) if child(z, "layers") else []
+        net = nid(net_of(z) or (child(z, "net_name") or [None, None])[1])
+        for fill in children(z, "filled_polygon"):
+            layer = child(fill, "layer")[1] if child(fill, "layer") else (layers[0] if layers else "")
+            if layer in ("F.Cu", "B.Cu"):
+                pts = [c for q in children(child(fill, "pts"), "xy") for c in (r3(float(q[1])), r3(float(q[2])))]
+                zones.append([net, layer[0], pts])
+
+    outline = board_outline(b)
+    edge = []
+    for g in b[1:]:
+        if isinstance(g, list) and g and g[0].startswith("gr_") and child(g, "layer") and child(g, "layer")[1] == "Edge.Cuts":
+            for k in ("start", "end", "mid", "center"):
+                if child(g, k):
+                    edge.append(xy(child(g, k)))
+            if child(g, "pts"):
+                edge += [xy(q) for q in children(child(g, "pts"), "xy")]
+    if not edge:
+        edge = [(f["box"][0], f["box"][1]) for f in footprints] + [(f["box"][2], f["box"][3]) for f in footprints]
+    bbox = [r3(min(p[0] for p in edge)), r3(min(p[1] for p in edge)), r3(max(p[0] for p in edge)), r3(max(p[1] for p in edge))]
+    return {"nets": list(nets), "footprints": footprints, "tracks": tracks, "vias": vias, "zones": zones,
+            "bbox": bbox, "pad_net": pad_net, "outline": outline}
+
+
+def board_outline(b: list) -> list[list[tuple[float, float]]]:
+    """Closed loops of the Edge.Cuts outline (arcs as short segments), for filling the board."""
+    segs = []
+    for g in b[1:]:
+        if not (isinstance(g, list) and g and g[0].startswith("gr_") and child(g, "layer") is not None
+                and child(g, "layer")[1] == "Edge.Cuts"):
+            continue
+        if g[0] == "gr_line":
+            segs.append([xy(child(g, "start")), xy(child(g, "end"))])
+        elif g[0] == "gr_arc":
+            (x1, y1), (xm, ym), (x2, y2) = xy(child(g, "start")), xy(child(g, "mid")), xy(child(g, "end"))
+            d = 2 * (x1 * (ym - y2) + xm * (y2 - y1) + x2 * (y1 - ym))
+            if abs(d) < 1e-9:
+                segs.append([(x1, y1), (x2, y2)])
+                continue
+            ux = ((x1 * x1 + y1 * y1) * (ym - y2) + (xm * xm + ym * ym) * (y2 - y1) + (x2 * x2 + y2 * y2) * (y1 - ym)) / d
+            uy = ((x1 * x1 + y1 * y1) * (x2 - xm) + (xm * xm + ym * ym) * (x1 - x2) + (x2 * x2 + y2 * y2) * (xm - x1)) / d
+            r = math.hypot(x1 - ux, y1 - uy)
+            a1, am, a2 = (math.atan2(y - uy, x - ux) for x, y in ((x1, y1), (xm, ym), (x2, y2)))
+            span = (a2 - a1) % (2 * math.pi)
+            if not ((am - a1) % (2 * math.pi) < span):  # the arc runs the other way round
+                span -= 2 * math.pi
+            n = max(4, int(abs(span) * r / 0.5))
+            segs.append([(ux + r * math.cos(a1 + span * i / n), uy + r * math.sin(a1 + span * i / n)) for i in range(n + 1)])
+        elif g[0] == "gr_rect":
+            (x1, y1), (x2, y2) = xy(child(g, "start")), xy(child(g, "end"))
+            segs.append([(x1, y1), (x2, y1), (x2, y2), (x1, y2), (x1, y1)])
+        elif g[0] == "gr_circle":
+            (cx, cy), (ex, ey) = xy(child(g, "center")), xy(child(g, "end"))
+            r = math.hypot(ex - cx, ey - cy)
+            segs.append([(cx + r * math.cos(i * math.pi / 32), cy + r * math.sin(i * math.pi / 32)) for i in range(65)])
+        elif g[0] == "gr_poly" and child(g, "pts") is not None:
+            pts = [xy(q) for q in children(child(g, "pts"), "xy")]
+            segs.append(pts + pts[:1])
+    loops, k = [], lambda p: (round(p[0], 2), round(p[1], 2))
+    while segs:
+        loop = list(segs.pop())
+        while k(loop[0]) != k(loop[-1]):
+            for i, s in enumerate(segs):
+                if k(s[0]) == k(loop[-1]):
+                    loop += s[1:]
+                elif k(s[-1]) == k(loop[-1]):
+                    loop += list(reversed(s))[1:]
+                else:
+                    continue
+                segs.pop(i)
+                break
+            else:
+                break  # open outline: keep what we have
+        loops.append([(r3(x), r3(y)) for x, y in loop])
+    return loops
+
+
+def board_svg(cli: KiCadCli, pcb: Path, side: str, tmp: Path) -> tuple[str, float, float]:
+    out = tmp / f"board_{side}.svg"
+    cli("pcb", "export", "svg", "--mode-single", "--page-size-mode", "1", "--exclude-drawing-sheet",
+        "--drill-shape-opt", "2", "-l", f"{side}.Cu,{side}.SilkS,{side}.Fab,Edge.Cuts", "-o", str(out), str(pcb), quiet=True)
+    text = out.read_text(encoding="utf-8")
+    text = text.replace("fill:#FFFFFF", "fill:#0B0D10")  # drill holes: dark instead of white
+    vb = re.search(r'viewBox="([\d.\s-]+)"', text).group(1).split()
+    return text, float(vb[2]), float(vb[3])
+
+
+# Populated look (2D): classic green soldermask, ENIG (gold) pads, white silkscreen.
+REAL = {"substrate": "#18452a", "copper": "#2a6a3d", "finish": "#d6b24a", "silk": "#f1f1ea",
+        "edge": "#c4a85c", "hole": "#0b0d10"}
+
+
+def layer_svg(cli: KiCadCli, pcb: Path, layer: str, tmp: Path) -> tuple[str, str]:
+    """One layer as black-and-white SVG: (svg start tag, drawing)."""
+    out = tmp / f"layer_{layer.replace('.', '_')}.svg"
+    cli("pcb", "export", "svg", "--mode-single", "--page-size-mode", "1", "--exclude-drawing-sheet",
+        "--black-and-white", "--drill-shape-opt", "2", "-l", layer, "-o", str(out), str(pcb), quiet=True)
+    text = out.read_text(encoding="utf-8")
+    start = text.index("<svg")
+    head = text[start:text.index(">", start) + 1]
+    body = re.sub(r"<title>.*?</title>|<desc>.*?</desc>", "", text[start + len(head):text.rindex("</svg>")], flags=re.S)
+    return head, body
+
+
+def realistic_svg(cli: KiCadCli, pcb: Path, side: str, outline: list, tmp: Path) -> str:
+    """The board side in material colours: substrate, copper under mask, plated pads, silkscreen."""
+    head, layers = "", []
+    for layer, color in ((f"{side}.Cu", REAL["copper"]), (f"{side}.Mask", REAL["finish"]),
+                         (f"{side}.SilkS", REAL["silk"]), ("Edge.Cuts", REAL["edge"])):
+        h, body = layer_svg(cli, pcb, layer, tmp)
+        head = head or h
+        layers.append(body.replace("#000000", color).replace("#FFFFFF", REAL["hole"]))
+    d = "".join("M" + "L".join(f"{x} {y}" for x, y in loop) + "Z" for loop in outline)
+    substrate = f'<path d="{d}" style="fill:{REAL["substrate"]};fill-rule:evenodd;stroke:none"/>' if d else ""
+    return head + substrate + "".join(layers) + "</svg>"  # KiCad's <svg> tag declares the namespace
+
+
+# --------------------------------------------------------------------------
+# Stand-in 3D models for parts without one (used for the ray-traced pictures only)
+# --------------------------------------------------------------------------
+NO_BODY = re.compile(r"^(TP|M|MH|FID|LOGO|E)\d", re.I)            # test points, holes, fiducials, logos
+NO_BODY_NAMES = re.compile(r"(One_pad|FIDUCIAL|SMDJP|HOLE|NetTie)", re.I)
+CHIP = re.compile(r"^(CAP|RES|IND|LED|DIO|FUS)[A-Z]?(\d{2})(\d{2})X(\d+)", re.I)   # IPC chip names, e.g. CAPC1005X06N
+IC_IPC = re.compile(r"^(QFN|DFN|SON|VSON|WSON|QFP|LQFP|TQFP|BGA|SOIC|SOP|SSOP|TSSOP|SOT|SOD)\d+P(\d+)X(\d+)X(\d+)", re.I)
+RGB = {  # body colour, termination colour
+    "C": ((0.78, 0.65, 0.44), (0.80, 0.80, 0.82)), "R": ((0.07, 0.07, 0.08), (0.80, 0.80, 0.82)),
+    "L": ((0.22, 0.22, 0.24), (0.80, 0.80, 0.82)), "LED": ((0.93, 0.93, 0.88), (0.80, 0.80, 0.82)),
+    "D": ((0.09, 0.09, 0.10), (0.80, 0.80, 0.82)), "IC": ((0.09, 0.09, 0.10), None),
+    "Y": ((0.74, 0.75, 0.77), None), "FL": ((0.20, 0.20, 0.22), None), "J": ((0.90, 0.88, 0.80), None),
+}
+
+
+def _family(ref: str, name: str) -> str:
+    p = re.match(r"[A-Za-z]+", ref).group(0).upper() if re.match(r"[A-Za-z]+", ref) else ""
+    if name.upper().startswith("LED") or p == "LED":
+        return "LED"
+    return {"C": "C", "R": "R", "RN": "R", "L": "L", "FB": "L", "D": "D", "Y": "Y", "X": "Y", "FL": "FL",
+            "J": "J", "CON": "J", "P": "J"}.get(p, "IC")
+
+
+def _local_extents(fp: list) -> tuple[list, dict]:
+    """Pad centres and the pad, fabrication-outline and courtyard boxes in the footprint's own
+    (unrotated) frame."""
+    at = child(fp, "at")
+    rot = float(at[3]) if len(at) > 3 else 0.0
+    centres, pts = [], []
+    for p in children(fp, "pad"):
+        pa, size = child(p, "at"), child(p, "size")
+        x, y = float(pa[1]), float(pa[2])
+        w, h = (float(size[1]), float(size[2])) if size else (0.0, 0.0)
+        if round(((float(pa[3]) if len(pa) > 3 else 0.0) - rot) / 90) % 2:  # pad turned by 90° in the footprint
+            w, h = h, w
+        centres.append((x, y))
+        pts += [(x - w / 2, y - h / 2), (x + w / 2, y + h / 2)]
+    groups = {"pads": pts, "Fab": [], "CrtYd": []}
+    for g in fp[1:]:
+        if isinstance(g, list) and g and g[0] in ("fp_line", "fp_rect", "fp_poly", "fp_arc", "fp_circle") \
+                and child(g, "layer") is not None:
+            kind = child(g, "layer")[1].split(".")[-1]
+            if kind in groups:
+                for k in ("start", "mid", "end"):
+                    if child(g, k):
+                        groups[kind].append(xy(child(g, k)))
+                if child(g, "pts"):
+                    groups[kind] += [xy(q) for q in children(child(g, "pts"), "xy")]
+    boxes = {}
+    for k, q in groups.items():
+        if len(q) >= 2:
+            xs, ys = [a[0] for a in q], [a[1] for a in q]
+            if max(xs) - min(xs) > 0.1 and max(ys) - min(ys) > 0.1:
+                boxes[k] = (min(xs), min(ys), max(xs), max(ys))
+    return centres, boxes
+
+
+def body_spec(fp: list) -> dict | None:
+    """Box(es) standing in for a part: from its IPC footprint name if it has one, else its outline."""
+    name, ref = fp[1].split(":")[-1], prop(fp, "Reference") or ""
+    if NO_BODY.match(ref) or NO_BODY_NAMES.search(name):
+        return None
+    family = _family(ref, name)
+    centres, boxes = _local_extents(fp)
+    if not centres or "pads" not in boxes:
+        return None
+    # the body: the fabrication outline if drawn, else the courtyard less its clearance, else the pads
+    ext, inset = (boxes["Fab"], 0.0) if "Fab" in boxes else (boxes["CrtYd"], 0.25) if "CrtYd" in boxes \
+        else (boxes["pads"], 0.1)
+    cx, cy = (ext[0] + ext[2]) / 2, (ext[1] + ext[3]) / 2
+    m = CHIP.match(name)
+    if m:
+        length, width = int(m.group(2)) / 10, int(m.group(3)) / 10
+        raw = int(m.group(4))
+        # tenths of a mm in this library (X06 = 0.6 mm), hundredths in IPC-7351 (X55 = 0.55 mm)
+        height = raw / 10 if len(m.group(4)) == 2 and raw / 10 <= max(length, width) else raw / 100
+        xs, ys = [c[0] for c in centres], [c[1] for c in centres]
+        along_x = (max(xs) - min(xs)) >= (max(ys) - min(ys))
+        cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
+        return {"kind": "chip", "family": family, "lx": length if along_x else width,
+                "ly": width if along_x else length, "h": max(height, 0.2), "along_x": along_x, "cx": cx, "cy": cy}
+    m = IC_IPC.match(name)
+    if m and m.group(1).upper() not in ("SOIC", "SOP", "SSOP", "TSSOP", "SOT", "SOD"):  # these give lead span, not body
+        lx, ly, h = int(m.group(2)) / 100, int(m.group(3)) / 100, int(m.group(4)) / 100
+        return {"kind": "box", "family": family, "lx": lx, "ly": ly, "h": h, "cx": cx, "cy": cy}
+    lx, ly = max(ext[2] - ext[0] - 2 * inset, 0.3), max(ext[3] - ext[1] - 2 * inset, 0.3)
+    area = lx * ly
+    h = {"Y": 0.7, "FL": 1.2, "L": 1.2, "D": 1.0, "C": 1.2, "R": 0.5, "J": 5.0}.get(
+        family, 3.0 if area > 300 else 1.4 if area > 40 else 1.0)
+    return {"kind": "box", "family": family, "lx": lx, "ly": ly, "h": h, "cx": cx, "cy": cy}
+
+
+def vrml_model(spec: dict) -> str:
+    """A VRML 2 model of the stand-in body, centred on the origin (KiCad: 1 VRML unit = 2.54 mm)."""
+    u = lambda v: f"{v / 2.54:.5f}"
+    body, ends = RGB.get(spec["family"], RGB["IC"])
+
+    def box(x0, x1, y0, y1, z0, z1, rgb):
+        pts = [(x, y, z) for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)]
+        faces = "0 2 3 1 -1 4 5 7 6 -1 0 1 5 4 -1 2 6 7 3 -1 0 4 6 2 -1 1 3 7 5 -1"
+        return ("Shape { appearance Appearance { material Material { diffuseColor %.3f %.3f %.3f "
+                "specularColor 0.25 0.25 0.25 shininess 0.3 } }\n geometry IndexedFaceSet { coord Coordinate { point [ %s ] }"
+                " coordIndex [ %s ] } }\n" % (*rgb, ", ".join(f"{u(x)} {u(y)} {u(z)}" for x, y, z in pts), faces))
+
+    lx, ly, h = spec["lx"], spec["ly"], spec["h"]
+    out = "#VRML V2.0 utf8\n"
+    if spec["kind"] == "chip" and ends:
+        # body with metal terminations at both ends of its long axis
+        e = 0.2 * (lx if spec["along_x"] else ly)
+        if spec["along_x"]:
+            out += box(-lx / 2 + e, lx / 2 - e, -ly / 2, ly / 2, 0, h, body)
+            out += box(-lx / 2, -lx / 2 + e, -ly / 2, ly / 2, 0, h, ends) + box(lx / 2 - e, lx / 2, -ly / 2, ly / 2, 0, h, ends)
+        else:
+            out += box(-lx / 2, lx / 2, -ly / 2 + e, ly / 2 - e, 0, h, body)
+            out += box(-lx / 2, lx / 2, -ly / 2, -ly / 2 + e, 0, h, ends) + box(-lx / 2, lx / 2, ly / 2 - e, ly / 2, 0, h, ends)
+    else:
+        out += box(-lx / 2, lx / 2, -ly / 2, ly / 2, 0, h, body)
+    return out
+
+
+def populated_board(pcb: Path, tmp: Path) -> tuple[Path, int]:
+    """A copy of the board in which every part without a 3D model gets a stand-in model."""
+    text = pcb.read_text(encoding="utf-8")
+    tree = parse_sexpr(text)
+    starts = [m.start() for m in re.finditer(r"\n\t\(footprint ", text)]
+    fps = list(children(tree, "footprint"))
+    if len(starts) != len(fps):
+        return pcb, 0
+    models_dir = tmp / "standin_models"
+    models_dir.mkdir(exist_ok=True)
+    files: dict[str, Path] = {}
+    pieces, last, added = [], 0, 0
+    for s, fp in zip(starts, fps):
+        if child(fp, "model") is not None:
+            continue
+        spec = body_spec(fp)
+        if not spec:
+            continue
+        key = "%s_%s_%.2f_%.2f_%.2f_%s" % (spec["kind"], spec["family"], spec["lx"], spec["ly"], spec["h"], spec.get("along_x", ""))
+        if key not in files:
+            files[key] = models_dir / f"body_{len(files)}.wrl"
+            files[key].write_text(vrml_model(spec), encoding="utf-8")
+        end = text.find("\n\t)", s + 1)  # a footprint's lines are indented deeper, so this is its closing paren
+        # model offsets have y pointing up; a bottom part's model is also flipped, which undoes that
+        oy = spec["cy"] if child(fp, "layer")[1] == "B.Cu" else -spec["cy"]
+        pieces += [text[last:end], f'\n\t\t(model "{files[key].as_posix()}"\n\t\t\t(offset\n\t\t\t\t(xyz {spec["cx"]:.4f} {oy:.4f} 0)\n'
+                   f'\t\t\t)\n\t\t\t(scale\n\t\t\t\t(xyz 1 1 1)\n\t\t\t)\n\t\t\t(rotate\n\t\t\t\t(xyz 0 0 0)\n\t\t\t)\n\t\t)']
+        last = end
+        added += 1
+    out = tmp / f"populated_{pcb.name}"
+    out.write_text("".join(pieces) + text[last:], encoding="utf-8")
+    return out, added
+
+
+def board_render(cli: KiCadCli, pcb: Path, side: str, size: int, tmp: Path) -> bytes:
+    """KiCad's ray-traced picture of one side (real materials, 3D models where the footprints have
+    them), transparent around the board so the viewer can find the board in it."""
+    out = tmp / f"render_{side}.png"
+    cli("pcb", "render", "--side", "top" if side == "F" else "bottom", "--quality", "basic", "-w", str(size),
+        "-h", str(size), "--background", "transparent", "-o", str(out), str(pcb), quiet=True)
+    return out.read_bytes()
+
+
+def git_version(where: Path) -> str:
+    """The tag of the checked-out commit, or the latest tag plus the commits since it
+    (v1.2-3-gabc1234), as git describe gives it; empty outside a repository."""
+    try:
+        r = subprocess.run(["git", "-C", str(where), "describe", "--tags", "--always"],
+                           capture_output=True, text=True, timeout=20)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+# --------------------------------------------------------------------------
+# Assembly
+# --------------------------------------------------------------------------
+def gz64(data: str | bytes) -> str:
+    raw = data.encode("utf-8") if isinstance(data, str) else data
+    return base64.b64encode(gzip.compress(raw, 9, mtime=0)).decode("ascii")
+
+
+def svg_for_sheet(svg_dir: Path, root_stem: str, sh: Sheet) -> Path | None:
+    def norm(s: str) -> str:
+        return re.sub(r"[^A-Za-z0-9]+", "", s).lower()
+
+    want = norm("-".join([root_stem] + sh.names))
+    for f in svg_dir.glob("*.svg"):
+        if norm(f.stem) == want:
+            return f
+    return None
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="boardatlas", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"boardatlas {__version__}")
+    ap.add_argument("project", type=Path, help=".kicad_pro (with .kicad_sch and .kicad_pcb next to it)")
+    ap.add_argument("-o", "--output", type=Path, required=True, help="HTML file to write")
+    ap.add_argument("--kicad-bin", help="folder containing kicad-cli (auto-detected)")
+    ap.add_argument("--title", help="title shown in the viewer (default: project name)")
+    ap.add_argument("--version-label", default=None,
+                    help="shown next to the title (default: the git tag, from git describe --tags)")
+    ap.add_argument("--no-render", action="store_true", help="skip the ray-traced board pictures (faster)")
+    ap.add_argument("--no-standins", action="store_true",
+                    help="render only the 3D models the footprints have (no generated bodies for the rest)")
+    ap.add_argument("--render-size", type=int, default=2400, help="size of the ray-traced pictures in px")
+    args = ap.parse_args()
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(errors="replace")
+    if not TEMPLATE.exists():
+        sys.exit(f"{TEMPLATE} missing: build the app first (cd app && npm ci && npm run build)")
+
+    pro = args.project.resolve().with_suffix(".kicad_pro")
+    sch, pcb = pro.with_suffix(".kicad_sch"), pro.with_suffix(".kicad_pcb")
+    for f in (sch, pcb):
+        if not f.exists():
+            sys.exit(f"{f} not found")
+    cli = KiCadCli(find_kicad_bin(args.kicad_bin))
+    started = time.time()
+
+    with tempfile.TemporaryDirectory(prefix="kv") as tmp_s:
+        tmp = Path(tmp_s)
+        log("reading the schematic")
+        sheets, parts = load_schematic(sch)
+        log(f"{len(sheets)} sheets, {len(parts)} parts; {check_placement(sheets):.1%} of pins land on "
+            "a wire, label or pin")
+        nets = netlist_nets(cli, sch, tmp)
+        pin_net = {node: name for name, nodes in nets.items() for node in nodes}
+        wires, labels = assign_wire_nets(sheets, pin_net, set(nets))
+        log(f"{len(nets)} schematic nets; {sum(map(len, wires))} of {sum(len(s.wires) for s in sheets)} "
+            "wires assigned to a net")
+
+        log("reading the board")
+        board = load_board(pcb)
+        bnet_index = {n: i for i, n in enumerate(board["nets"])}
+        sch_to_board, board_to_sch = [], defaultdict(list)
+        for i, (name, nodes) in enumerate(nets.items()):
+            c = Counter(board["pad_net"][n] for n in nodes if n in board["pad_net"])
+            bn = bnet_index[c.most_common(1)[0][0]] if c else -1
+            sch_to_board.append(bn)
+            if bn >= 0:
+                board_to_sch[bn].append(i)
+        log(f"{len(board['footprints'])} footprints, {len(board['tracks'])} front/back track pieces, "
+            f"{len(board['vias'])} vias; {sum(b >= 0 for b in sch_to_board)} schematic nets matched to board nets")
+
+        log("exporting SVGs")
+        svg_dir = tmp / "svg"
+        cli("sch", "export", "svg", "-o", str(svg_dir), "-D", f"CURRENTTIME={time.strftime('%H:%M:%S')}",
+            str(sch), quiet=True)
+        net_index = {n: i for i, n in enumerate(nets)}
+        svgs, sch_sheets = [], []
+        for sh, sw, sl in zip(sheets, wires, labels):
+            f = svg_for_sheet(svg_dir, sch.stem, sh)
+            if f is None:
+                sys.exit(f"no SVG found for sheet {'/'.join(sh.names) or 'top'}")
+            text = f.read_text(encoding="utf-8")
+            vb = re.search(r'viewBox="([\d.\s-]+)"', text).group(1).split()
+            sch_sheets.append({
+                "name": sh.name, "path": "/" + "/".join(sh.names), "page": sh.page, "parent": sh.parent,
+                "w": float(vb[2]), "h": float(vb[3]), "svg": len(svgs),
+                "symbols": [[r, r3(a), r3(b), r3(c), r3(d)] for r, a, b, c, d in sh.symbols],
+                "pins": [[net_index[pin_net[(r, n)]], r3(x), r3(y)] for r, n, x, y in sh.pins if (r, n) in pin_net],
+                "wires": [[net_index[n], r3(a), r3(b), r3(c), r3(d)] for n, a, b, c, d in sw],
+                "sheetsyms": [[i, r3(a), r3(b), r3(c), r3(d)] for i, a, b, c, d in sh.sheetsyms],
+                "labels": [[net_index.get(n, -1), k, text, r3(x), r3(y)] for n, k, text, x, y in sl],
+            })
+            svgs.append(gz64(text))
+        sides, renders, images = {}, {}, []
+        for side in ("F", "B"):
+            text, w, h = board_svg(cli, pcb, side, tmp)
+            sides[side] = {"svg": len(svgs), "w": w, "h": h}
+            svgs.append(gz64(text))
+            sides[side]["real"] = len(svgs)
+            svgs.append(gz64(realistic_svg(cli, pcb, side, board["outline"], tmp)))
+        if not args.no_render:
+            shown = pcb
+            if not args.no_standins:
+                shown, added = populated_board(pcb, tmp)
+                log(f"stand-in 3D bodies for {added} parts without a model")
+            log("ray-tracing the board (front and back)")
+            for side in ("F", "B"):
+                renders[side] = len(images)
+                images.append(base64.b64encode(board_render(cli, shown, side, args.render_size, tmp)).decode("ascii"))
+
+    for fp in board["footprints"]:
+        parts.setdefault(fp["ref"], {"value": "", "footprint": ""})["side"] = fp["side"]
+    data = {
+        "title": args.title or pro.stem, "version": git_version(pro.parent) if args.version_label is None else args.version_label,
+        "generated": time.strftime("%Y-%m-%d %H:%M"),
+        "parts": parts,
+        "schematic": {"nets": list(nets), "sheets": sch_sheets},
+        "board": {"nets": board["nets"], "bbox": board["bbox"], "sides": sides, "renders": renders,
+                  "footprints": board["footprints"], "tracks": board["tracks"], "vias": board["vias"],
+                  "zones": board["zones"]},
+        "netMap": {"schToBoard": sch_to_board, "boardToSch": board_to_sch},
+    }
+    payload = ("<script>window.KV_DATA=\"" + gz64(json.dumps(data, separators=(",", ":"))) + "\";"
+               "window.KV_SVGS=" + json.dumps(svgs) + ";window.KV_IMGS=" + json.dumps(images) + ";</script>")
+    page = TEMPLATE.read_text(encoding="utf-8")
+    if PLACEHOLDER not in page:
+        sys.exit(f"{TEMPLATE} has no {PLACEHOLDER} placeholder")
+    page = page.replace(PLACEHOLDER, payload, 1)
+    title = html_text.escape(args.title or pro.stem)
+    page = re.sub(r"<title>.*?</title>", lambda _: f"<title>{title}</title>", page, count=1, flags=re.S)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(page, encoding="utf-8")
+    log(f"wrote {args.output} ({args.output.stat().st_size / 1e6:.1f} MB) in {time.time() - started:.0f}s")
+
+
+if __name__ == "__main__":
+    main()
