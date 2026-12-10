@@ -30,6 +30,15 @@ inputs:
       In the ray-traced pictures, give parts without a 3D model a generated stand-in body
       ("true" or "false").
     default: "true"
+  checks:
+    description: Include KiCad's DRC and ERC findings ("true" or "false").
+    default: "true"
+  compare:
+    description: An atlas of an earlier version of the design; the page lists what changed since.
+    default: ""
+  changes:
+    description: With `compare`, a Markdown file to write the changes to (for release notes).
+    default: ""
 
 outputs:
   file:
@@ -45,3 +54,6 @@ runs:
     - ${{ inputs.version-label }}
     - ${{ inputs.render }}
     - ${{ inputs.standins }}
+    - ${{ inputs.checks }}
+    - ${{ inputs.compare }}
+    - ${{ inputs.changes }}

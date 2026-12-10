@@ -86,15 +86,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # the CLI's atlas of the same project, to compare with: it must show no changes
+      - uses: actions/download-artifact@v4
+        with:
+          name: demo-cli
+
       - id: atlas
         uses: ./
         with:
           project: ${{ needs.demo.outputs.project }}
           output: demo-action.html
           version-label: ci
+          compare: demo-cli.html
+          changes: changes.md
 
-      - name: The output exists
-        run: test -s "${{ steps.atlas.outputs.file }}"
+      - name: The output exists, and nothing changed
+        run: |
+          test -s "${{ steps.atlas.outputs.file }}"
+          cat changes.md
+          grep -q "No changes" changes.md
 
       - uses: actions/upload-artifact@v4
         with:

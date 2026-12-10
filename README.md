@@ -20,11 +20,21 @@ sides, and the inspector lists its pages and pads.*
   It is highlighted in both views, and the other view jumps to it (**Auto zoom** turns the
   jumping off).
 - **Search** (Ctrl+K) for references, values, part numbers and nets.
-- **Outline:** the sheet hierarchy, all parts and all net labels. **Related** narrows
-  these lists to the selected part or net.
-- **Inspector:** a part's fields, pins and nets, or a net's pins and pages.
-- **BOM** grouped by value and part number. Clicking a line selects its parts; the BOM
-  scrolls to whatever you select elsewhere.
+- **Outline:** the pages (named after their schematic files), all parts and all net
+  labels. **Related** narrows these lists to the selected part or net.
+- **Buses:** a click on a bus or bus entry selects the nets it carries, bus aliases
+  included.
+- **Inspector:** a part's fields, pins and nets, or a net's pins, pages, routed length,
+  layers and vias. For a bus, each net's length and the spread between them.
+- **Links:** the address keeps the page and the selection (`atlas.html#page=4&part=U3`),
+  so a link opens the same view. The link button copies it.
+- **BOM** grouped by value and part number, DNP parts on lines of their own. Clicking a
+  line selects its parts; the BOM scrolls to whatever you select elsewhere. **CSV**
+  downloads it for a spreadsheet.
+- **Design checks:** KiCad's DRC and ERC findings by kind; a click shows the spot on the
+  board or the page.
+- **Changes** since an earlier version (with `--compare`): parts added, removed, changed
+  and moved, nets that connect differently, and nets routed to another length.
 - **Board front and back**, rotatable in 90° steps, in three looks:
   - **CAD:** KiCad's layer colours. **Layers** picks what is drawn: copper, solder
     mask, fabrication, silkscreen, courtyard and board edge (fabrication, courtyard and
@@ -58,6 +68,9 @@ boardatlas path/to/board.kicad_pro -o board-atlas.html
 
 The `.kicad_sch` and `.kicad_pcb` next to the `.kicad_pro` are used.
 
+`python -m boardatlas.compare OLD.html NEW.html` prints the changes between two atlases
+as Markdown, without KiCad.
+
 | Option | |
 | --- | --- |
 | `-o, --output FILE` | HTML file to write (required) |
@@ -66,6 +79,9 @@ The `.kicad_sch` and `.kicad_pcb` next to the `.kicad_pro` are used.
 | `--no-render` | leave out the ray-traced pictures (faster, smaller file) |
 | `--no-standins` | ray-trace only the 3D models the footprints have |
 | `--render-size PX` | size of the ray-traced pictures (default 2400) |
+| `--no-checks` | leave out KiCad's DRC and ERC |
+| `--compare OLD.html` | an atlas of an earlier version: the page lists what changed since |
+| `--changes FILE.md` | with `--compare`: also write the changes as Markdown, e.g. for release notes |
 | `--kicad-bin DIR` | folder with `kicad-cli` |
 | `--version` | BoardAtlas's own version |
 
@@ -103,6 +119,9 @@ first time in each job.
 | `version-label` | `git describe --tags` | shown next to the title |
 | `render` | `true` | include the ray-traced pictures |
 | `standins` | `true` | stand-in bodies for parts without a 3D model |
+| `checks` | `true` | include KiCad's DRC and ERC findings |
+| `compare` | | an atlas of an earlier version, to list what changed since |
+| `changes` | | with `compare`: a Markdown file to write the changes to |
 
 Output: `file`, the path of the written HTML file.
 
