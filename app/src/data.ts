@@ -32,6 +32,8 @@ export interface Part {
   value: string;
   footprint: string;
   side?: Side;
+  dnp?: string; // "yes": not populated
+  in_bom?: string; // "no": left out of the bill of materials
   [field: string]: string | undefined;
 }
 

@@ -175,7 +175,13 @@ export function Inspector({ model, selection, onSelect, onGotoSheet, onClose }: 
     icon = <Cpu size={14} />;
     title = ref;
     sub = p.value;
-    if (fp) badge = <span className="rounded bg-zinc-200 px-1.5 text-[10px] font-semibold text-zinc-600 dark:bg-zinc-700 dark:text-zinc-300">{fp.side === "F" ? "FRONT" : "BACK"}</span>;
+    const tag = "rounded bg-zinc-200 px-1.5 text-[10px] font-semibold text-zinc-600 dark:bg-zinc-700 dark:text-zinc-300";
+    badge = (
+      <>
+        {fp && <span className={tag}>{fp.side === "F" ? "FRONT" : "BACK"}</span>}
+        {p.dnp === "yes" && <span className={tag} title="Do not populate">DNP</span>}
+      </>
+    );
     let list: ReactNode = null;
     if (fp?.pads.length) {
       const pads = [...fp.pads].sort((a, b) => naturalCompare(a[1], b[1]));

@@ -1,4 +1,4 @@
-import { Crosshair, ListChecks, X } from "lucide-react";
+import { Crosshair, Download, ListChecks, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { naturalCompare, selectParts, type Model, type Selection } from "./data";
 import { usePref } from "./prefs";
@@ -9,7 +9,25 @@ interface Row {
   footprint: string;
   mpn: string;
   manufacturer: string;
+  partNumber: string;
+  dnp: boolean;
   hay: string;
+}
+
+const csvCell = (s: string) => (/[",\r\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+
+/** The bill of materials as a CSV file (UTF-8 with a byte order mark, so spreadsheets read it right). */
+function downloadCsv(rows: Row[], name: string) {
+  const head = ["Qty", "References", "Value", "Footprint", "Manufacturer", "MPN", "Part number", "DNP"];
+  const lines = rows.map((r) => [String(r.refs.length), r.refs.join(", "), r.value, r.footprint, r.manufacturer, r.mpn, r.partNumber, r.dnp ? "DNP" : ""]);
+  const text = "\ufeff" + [head, ...lines].map((l) => l.map(csvCell).join(",")).join("\r\n") + "\r\n";
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
 export function BomPanel({ model, selection, onSelect, onClose }: {
@@ -21,14 +39,20 @@ export function BomPanel({ model, selection, onSelect, onClose }: {
   const [filter, setFilter] = useState("");
   const [jump, setJump] = usePref<boolean>("bomJump", true);
   const pick = (refs: string[]) => onSelect({ ...selectParts(refs, "ui"), jump });
-  const rows = useMemo(() => {
+  const [rows, left] = useMemo(() => {
     const groups = new Map<string, Row>();
+    let left = 0; // parts marked "not in the BOM"
     for (const [ref, p] of Object.entries(model.data.parts)) {
-      const mpn = p["MANUFACTURER PART NUMBER 1"] ?? p.MPN ?? "";
-      const k = [p.value, p.footprint, p.PARTNUMBER ?? mpn].join("\u0000");
+      if (p.in_bom === "no") {
+        left++;
+        continue;
+      }
+      const mpn = p["MANUFACTURER PART NUMBER 1"] ?? p.MPN ?? "", dnp = p.dnp === "yes";
+      const k = [p.value, p.footprint, p.PARTNUMBER ?? mpn, dnp].join("\u0000");
       let r = groups.get(k);
       if (!r) {
-        r = { refs: [], value: p.value, footprint: p.footprint, mpn, manufacturer: p["MANUFACTURER 1"] ?? p.Manufacturer ?? "", hay: "" };
+        r = { refs: [], value: p.value, footprint: p.footprint, mpn, manufacturer: p["MANUFACTURER 1"] ?? p.Manufacturer ?? "",
+              partNumber: p.PARTNUMBER ?? "", dnp, hay: "" };
         groups.set(k, r);
       }
       r.refs.push(ref);
@@ -36,9 +60,9 @@ export function BomPanel({ model, selection, onSelect, onClose }: {
     const list = [...groups.values()];
     for (const r of list) {
       r.refs.sort(naturalCompare);
-      r.hay = `${r.refs.join(" ")} ${r.value} ${r.footprint} ${r.mpn} ${r.manufacturer}`.toLowerCase();
+      r.hay = `${r.refs.join(" ")} ${r.value} ${r.footprint} ${r.mpn} ${r.manufacturer}${r.dnp ? " dnp" : ""}`.toLowerCase();
     }
-    return list.sort((a, b) => naturalCompare(a.refs[0], b.refs[0]));
+    return [list.sort((a, b) => naturalCompare(a.refs[0], b.refs[0])), left] as const;
   }, [model]);
   const shown = filter ? rows.filter((r) => r.hay.includes(filter.toLowerCase())) : rows;
   const sel = new Set(selection?.refs ?? []);
@@ -61,7 +85,9 @@ export function BomPanel({ model, selection, onSelect, onClose }: {
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-zinc-200 px-4 dark:border-zinc-800">
         <ListChecks size={16} className="text-sky-600 dark:text-sky-400" />
         <span className="text-sm font-semibold">Bill of materials</span>
-        <span className="text-xs text-zinc-500">{rows.length} lines · {total} parts</span>
+        <span className="text-xs text-zinc-500" title={left ? `${left} parts are marked "not in the BOM"` : undefined}>
+          {rows.length} lines · {total} parts{left ? ` · ${left} left out` : ""}
+        </span>
         <button
           onClick={() => setJump(!jump)}
           title={jump ? "Clicking a line jumps to its parts (click to only highlight)" : "Clicking a line only highlights its parts (click to jump)"}
@@ -69,11 +95,18 @@ export function BomPanel({ model, selection, onSelect, onClose }: {
         >
           <Crosshair size={13} /> Jump to part
         </button>
+        <button
+          onClick={() => downloadCsv(rows, `${[model.data.title, model.data.version].filter(Boolean).join(" ")} BOM.csv`)}
+          title="Download every line as a CSV file (for a spreadsheet)"
+          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-zinc-300 px-2.5 text-xs font-medium text-zinc-600 hover:text-zinc-900 dark:border-zinc-700 dark:text-zinc-300 dark:hover:text-zinc-100"
+        >
+          <Download size={13} /> CSV
+        </button>
         <input
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           placeholder="Filter…"
-          className="h-8 w-48 rounded-md border border-zinc-300 bg-zinc-50 px-2.5 text-sm outline-none focus:border-sky-500 dark:border-zinc-700 dark:bg-zinc-950"
+          className="h-8 w-40 rounded-md border border-zinc-300 bg-zinc-50 px-2.5 text-sm outline-none focus:border-sky-500 dark:border-zinc-700 dark:bg-zinc-950"
         />
         <button className="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-zinc-100" onClick={onClose} title="Close">
           <X size={16} />
@@ -100,7 +133,10 @@ export function BomPanel({ model, selection, onSelect, onClose }: {
                   onClick={() => pick(r.refs)}
                   className={`cursor-pointer border-b border-zinc-100 align-top dark:border-zinc-800 ${hot ? "bg-amber-400/15" : "hover:bg-zinc-50 dark:hover:bg-zinc-800/60"}`}
                 >
-                  <td className="px-3 py-1.5 text-right font-mono tabular-nums">{r.refs.length}</td>
+                  <td className="px-3 py-1.5 text-right font-mono tabular-nums">
+                    {r.dnp && <span className="mr-1 rounded bg-zinc-200 px-1 text-[9px] font-semibold text-zinc-600 dark:bg-zinc-700 dark:text-zinc-300" title="Do not populate">DNP</span>}
+                    {r.refs.length}
+                  </td>
                   <td className="px-3 py-1.5 font-mono break-words text-zinc-700 dark:text-zinc-300">
                     {r.refs.map((ref, k) => (
                       <span key={ref}>

@@ -221,6 +221,10 @@ def load_schematic(root: Path, aliases: dict | None = None) -> tuple[list[Sheet]
                 for name in PART_FIELDS:
                     if fields.get(name, "").strip() and fields[name] not in ("~",):
                         info[name] = resolve_vars(fields[name], fields)
+                if (child(sym, "dnp") or [None, "no"])[1] == "yes":
+                    info["dnp"] = "yes"  # do not populate
+                if (child(sym, "in_bom") or [None, "yes"])[1] == "no":
+                    info["in_bom"] = "no"
                 parts[ref] = info
         for w in children(t, "wire"):
             (x1, y1), (x2, y2) = [xy(p) for p in children(child(w, "pts"), "xy")][:2]
