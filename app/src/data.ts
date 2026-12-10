@@ -77,6 +77,14 @@ export interface Data {
     erc: [string, string, string, number, [number, number, string][]][];
     counts: { drc: Record<string, number>; erc: Record<string, number> }; // all findings, per type
   };
+  // what changed since an earlier version (boardatlas --compare)
+  changes?: {
+    since: string;
+    parts: { added: string[]; removed: string[]; changed: Record<string, [string, string, string][]>; moved: [string, string][] };
+    // rewired: [net, pads joined, pads left, old name if it changed]
+    nets: { rewired: [string, string[], string[], string?][]; renamed: [string, string][]; added: string[]; removed: string[] };
+    routing: [string, number, number][]; // net, old and new routed length
+  };
 }
 
 /** A place to show (a check's finding): points on the board, or on a schematic sheet. */

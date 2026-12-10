@@ -35,6 +35,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from boardatlas import __version__
+from boardatlas.compare import compare, is_empty, markdown as changes_markdown, read_atlas
 from boardatlas.kicad import KiCadCli, child, children, find_kicad_bin, log, parse_sexpr
 
 TEMPLATE = Path(__file__).resolve().parent / "template" / "index.html"
@@ -915,6 +916,10 @@ def main() -> None:
                     help="render only the 3D models the footprints have (no generated bodies for the rest)")
     ap.add_argument("--render-size", type=int, default=2400, help="size of the ray-traced pictures in px")
     ap.add_argument("--no-checks", action="store_true", help="skip KiCad's DRC and ERC (their findings are listed in the page)")
+    ap.add_argument("--compare", type=Path, metavar="OLD.html",
+                    help="an atlas of an earlier version: the page shows what changed since")
+    ap.add_argument("--changes", type=Path, metavar="FILE.md",
+                    help="with --compare: also write the changes as Markdown (for release notes)")
     args = ap.parse_args()
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(errors="replace")
@@ -926,6 +931,10 @@ def main() -> None:
     for f in (sch, pcb):
         if not f.exists():
             sys.exit(f"{f} not found")
+    if args.compare and not args.compare.exists():
+        sys.exit(f"{args.compare} not found")
+    if args.changes and not args.compare:
+        sys.exit("--changes needs --compare")
     cli = KiCadCli(find_kicad_bin(args.kicad_bin))
     started = time.time()
 
@@ -1017,6 +1026,12 @@ def main() -> None:
         "netMap": {"schToBoard": sch_to_board, "boardToSch": board_to_sch},
         **({"checks": checks} if checks else {}),
     }
+    if args.compare:
+        changes = compare(read_atlas(args.compare), data)
+        data["changes"] = changes
+        log(f"compared with {args.compare.name}: " + ("no changes" if is_empty(changes) else "changes listed in the page"))
+        if args.changes:
+            args.changes.write_text(changes_markdown(changes), encoding="utf-8")
     payload = ("<script>window.KV_DATA=\"" + gz64(json.dumps(data, separators=(",", ":"))) + "\";"
                "window.KV_SVGS=" + json.dumps(svgs) + ";window.KV_IMGS=" + json.dumps(images) + ";</script>")
     page = TEMPLATE.read_text(encoding="utf-8")

@@ -1,0 +1,186 @@
+"""What changed between two atlases (two versions of a design), for the page and for release notes.
+
+    python -m boardatlas.compare OLD.html NEW.html     # the changes as Markdown
+
+Parts are compared by reference; connections by the pads each net joins, not by net names, so
+renamed nets and sheets do not show up as rewiring (they are listed as renamed).
+"""
+from __future__ import annotations
+
+import base64
+import gzip
+import json
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+MOVED_MM, ROUTED_MM = 0.01, 0.5  # smaller differences are noise
+
+
+def read_atlas(path: Path) -> dict:
+    """The design data inside an atlas page written by boardatlas."""
+    m = re.search(r'window\.KV_DATA="([A-Za-z0-9+/=]+)"', path.read_text(encoding="utf-8"))
+    if not m:
+        sys.exit(f"{path} is not a BoardAtlas page (no design data in it)")
+    return json.loads(gzip.decompress(base64.b64decode(m.group(1))))
+
+
+def _auto_name(name: str) -> bool:
+    """Net names a tool made up (KiCad's Net-(...), unconnected-(...); Altium's NetC10_1)."""
+    leaf = name.rsplit("/", 1)[-1]
+    return leaf.startswith(("Net-(", "unconnected-(")) or re.fullmatch(r"Net[A-Za-z]+\d+_\w+", leaf) is not None
+
+
+def _pads(data: dict) -> dict[str, str]:
+    """Pad ("REF.number") -> board net name, for connected pads."""
+    nets = data["board"]["nets"]
+    return {f"{fp['ref']}.{p[1]}": nets[p[0]] for fp in data["board"]["footprints"] for p in fp["pads"] if p[0] >= 0}
+
+
+def _length(data: dict, name: str, index: dict[str, int]) -> float | None:
+    c = data["board"].get("copper", {}).get(str(index.get(name, -1)))
+    return sum(c["len"].values()) if c else None
+
+
+def compare(old: dict, new: dict) -> dict:
+    """The changes from `old` to `new` (both as read_atlas gives them)."""
+    po, pn = old["parts"], new["parts"]
+    changed = {}
+    for ref in sorted(po.keys() & pn.keys()):
+        diff = [[k, po[ref].get(k, ""), pn[ref].get(k, "")] for k in sorted((po[ref].keys() | pn[ref].keys()) - {"side"})
+                if po[ref].get(k, "") != pn[ref].get(k, "")]
+        if diff:
+            changed[ref] = diff
+
+    fo = {f["ref"]: f for f in old["board"]["footprints"]}
+    moved = []
+    for f in new["board"]["footprints"]:
+        o = fo.get(f["ref"])
+        if not o:
+            continue
+        what = []
+        if o["side"] != f["side"]:
+            what.append("to the back" if f["side"] == "B" else "to the front")
+        d = ((f["x"] - o["x"]) ** 2 + (f["y"] - o["y"]) ** 2) ** 0.5
+        if d > MOVED_MM:
+            what.append(f"moved {d:.2f} mm")
+        turn = (f["rot"] - o["rot"]) % 360
+        if min(turn, 360 - turn) > 0.05:
+            what.append(f"turned {turn:g}°")
+        if what:
+            moved.append([f["ref"], ", ".join(what)])
+
+    # connections: each new net against the old net most of its pads were on; the pads of parts
+    # added or removed are left out (the parts are listed)
+    kept = po.keys() & pn.keys()
+    old_pad = {p: n for p, n in _pads(old).items() if p.rsplit(".", 1)[0] in kept}
+    new_pad = {p: n for p, n in _pads(new).items() if p.rsplit(".", 1)[0] in kept}
+    old_sets: dict[str, set] = {}
+    for p, n in old_pad.items():
+        old_sets.setdefault(n, set()).add(p)
+    new_sets: dict[str, set] = {}
+    for p, n in new_pad.items():
+        new_sets.setdefault(n, set()).add(p)
+    rewired, renamed, added_nets, matched = [], [], [], {}
+    for name, pads in sorted(new_sets.items()):
+        votes = Counter(old_pad[p] for p in pads if p in old_pad)
+        if not votes:
+            added_nets.append(name)
+            continue
+        was = votes.most_common(1)[0][0]
+        matched.setdefault(was, name)
+        joined, left = sorted(pads - old_sets[was]), sorted(old_sets[was] - pads)
+        if joined or left:
+            rewired.append([name, joined, left] + ([was] if was != name else []))
+        elif was != name and not (_auto_name(was) and _auto_name(name)):
+            renamed.append([was, name])
+    removed_nets = sorted(n for n in old_sets if n not in matched)
+
+    routing = []
+    if old["board"].get("copper") and new["board"].get("copper"):
+        oi = {n: i for i, n in enumerate(old["board"]["nets"])}
+        ni = {n: i for i, n in enumerate(new["board"]["nets"])}
+        for was, name in sorted(matched.items(), key=lambda kv: kv[1]):
+            a, b = _length(old, was, oi), _length(new, name, ni)
+            if (a or 0) and (b or 0) and abs(a - b) > ROUTED_MM:
+                routing.append([name, round(a, 2), round(b, 2)])
+            elif bool(a) != bool(b):
+                routing.append([name, round(a or 0, 2), round(b or 0, 2)])
+
+    return {
+        "since": old.get("version") or old.get("generated", ""),
+        "parts": {"added": sorted(pn.keys() - po.keys(), key=_natural), "removed": sorted(po.keys() - pn.keys(), key=_natural),
+                  "changed": changed, "moved": sorted(moved, key=lambda m: _natural(m[0]))},
+        "nets": {"rewired": rewired, "renamed": renamed, "added": added_nets, "removed": removed_nets},
+        "routing": routing,
+    }
+
+
+def _natural(s: str) -> list:
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", s)]
+
+
+def is_empty(ch: dict) -> bool:
+    p, n = ch["parts"], ch["nets"]
+    return not (p["added"] or p["removed"] or p["changed"] or p["moved"] or n["rewired"] or n["renamed"]
+                or n["added"] or n["removed"] or ch["routing"])
+
+
+def markdown(ch: dict, limit: int = 25) -> str:
+    """The changes as Markdown for release notes (long lists cut at `limit`)."""
+    def cut(items: list) -> str:
+        more = f", and {len(items) - limit} more" if len(items) > limit else ""
+        return ", ".join(items[:limit]) + more
+
+    def show(v: str) -> str:
+        return f"`{v}`" if v else "(empty)"
+
+    def count(n: int, one: str, many: str) -> str:
+        return f"{n} {one if n == 1 else many}"
+
+    p, n = ch["parts"], ch["nets"]
+    out = [f"### Changes since {ch['since']}" if ch["since"] else "### Changes", ""]
+    if is_empty(ch):
+        return "\n".join(out + ["No changes in parts, connections or routing.", ""])
+    if p["added"]:
+        out.append(f"- **{count(len(p['added']), 'part', 'parts')} added:** {cut(p['added'])}")
+    if p["removed"]:
+        out.append(f"- **{count(len(p['removed']), 'part', 'parts')} removed:** {cut(p['removed'])}")
+    if p["changed"]:
+        out.append(f"- **{count(len(p['changed']), 'part', 'parts')} changed:**")
+        for ref, diff in list(p["changed"].items())[:limit]:
+            out.append(f"  - {ref}: " + "; ".join(f"{k} {show(a)} → {show(b)}" for k, a, b in diff))
+        if len(p["changed"]) > limit:
+            out.append(f"  - and {len(p['changed']) - limit} more")
+    if n["rewired"]:
+        out.append(f"- **{count(len(n['rewired']), 'net connects', 'nets connect')} differently:**")
+        for name, joined, left, *was in n["rewired"][:limit]:
+            parts = ([f"now also {cut(joined)}"] if joined else []) + ([f"no longer {cut(left)}"] if left else [])
+            out.append(f"  - `{name}`" + (f" (was `{was[0]}`)" if was else "") + ": " + "; ".join(parts))
+        if len(n["rewired"]) > limit:
+            out.append(f"  - and {len(n['rewired']) - limit} more")
+    if n["added"]:
+        out.append(f"- **{count(len(n['added']), 'new net', 'new nets')}:** {cut([f'`{x}`' for x in n['added']])}")
+    if n["removed"]:
+        out.append(f"- **{count(len(n['removed']), 'net', 'nets')} gone:** {cut([f'`{x}`' for x in n['removed']])}")
+    if n["renamed"]:
+        out.append(f"- **{count(len(n['renamed']), 'net', 'nets')} renamed** (same connections): "
+                   + cut([f"`{a}` → `{b}`" for a, b in n["renamed"]]))
+    if p["moved"]:
+        out.append(f"- **{count(len(p['moved']), 'part', 'parts')} moved on the board:** {cut([f'{r} ({w})' for r, w in p['moved']])}")
+    if ch["routing"]:
+        out.append(f"- **{count(len(ch['routing']), 'net', 'nets')} routed differently:** "
+                   + cut([f"`{x}` {a:.1f} → {b:.1f} mm" for x, a, b in ch["routing"]]))
+    return "\n".join(out + [""])
+
+
+def main() -> None:
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    sys.stdout.reconfigure(encoding="utf-8")
+    print(markdown(compare(read_atlas(Path(sys.argv[1])), read_atlas(Path(sys.argv[2])))))
+
+
+if __name__ == "__main__":
+    main()

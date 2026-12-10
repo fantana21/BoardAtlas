@@ -1,8 +1,9 @@
-import { Check, Columns2, CircuitBoard, Link, ListChecks, Loader2, Moon, Rows2, ScanSearch, ShieldAlert, Sun, Tag } from "lucide-react";
+import { Check, Columns2, CircuitBoard, GitCompare, Link, ListChecks, Loader2, Moon, Rows2, ScanSearch, ShieldAlert, Sun, Tag } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePref } from "./prefs";
 import { BoardPane, type BoardLook, type BoardMode } from "./BoardPane";
 import { BomPanel } from "./BomPanel";
+import { ChangesPanel } from "./ChangesPanel";
 import { ChecksPanel } from "./ChecksPanel";
 import { linkHash, loadModel, parseLink, type Marker, type Model, type Selection } from "./data";
 import { Inspector } from "./Inspector";
@@ -31,7 +32,7 @@ export function App() {
   const [start, setStart] = useState<number | null>(null); // the sheet a link asks for
   const [page, setPage] = useState<number | null>(null); // the sheet shown now
   const [copied, setCopied] = useState(false);
-  const [checks, setChecks] = useState(false);
+  const [dock, setDock] = useState<"checks" | "changes" | null>(null); // the panel beside the views
   const [marker, setMarker] = useState<Marker | null>(null); // a check's finding being shown
 
   useEffect(() => {
@@ -80,7 +81,7 @@ export function App() {
       if (e.key === "Escape" && !(e.target instanceof HTMLInputElement)) {
         setSelection(null);
         setBom(false);
-        setChecks(false);
+        setDock(null);
         setMarker(null);
       }
     };
@@ -144,8 +145,8 @@ export function App() {
             {copied ? <Check size={15} /> : <Link size={14} />}
           </IconButton>
           {d.checks && (
-            <IconButton title="Design checks: the errors KiCad's DRC and ERC found" active={checks} onClick={() => {
-              setChecks(!checks);
+            <IconButton title="Design checks: the errors KiCad's DRC and ERC found" active={dock === "checks"} onClick={() => {
+              setDock(dock === "checks" ? null : "checks");
               setBom(false);
             }}>
               <ShieldAlert size={15} />
@@ -154,9 +155,17 @@ export function App() {
               </span>
             </IconButton>
           )}
+          {d.changes && (
+            <IconButton title={`Changes since ${d.changes.since || "the earlier version"}`} active={dock === "changes"} onClick={() => {
+              setDock(dock === "changes" ? null : "changes");
+              setBom(false);
+            }}>
+              <GitCompare size={15} />
+            </IconButton>
+          )}
           <IconButton title="Bill of materials" active={bom} onClick={() => {
             setBom(!bom);
-            setChecks(false);
+            setDock(null);
           }}>
             <ListChecks size={15} />
           </IconButton>
@@ -187,12 +196,13 @@ export function App() {
           )}
         </div>
         {/* beside the views, not over them: a finding is shown on the board or the sheet */}
-        {checks && d.checks && (
+        {dock === "checks" && d.checks && (
           <ChecksPanel model={model} marker={marker} onPick={setMarker} onClose={() => {
-            setChecks(false);
+            setDock(null);
             setMarker(null);
           }} />
         )}
+        {dock === "changes" && d.changes && <ChangesPanel model={model} onSelect={select} onClose={() => setDock(null)} />}
       </main>
 
       <footer className="flex h-7 shrink-0 items-center gap-4 border-t border-zinc-200 bg-white px-4 text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
