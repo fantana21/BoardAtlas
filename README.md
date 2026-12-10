@@ -52,7 +52,7 @@ sides, and the inspector lists its pages and pads.*
 ## Command line
 
 ```sh
-pipx install git+https://github.com/fantana21/boardatlas@v0.1.2
+pipx install git+https://github.com/fantana21/boardatlas@v0.1.3
 boardatlas path/to/board.kicad_pro -o board-atlas.html
 ```
 
@@ -81,7 +81,7 @@ jobs:
           fetch-depth: 0  # the tags, for the version label
 
       - id: atlas
-        uses: fantana21/boardatlas@v0.1.2
+        uses: fantana21/boardatlas@v0.1.3
         with:
           project: hardware/board.kicad_pro
           output: board-atlas.html

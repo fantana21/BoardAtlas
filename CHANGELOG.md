@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.3
+
+- Inspector: smaller, and it no longer covers what is selected. Long pin lists scroll on
+  their own with a filter, and a part's pins are grouped by net. The card folds to one
+  line (fold button or double-click on its header) and can be dragged anywhere over the
+  schematic and the board. Auto zoom places the selection beside the card.
+- Schematic: buses can be clicked. A bus label, a bus line or a bus entry selects the
+  nets it carries (vector buses like `D[0..7]`, group buses like `NAME{A B}`); a bus
+  label also reacts along its text, not only at its anchor.
+- Board view: a click on a track or via selects its net instead of the part around it.
+  A new **Select** menu chooses what clicks pick: pads, tracks and vias, parts, pours.
+- Board view, CAD look: the **Layers** filter shows each layer's colour. **Combine**
+  draws the front with the back faint underneath, as seen through the board (a part
+  under a BGA can be picked), and a flip button looks at it from the back.
+
 ## 0.1.2
 
 - CAD look: boards whose layers carry their own names showed only the board edge. An
