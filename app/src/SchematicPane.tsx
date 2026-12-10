@@ -19,6 +19,45 @@ interface Props {
   onToggleVector: () => void;
 }
 
+type Rect = [number, number, number, number]; // x0, y0, x1, y1 in px, relative to the view
+const overlaps = (a: Rect, b: Rect) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+
+/** Where the floating card (the inspector) sits in its remembered place, in view pixels. */
+function cardRect(area: HTMLElement | null): { card: Rect; W: number; H: number } | null {
+  const el = area?.querySelector<HTMLElement>("[data-floating]");
+  if (!area || !el) return null;
+  const a = area.getBoundingClientRect(), c = el.getBoundingClientRect();
+  let x0 = c.left - a.left, x1 = c.right - a.left;
+  if (el.dataset.floating === "flipped") [x0, x1] = [a.width - x1, a.width - x0];
+  return { card: [x0, c.top - a.top, x1, c.bottom - a.top], W: a.width, H: a.height };
+}
+
+/**
+ * The box to zoom to so that `b` is shown in the part of the view the card leaves free (beside,
+ * below or above it) instead of under it. `tight` is the selection itself: when it is clear of
+ * the card anyway, `b` is returned unchanged.
+ */
+function besideCard(b: Box, tight: Box, view: { card: Rect; W: number; H: number }, maxZoom: number): Box {
+  const { card, W, H } = view;
+  const bw = b[2] - b[0], bh = b[3] - b[1];
+  const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
+  const zFull = Math.min(W / bw, H / bh, maxZoom);
+  const at = (x: number, y: number): [number, number] => [W / 2 + (x - cx) * zFull, H / 2 + (y - cy) * zFull];
+  if (!overlaps([...at(tight[0], tight[1]), ...at(tight[2], tight[3])], card)) return b;
+  const gap = 8;
+  const free: Rect[] = [[0, 0, card[0] - gap, H], [card[2] + gap, 0, W, H], [0, card[3] + gap, W, H], [0, 0, W, card[1] - gap]];
+  let best: Rect | null = null, z = 0;
+  for (const r of free) {
+    const rz = Math.min((r[2] - r[0]) / bw, (r[3] - r[1]) / bh, maxZoom);
+    if (r[2] - r[0] > 60 && r[3] - r[1] > 60 && rz > z) [best, z] = [r, rz];
+  }
+  if (!best || z < zFull * 0.3) return b; // hardly any room beside it: show it whole, under the card
+  const left = cx - (best[0] + best[2]) / 2 / z, top = cy - (best[1] + best[3]) / 2 / z;
+  return [left, top, left + W / z, top + H / z];
+}
+
+const MAX_ZOOM = 25;
+
 export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom, floating, vector, onToggleVector }: Props) {
   const sheets = model.data.schematic.sheets;
   const root = Math.max(0, sheets.findIndex((s) => s.parent === -1));
@@ -27,6 +66,8 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
   const [focus, setFocus] = useState<Focus | null>(null);
   const [outline, setOutline] = usePref<boolean>("outline", true);
   const pz = useRef<PanZoomHandle>(null);
+  const area = useRef<HTMLDivElement>(null);
+  const [flip, setFlip] = useState(false); // inspector shown on the left, off the selected part
   const sheet = sheets[cur];
 
   useEffect(() => {
@@ -64,8 +105,29 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
     for (const [n, x, y] of sh.pins) if (nets.has(n)) boxes.push([x, y, x, y]);
     const u = boxUnion(boxes);
     setCur(target);
-    if (u && autoZoom) setFocus({ box: grow(u, refs.size ? 40 : 25), seq: selection.seq });
+    if (u && autoZoom) {
+      const box = grow(u, refs.size ? 40 : 25), c = cardRect(area.current);
+      setFocus({ box: c ? besideCard(box, u, c, MAX_ZOOM) : box, seq: selection.seq });
+    }
   }, [selection?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // a part the inspector would cover where it is: show the inspector on the other side
+  useEffect(() => {
+    if (!selection || !floating) {
+      setFlip(false);
+      return;
+    }
+    const id = requestAnimationFrame(() => {
+      const v = pz.current?.view(), c = cardRect(area.current);
+      if (!v || !c) return;
+      const { card, W, H } = c;
+      const hits = sheet.symbols.filter((s) => refs.has(s[0])).map(([, x1, y1, x2, y2]): Rect =>
+        [W / 2 + (x1 - v.c[0]) * v.z, H / 2 + (y1 - v.c[1]) * v.z, W / 2 + (x2 - v.c[0]) * v.z, H / 2 + (y2 - v.c[1]) * v.z]);
+      const mirrored: Rect = [W - card[2], card[1], W - card[0], card[3]];
+      setFlip(hits.some((r) => overlaps(r, card)) && !hits.some((r) => overlaps(r, mirrored)));
+    });
+    return () => cancelAnimationFrame(id);
+  }, [selection?.seq, cur, focus?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const netGeom = useMemo(() => {
     if (!nets.size) return null;
@@ -166,7 +228,7 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
           }}
         />
       )}
-      <div className="relative min-h-0 min-w-0 flex-1 bg-zinc-200 dark:bg-zinc-950">
+      <div ref={area} className="relative min-h-0 min-w-0 flex-1 bg-zinc-200 dark:bg-zinc-950">
         <PanZoom
           handle={pz}
           w={sheet.w}
@@ -174,7 +236,7 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
           src={src}
           fitKey={cur}
           focus={focus}
-          maxZoom={25}
+          maxZoom={MAX_ZOOM}
           imgClassName="sch-sheet"
           raster={!vector}
           hoverTest={(x, y, t) => !!hit(x, y, t)}
@@ -206,7 +268,7 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
             </>
           )}
         </PanZoom>
-        {floating && <Floating id="inspector">{floating}</Floating>}
+        {floating && <Floating id="inspector" flip={flip} onMoved={() => setFlip(false)}>{floating}</Floating>}
         <div className="pointer-events-none absolute right-2 bottom-2 rounded bg-zinc-900/60 px-2 py-0.5 text-[11px] text-zinc-200">
           p.{sheet.page} · {pos + 1}/{sheets.length}
         </div>

@@ -1,7 +1,8 @@
-import { Cpu, GripHorizontal, Spline, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Cpu, GripHorizontal, Search, Spline, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { naturalCompare, selectBoardNet, selectParts, type Model, type Selection } from "./data";
-import { Chip } from "./ui";
+import { usePref } from "./prefs";
+import { Chip, type ChipTone } from "./ui";
 
 interface Props {
   model: Model;
@@ -37,16 +38,121 @@ function Limited({ items, limit = 48 }: { items: ReactNode[]; limit?: number }) 
   );
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+/** One chip per entry (e.g. "A1 GND"), the way pins were always listed. */
+interface FlatItem {
+  key: string;
+  label: ReactNode;
+  text: string; // what the filter matches
+  tone: ChipTone;
+  title?: string;
+  onClick?: () => void;
+}
+/** Entries sharing a net (or a part) on one row: the net's chip, then its pads. */
+interface Group {
+  key: string;
+  name: string;
+  tone: ChipTone;
+  title?: string;
+  onClick?: () => void;
+  pads: string[];
+}
+
+/**
+ * A long list (a part's pins, a net's pads) in a short box that scrolls on its own, so the
+ * card stays small. Grouped (one row per net or part) or flat, with a filter for long lists.
+ */
+function ListSection({ title, count, groupNoun, groups, flat }: {
+  title: string;
+  count: number;
+  groupNoun: [string, string]; // what a group is: singular, plural ("net", "nets")
+  groups: Group[];
+  flat: FlatItem[];
+}) {
+  const [grouped, setGrouped] = usePref<boolean>("inspectorGrouped", true);
+  const [q, setQ] = useState("");
+  const canGroup = groups.length > 0 && groups.length < flat.length; // only when entries share groups
+  const useGroups = canGroup && grouped;
+  const query = q.trim().toLowerCase();
+  const has = (s: string) => s.toLowerCase().includes(query);
+
+  let body: ReactNode, shown: number;
+  if (useGroups) {
+    const rows = query
+      ? groups.map((g) => (has(g.name) ? g : { ...g, pads: g.pads.filter(has) })).filter((g) => g.pads.length)
+      : groups;
+    shown = rows.length;
+    body = rows.map((g) => (
+      <div key={g.key} className="flex items-start gap-1.5">
+        <Chip tone={g.tone} title={g.title} onClick={g.onClick} className="max-w-[62%] shrink-0">
+          <span className="truncate">{g.name}</span>
+        </Chip>
+        <span className="min-w-0 flex-1 pt-[3px] font-mono text-[11px] leading-4 break-words text-zinc-500 dark:text-zinc-400" title={g.pads.join(" ")}>
+          {g.pads.join(" ")}
+        </span>
+      </div>
+    ));
+  } else {
+    const items = query ? flat.filter((f) => has(f.text)) : flat;
+    shown = items.length;
+    body = (
+      <div className="flex flex-wrap gap-1">
+        {items.map((f) => (
+          <Chip key={f.key} tone={f.tone} title={f.title} onClick={f.onClick}>{f.label}</Chip>
+        ))}
+      </div>
+    );
+  }
+
   return (
-    <div className="mt-3">
-      <div className="mb-1 text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">{title}</div>
-      {children}
+    <div className="mt-2.5 flex min-h-0 flex-col">
+      <div className="mb-1 flex h-6 shrink-0 items-center gap-1.5">
+        <span className="text-[10px] font-semibold tracking-wider whitespace-nowrap text-zinc-500 uppercase">
+          {title} {count}
+          {canGroup && <span className="font-normal normal-case tracking-normal"> · {groups.length} {groups.length === 1 ? groupNoun[0] : groupNoun[1]}</span>}
+        </span>
+        <span className="flex-1" />
+        {flat.length > 12 && (
+          <label className="flex h-6 w-28 min-w-0 items-center gap-1 rounded-md border border-zinc-300 bg-white px-1.5 focus-within:border-sky-500 dark:border-zinc-700 dark:bg-zinc-950">
+            <Search size={11} className="shrink-0 text-zinc-400" />
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => e.key === "Escape" && setQ("")}
+              placeholder="Filter"
+              spellCheck={false}
+              className="w-full min-w-0 bg-transparent text-[11px] outline-none placeholder:text-zinc-400"
+            />
+          </label>
+        )}
+        {canGroup && (
+          <div className="inline-flex h-6 shrink-0 items-center rounded-md border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-800 dark:bg-zinc-950">
+            {([[true, `By ${groupNoun[0]}`], [false, "All"]] as const).map(([v, label]) => (
+              <button
+                key={label}
+                onClick={() => setGrouped(v)}
+                title={v ? `One row per ${groupNoun[0]}` : "Every pad on its own"}
+                className={`h-full rounded px-1.5 text-[10px] font-medium transition-colors ${
+                  grouped === v
+                    ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-700 dark:text-white"
+                    : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="max-h-40 min-h-12 overflow-y-auto overscroll-contain rounded-md border border-zinc-200 bg-zinc-50/70 p-1.5 dark:border-zinc-800 dark:bg-zinc-950/40">
+        <div className={useGroups ? "flex flex-col gap-1" : ""}>{body}</div>
+        {shown === 0 && <div className="px-1 text-[11px] text-zinc-500">Nothing matches “{q}”.</div>}
+      </div>
     </div>
   );
 }
 
 export function Inspector({ model, selection, onSelect, onGotoSheet, onClose }: Props) {
+  const [collapsed, setCollapsed] = usePref<boolean>("inspectorCollapsed", false);
   const d = model.data;
   const pages = (sheets: Iterable<number>) =>
     [...new Set(sheets)].sort((a, b) => model.pageOrder.indexOf(a) - model.pageOrder.indexOf(b)).map((s) => (
@@ -54,25 +160,56 @@ export function Inspector({ model, selection, onSelect, onGotoSheet, onClose }: 
         p.{d.schematic.sheets[s].page}
       </Chip>
     ));
+  const pagesRow = (sheets: Iterable<number>) => (
+    <>
+      <dt className="pt-0.5 text-zinc-500">Pages</dt>
+      <dd className="min-w-0"><Limited items={pages(sheets)} limit={12} /></dd>
+    </>
+  );
 
-  let icon: ReactNode, title: ReactNode, sub: ReactNode, body: ReactNode;
+  let icon: ReactNode, title: ReactNode, badge: ReactNode = null, sub: ReactNode, body: ReactNode;
   if (selection.refs.length === 1) {
     const ref = selection.refs[0];
     const p = d.parts[ref] ?? { value: "", footprint: "" };
     const fp = model.fpByRef.get(ref);
-    icon = <Cpu size={16} />;
+    icon = <Cpu size={14} />;
     title = ref;
-    sub = (
-      <>
-        {p.value}
-        {fp && <span className="ml-2 rounded bg-zinc-200 px-1.5 text-[10px] font-semibold dark:bg-zinc-700">{fp.side === "F" ? "FRONT" : "BACK"}</span>}
-      </>
-    );
+    sub = p.value;
+    if (fp) badge = <span className="rounded bg-zinc-200 px-1.5 text-[10px] font-semibold text-zinc-600 dark:bg-zinc-700 dark:text-zinc-300">{fp.side === "F" ? "FRONT" : "BACK"}</span>;
+    let list: ReactNode = null;
+    if (fp?.pads.length) {
+      const pads = [...fp.pads].sort((a, b) => naturalCompare(a[1], b[1]));
+      const byNet = new Map<number, string[]>();
+      for (const pad of pads) {
+        const list = byNet.get(pad[0]) ?? [];
+        list.push(pad[1]);
+        byNet.set(pad[0], list);
+      }
+      const groups: Group[] = [...byNet]
+        .sort(([a], [b]) => (a < 0 ? 1 : b < 0 ? -1 : naturalCompare(d.board.nets[a], d.board.nets[b])))
+        .map(([n, names]): Group => n >= 0
+          ? { key: `n${n}`, name: d.board.nets[n], tone: "fuchsia", title: `${d.board.nets[n]}: select the net`, onClick: () => onSelect(selectBoardNet(model, n, "ui")), pads: names }
+          : { key: "nc", name: "not connected", tone: "zinc", pads: names });
+      const flat: FlatItem[] = pads.map((pad, i): FlatItem => ({
+        key: String(i),
+        text: pad[0] >= 0 ? `${pad[1]} ${d.board.nets[pad[0]]}` : pad[1],
+        tone: pad[0] >= 0 ? "fuchsia" : "zinc",
+        title: pad[0] >= 0 ? d.board.nets[pad[0]] : "not connected",
+        onClick: pad[0] >= 0 ? () => onSelect(selectBoardNet(model, pad[0], "ui")) : undefined,
+        label: (
+          <>
+            {pad[1]}
+            {pad[0] >= 0 && <span className="ml-1 opacity-70">{d.board.nets[pad[0]]}</span>}
+          </>
+        ),
+      }));
+      list = <ListSection key={selection.seq} title="Pins" count={pads.length} groupNoun={["net", "nets"]} groups={groups} flat={flat} />;
+    }
     body = (
       <>
-        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+        <dl className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
           <dt className="text-zinc-500">Footprint</dt>
-          <dd className="truncate font-mono">{p.footprint || "–"}</dd>
+          <dd className="truncate font-mono" title={p.footprint}>{p.footprint || "–"}</dd>
           {FIELDS.filter(([k]) => p[k]).map(([k, label]) => (
             <FieldRow key={k} label={label} value={p[k]!} />
           ))}
@@ -84,73 +221,82 @@ export function Inspector({ model, selection, onSelect, onGotoSheet, onClose }: 
               </dd>
             </>
           )}
+          {pagesRow((model.refLoc.get(ref) ?? []).map((l) => l.sheet))}
         </dl>
-        <Section title="Schematic pages">
-          <Limited items={pages((model.refLoc.get(ref) ?? []).map((l) => l.sheet))} />
-        </Section>
-        {fp && (
-          <Section title={`Pins (${fp.pads.length})`}>
-            <Limited
-              items={[...fp.pads]
-                .sort((a, b) => naturalCompare(a[1], b[1]))
-                .map((pad, i) => (
-                  <Chip key={i} tone={pad[0] >= 0 ? "fuchsia" : "zinc"} title={pad[0] >= 0 ? d.board.nets[pad[0]] : "not connected"}
-                        onClick={() => pad[0] >= 0 && onSelect(selectBoardNet(model, pad[0], "ui"))}>
-                    {pad[1]}
-                    {pad[0] >= 0 && <span className="ml-1 opacity-70">{d.board.nets[pad[0]]}</span>}
-                  </Chip>
-                ))}
-            />
-          </Section>
-        )}
+        {list}
       </>
     );
   } else if (selection.refs.length > 1) {
-    icon = <Cpu size={16} />;
+    icon = <Cpu size={14} />;
     title = `${selection.refs.length} parts`;
     sub = d.parts[selection.refs[0]]?.value;
+    const refs = [...selection.refs].sort(naturalCompare);
     body = (
-      <Section title="Parts">
-        <Limited items={[...selection.refs].sort(naturalCompare).map((r) => (
-          <Chip key={r} tone="amber" onClick={() => onSelect(selectParts([r], "ui"))}>{r}</Chip>
-        ))} />
-      </Section>
+      <ListSection key={selection.seq} title="Parts" count={refs.length} groupNoun={["part", "parts"]} groups={[]}
+                   flat={refs.map((r): FlatItem => ({ key: r, label: r, text: `${r} ${d.parts[r]?.value ?? ""}`, tone: "amber", title: d.parts[r]?.value, onClick: () => onSelect(selectParts([r], "ui")) }))} />
     );
   } else {
     const b = selection.boardNets[0];
     const schNames = selection.schNets.map((n) => d.schematic.nets[n]);
-    icon = <Spline size={16} />;
+    icon = <Spline size={14} />;
     title = b !== undefined ? d.board.nets[b] : schNames[0];
     sub = schNames.length ? schNames.join(", ") : "no schematic net";
     const pins = b !== undefined ? model.netPins.get(b) ?? [] : [];
+    const byRef = new Map<string, string[]>();
+    for (const pin of pins) {
+      const dot = pin.indexOf(".");
+      const ref = pin.slice(0, dot);
+      const list = byRef.get(ref) ?? [];
+      list.push(pin.slice(dot + 1));
+      byRef.set(ref, list);
+    }
+    const groups: Group[] = [...byRef].map(([ref, names]): Group => ({
+      key: ref, name: ref, tone: "amber", title: d.parts[ref]?.value, onClick: () => onSelect(selectParts([ref], "ui")), pads: names,
+    }));
+    const flat: FlatItem[] = pins.map((pin): FlatItem => ({
+      key: pin, label: pin, text: pin, tone: "amber", onClick: () => onSelect(selectParts([pin.split(".")[0]], "ui")),
+    }));
     body = (
       <>
-        <Section title="Schematic pages">
-          <Limited items={pages(selection.schNets.flatMap((n) => [...(model.netSheets.get(n) ?? [])]))} />
-        </Section>
-        <Section title={`Pads (${pins.length})`}>
-          <Limited items={pins.map((pin) => (
-            <Chip key={pin} tone="amber" onClick={() => onSelect(selectParts([pin.split(".")[0]], "ui"))}>{pin}</Chip>
-          ))} />
-        </Section>
+        <dl className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
+          {pagesRow(selection.schNets.flatMap((n) => [...(model.netSheets.get(n) ?? [])]))}
+        </dl>
+        {pins.length > 0 && <ListSection key={selection.seq} title="Pads" count={pins.length} groupNoun={["part", "parts"]} groups={groups} flat={flat} />}
       </>
     );
   }
 
   return (
-    <div className="flex max-h-full w-[24rem] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white/95 shadow-2xl backdrop-blur dark:border-zinc-700/80 dark:bg-zinc-900/95">
-      <div data-drag-handle title="Drag to move" className="flex shrink-0 cursor-move items-start gap-2.5 border-b border-zinc-200 px-3.5 py-2.5 select-none dark:border-zinc-800">
-        <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400">{icon}</span>
-        <div className="min-w-0 flex-1">
-          <div className="truncate font-mono text-sm font-semibold text-zinc-900 dark:text-zinc-50">{title}</div>
-          <div className="truncate text-xs text-zinc-500 dark:text-zinc-400">{sub}</div>
+    <div className="flex max-h-full w-[22rem] max-w-full flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white/95 shadow-2xl backdrop-blur dark:border-zinc-700/80 dark:bg-zinc-900/95">
+      <div
+        data-drag-handle
+        title="Drag to move · double-click to fold or unfold"
+        onDoubleClick={(e) => !(e.target as Element).closest("button") && setCollapsed(!collapsed)}
+        className={`flex shrink-0 cursor-move items-center gap-2 px-3 py-2 select-none ${collapsed ? "" : "border-b border-zinc-200 dark:border-zinc-800"}`}
+      >
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-sky-500/15 text-sky-600 dark:text-sky-400">{icon}</span>
+        <div className="min-w-0 flex-1 leading-tight">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate font-mono text-sm font-semibold text-zinc-900 dark:text-zinc-50">{title}</span>
+            {badge}
+          </div>
+          <div className="truncate text-[11px] text-zinc-500 dark:text-zinc-400" title={typeof sub === "string" ? sub : undefined}>{sub}</div>
         </div>
-        <GripHorizontal size={15} className="mt-1.5 shrink-0 text-zinc-400" />
+        <GripHorizontal size={14} className="shrink-0 text-zinc-400" />
+        <button
+          className="rounded-md p-1 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+          onClick={() => setCollapsed(!collapsed)}
+          title={collapsed ? "Show details" : "Fold to the name only"}
+        >
+          {collapsed ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+        </button>
         <button className="rounded-md p-1 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-zinc-100" onClick={onClose} title="Clear selection (Esc)">
           <X size={15} />
         </button>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto px-3.5 pt-1 pb-3 text-zinc-800 dark:text-zinc-200">{body}</div>
+      {!collapsed && (
+        <div className="flex min-h-0 flex-1 flex-col overflow-auto px-3 pt-2 pb-2.5 text-zinc-800 dark:text-zinc-200">{body}</div>
+      )}
     </div>
   );
 }

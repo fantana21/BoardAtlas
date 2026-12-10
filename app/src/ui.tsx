@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useReducer, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { usePref } from "./prefs";
 
 export function PaneHeader({ icon, title, children }: { icon: ReactNode; title: string; children?: ReactNode }) {
@@ -89,11 +89,14 @@ export function Segmented<T extends string>({ value, onChange, options }: {
   );
 }
 
-export function Chip({ children, onClick, title, tone = "zinc" }: {
+export type ChipTone = "zinc" | "amber" | "fuchsia" | "cyan";
+
+export function Chip({ children, onClick, title, tone = "zinc", className }: {
   children: ReactNode;
   onClick?: () => void;
   title?: string;
-  tone?: "zinc" | "amber" | "fuchsia" | "cyan";
+  tone?: ChipTone;
+  className?: string;
 }) {
   const tones = {
     zinc: "border-zinc-300 bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700",
@@ -102,7 +105,7 @@ export function Chip({ children, onClick, title, tone = "zinc" }: {
     cyan: "border-cyan-500/40 bg-cyan-500/10 text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300",
   };
   return (
-    <button title={title} onClick={onClick} className={`inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] ${tones[tone]}`}>
+    <button title={title} onClick={onClick} className={`inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] ${tones[tone]} ${className ?? ""}`}>
       {children}
     </button>
   );
@@ -111,12 +114,22 @@ export function Chip({ children, onClick, title, tone = "zinc" }: {
 /**
  * A card floating over its (position: relative) parent, docked to the top-right corner and
  * draggable by any element marked data-drag-handle. The offset is remembered, and the card
- * is kept inside the parent.
+ * is shown inside the parent (a smaller pane moves it in without forgetting the place).
+ *
+ * flip: show it mirrored to the left side (same offset) without changing the remembered
+ * place, e.g. while it would cover the selection; dragging it from there calls onMoved and
+ * remembers the new place.
  */
-export function Floating({ id, children }: { id: string; children: ReactNode }) {
+export function Floating({ id, flip = false, onMoved, children }: {
+  id: string;
+  flip?: boolean;
+  onMoved?: () => void;
+  children: ReactNode;
+}) {
   const [pos, setPos] = usePref<string>(`float.${id}`, "12,12"); // right, top in px
   const [right, top] = pos.split(",").map(Number);
   const ref = useRef<HTMLDivElement>(null);
+  const [, relayout] = useReducer((n: number) => n + 1, 0);
 
   const clamp = (r: number, t: number) => {
     const el = ref.current, parent = el?.parentElement;
@@ -126,26 +139,33 @@ export function Floating({ id, children }: { id: string; children: ReactNode }) 
   };
 
   useEffect(() => {
-    // keep it inside when the pane gets smaller
-    const parent = ref.current?.parentElement;
-    if (!parent) return;
-    const ro = new ResizeObserver(() => {
-      const [r, t] = clamp(right, top);
-      if (r !== right || t !== top) setPos(`${Math.round(r)},${Math.round(t)}`);
-    });
+    // the pane or the card changed size: lay it out again, to keep it inside
+    const el = ref.current, parent = el?.parentElement;
+    if (!el || !parent) return;
+    const ro = new ResizeObserver(() => relayout());
     ro.observe(parent);
+    ro.observe(el);
     return () => ro.disconnect();
-  });
+  }, []);
+  const [shownR, shownT] = clamp(right, top);
 
   return (
     <div
       ref={ref}
+      data-floating={flip ? "flipped" : ""}
       className="absolute z-20 flex"
-      style={{ right, top, maxHeight: "calc(100% - 16px)" }}
+      style={{ ...(flip ? { left: shownR } : { right: shownR }), top: shownT, maxHeight: "calc(100% - 16px)", maxWidth: "max(100%, 16rem)" }}
       onPointerDown={(e) => {
         if (!(e.target as Element).closest("[data-drag-handle]") || (e.target as Element).closest("button, a, input, select")) return;
         e.preventDefault();
-        const start = { x: e.clientX, y: e.clientY, r: right, t: top };
+        let r0 = shownR; // continue from where it is shown
+        if (flip) {
+          const el = ref.current!, parent = el.parentElement!;
+          r0 = Math.max(0, parent.clientWidth - shownR - el.offsetWidth); // its offset from the right edge
+          setPos(`${Math.round(r0)},${Math.round(shownT)}`);
+          onMoved?.();
+        }
+        const start = { x: e.clientX, y: e.clientY, r: r0, t: shownT };
         const move = (ev: PointerEvent) => {
           const [r, t] = clamp(start.r - (ev.clientX - start.x), start.t + (ev.clientY - start.y));
           setPos(`${Math.round(r)},${Math.round(t)}`);
