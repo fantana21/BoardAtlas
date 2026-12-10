@@ -146,8 +146,9 @@ class Sheet:
         self.parent = -1
 
 
-def load_schematic(root: Path) -> tuple[list[Sheet], dict]:
-    """Sheets in hierarchy order, and part details {ref: {...}} from the symbols' fields."""
+def load_schematic(root: Path, aliases: dict | None = None) -> tuple[list[Sheet], dict]:
+    """Sheets in hierarchy order, and part details {ref: {...}} from the symbols' fields.
+    Bus aliases kept in the sheets (KiCad 6 to 9) go into `aliases` {name: [members]}."""
     cache: dict[str, list] = {}
     parts: dict[str, dict] = {}
 
@@ -172,6 +173,10 @@ def load_schematic(root: Path) -> tuple[list[Sheet], dict]:
         sh.parent = parent
         idx = len(sheets)
         sheets.append(sh)
+        if aliases is not None:
+            for a in children(t, "bus_alias"):
+                members = child(a, "members")
+                aliases[a[1]] = list(members[1:]) if members else []
         lib_node = child(t, "lib_symbols")
         libs = {c[1]: c for c in children(lib_node, "symbol")} if lib_node else {}
         geo_cache: dict[str, dict] = {}
@@ -245,6 +250,15 @@ def load_schematic(root: Path) -> tuple[list[Sheet], dict]:
 
     walk(root.name, [], f"/{root_uuid}", root_page, -1)
     return sheets, parts
+
+
+def project_bus_aliases(pro: Path) -> dict:
+    """Bus aliases kept in the project file (KiCad 10): {name: [members]}."""
+    try:
+        found = json.loads(pro.read_text(encoding="utf-8")).get("schematic", {}).get("bus_aliases", {})
+    except (OSError, ValueError):
+        return {}
+    return {k: [str(m) for m in v] for k, v in found.items() if isinstance(v, list)} if isinstance(found, dict) else {}
 
 
 def check_placement(sheets: list[Sheet]) -> float:
@@ -839,7 +853,9 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="kv") as tmp_s:
         tmp = Path(tmp_s)
         log("reading the schematic")
-        sheets, parts = load_schematic(sch)
+        aliases: dict = {}
+        sheets, parts = load_schematic(sch, aliases)
+        aliases.update(project_bus_aliases(pro))
         log(f"{len(sheets)} sheets, {len(parts)} parts; {check_placement(sheets):.1%} of pins land on "
             "a wire, label or pin")
         nets = netlist_nets(cli, sch, tmp)
@@ -909,7 +925,7 @@ def main() -> None:
         "title": args.title or pro.stem, "version": git_version(pro.parent) if args.version_label is None else args.version_label,
         "generated": time.strftime("%Y-%m-%d %H:%M"),
         "parts": parts,
-        "schematic": {"nets": list(nets), "sheets": sch_sheets},
+        "schematic": {"nets": list(nets), "sheets": sch_sheets, "busAliases": aliases},
         "board": {"nets": board["nets"], "bbox": board["bbox"], "sides": sides, "renders": renders,
                   "footprints": board["footprints"], "tracks": board["tracks"], "vias": board["vias"],
                   "zones": board["zones"]},

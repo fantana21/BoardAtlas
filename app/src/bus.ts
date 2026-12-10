@@ -27,7 +27,8 @@ function leaves(model: Model) {
 /**
  * The schematic nets a bus label stands for, found by name: "D[0..7]" → D0…D7,
  * "NAME.D[0..7]" → NAME.D0…, "NAME{A B[0..1]}" → NAME.A, NAME.B0, NAME.B1, and a group with an
- * alias ("NAME{ALIAS}") or a bare group name → every net named NAME.… Where one name is used by
+ * alias ("NAME{ALIAS}") → NAME. and each of the alias's members, "{ALIAS}" → the members; an alias
+ * the page does not know, or a bare group name → every net named NAME.… Where one name is used by
  * nets on several sheets (other sheet instances, or both sides of a series resistor), the ones
  * nearest the label's sheet count. A member whose net KiCad named after another label is not found.
  */
@@ -39,8 +40,10 @@ export function busNets(model: Model, sheet: number, text: string): number[] {
   const group = text.includes("~{") ? null : /^(.*?)\{(.*)\}$/.exec(text);
   if (group) {
     const [, name, inner] = group;
+    const aliases = model.data.schematic.busAliases ?? {};
     for (const token of inner.trim().split(/\s+/)) {
-      const hit = exact(expand(token).map((m) => (name ? `${name}.${m}` : m)));
+      const members = Object.hasOwn(aliases, token) ? aliases[token] : [token]; // an alias stands for its members
+      const hit = exact(members.flatMap(expand).map((m) => (name ? `${name}.${m}` : m)));
       found.push(...(hit.length ? hit : name ? under(name) : []));
     }
     if (!found.length && name) found = exact(expand(name)); // "NAME.X[1..2]{ALIAS}"

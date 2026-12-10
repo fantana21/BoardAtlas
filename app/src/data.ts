@@ -55,7 +55,7 @@ export interface Data {
   version: string;
   generated: string;
   parts: Record<string, Part>;
-  schematic: { nets: string[]; sheets: Sheet[] };
+  schematic: { nets: string[]; sheets: Sheet[]; busAliases?: Record<string, string[]> }; // aliases: name -> members
   board: {
     nets: string[];
     bbox: Box;
