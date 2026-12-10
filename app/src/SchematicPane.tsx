@@ -2,7 +2,7 @@ import { ChevronLeft, ChevronRight, ChevronRight as Sep, FileText, Maximize, Pan
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { busNets, selectSchNets } from "./bus";
 import { sheetBuses, type SheetBuses } from "./busGeom";
-import { boxUnion, grow, segDist, selectParts, selectSchNet, svgUrl, type Box, type Model, type Selection } from "./data";
+import { boxUnion, grow, segDist, selectParts, selectSchNet, sheetTip, svgUrl, type Box, type Model, type Selection } from "./data";
 import { circlesPath, segmentsPath } from "./geom";
 import { Outline } from "./Outline";
 import { PanZoom, type Focus, type PanZoomHandle } from "./PanZoom";
@@ -247,8 +247,9 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
               <button
                 className={`truncate rounded px-1.5 py-0.5 hover:bg-zinc-200 dark:hover:bg-zinc-800 ${i === cur ? "font-medium text-zinc-900 dark:text-zinc-100" : "text-zinc-500 dark:text-zinc-400"}`}
                 onClick={() => setCur(i)}
+                title={sheetTip(model, i)}
               >
-                {sheets[i].name}
+                {model.pageName[i]}
               </button>
             </span>
           ))}
@@ -261,7 +262,7 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
         >
           {model.pageOrder.map((i) => (
             <option key={i} value={i}>
-              {hitSheets.has(i) ? "● " : ""}p.{sheets[i].page} {sheets[i].path === "/" ? "Top" : sheets[i].path}
+              {hitSheets.has(i) ? "● " : ""}p.{sheets[i].page} {model.pageName[i]}
             </option>
           ))}
         </select>

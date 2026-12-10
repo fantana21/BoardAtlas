@@ -2,7 +2,7 @@
 import { ChevronDown, ChevronRight, ListFilter, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import { busNets, selectSchNets } from "./bus";
-import { naturalCompare, selectParts, selectSchNet, type LabelKind, type Model, type Selection } from "./data";
+import { naturalCompare, selectParts, selectSchNet, sheetTip, type LabelKind, type Model, type Selection } from "./data";
 import { usePref } from "./prefs";
 
 type Tab = "pages" | "parts" | "labels";
@@ -110,12 +110,12 @@ export function Outline({ model, cur, hitSheets, selection, onSheet, onSelect, o
         )}
         {tab === "pages" &&
           pageList
-            .filter(({ sheet }) => !f || `${sheets[sheet].page} ${sheets[sheet].path}`.toLowerCase().includes(f))
+            .filter(({ sheet }) => !f || `${sheets[sheet].page} ${model.pageName[sheet]} ${sheets[sheet].path}`.toLowerCase().includes(f))
             .map(({ sheet, depth }) => (
               <button key={sheet} onClick={() => onSheet(sheet)} className={`${row} ${sheet === cur ? on : idle}`}
-                      style={{ paddingLeft: 8 + (f || narrow ? 0 : depth) * 12 }} title={sheets[sheet].path}>
+                      style={{ paddingLeft: 8 + (f || narrow ? 0 : depth) * 12 }} title={sheetTip(model, sheet)}>
                 <span className="w-7 shrink-0 font-mono text-[10px] text-zinc-400">p.{sheets[sheet].page}</span>
-                <span className="min-w-0 flex-1 truncate">{sheets[sheet].name}</span>
+                <span className="min-w-0 flex-1 truncate">{model.pageName[sheet]}</span>
                 {hitSheets.has(sheet) && <span className="size-1.5 shrink-0 rounded-full bg-amber-400" title="Contains the selection" />}
               </button>
             ))}
@@ -174,9 +174,9 @@ export function Outline({ model, cur, hitSheets, selection, onSheet, onSelect, o
                   {expanded &&
                     g.occ.map((o, i) => (
                       <button key={i} onClick={() => onLabel(o.sheet, o.x, o.y, g.net)}
-                              className={`${row} ${idle} pl-8 text-[11px]`} title={sheets[o.sheet].path}>
+                              className={`${row} ${idle} pl-8 text-[11px]`} title={sheetTip(model, o.sheet)}>
                         <span className="w-7 shrink-0 font-mono text-[10px] text-zinc-400">p.{sheets[o.sheet].page}</span>
-                        <span className="min-w-0 flex-1 truncate text-zinc-500 dark:text-zinc-400">{sheets[o.sheet].name}</span>
+                        <span className="min-w-0 flex-1 truncate text-zinc-500 dark:text-zinc-400">{model.pageName[o.sheet]}</span>
                       </button>
                     ))}
                 </div>

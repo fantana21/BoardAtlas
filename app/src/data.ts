@@ -4,7 +4,8 @@ export type Box = [number, number, number, number];
 export type Side = "F" | "B";
 
 export interface Sheet {
-  name: string;
+  name: string; // the sheet's name in its parent
+  file?: string; // its schematic file, without .kicad_sch (missing in pages from older versions)
   path: string;
   page: string;
   parent: number;
@@ -76,6 +77,7 @@ export interface Model {
   fpByRef: Map<string, Footprint>;
   netPins: Map<number, string[]>; // board net -> "REF.pad"
   pageOrder: number[]; // sheet indexes sorted by page number
+  pageName: string[]; // what the page is called: its file name, plus the sheet name where pages share a file
   tree: { sheet: number; depth: number }[]; // sheets in hierarchy order
   labelGroups: LabelGroup[]; // labels grouped by name
 }
@@ -282,8 +284,18 @@ export async function loadModel(): Promise<Model | null> {
     }
   });
   const labelGroups = [...groups.values()].sort((a, b) => naturalCompare(a.text, b.text));
-  return { data, refLoc, netSheets, fpByRef, netPins, pageOrder, tree, labelGroups };
+  // pages are named after their document (the file name, as in the title block), not the sheet symbol
+  const files = new Map<string, number>();
+  for (const s of sheets) if (s.file) files.set(s.file, (files.get(s.file) ?? 0) + 1);
+  const pageName = sheets.map((s) => (!s.file ? s.name : files.get(s.file)! > 1 ? `${s.file} (${s.name})` : s.file));
+  return { data, refLoc, netSheets, fpByRef, netPins, pageOrder, pageName, tree, labelGroups };
 }
+
+// Tooltip for a page: where its sheet sits in the hierarchy (the sheet names)
+export const sheetTip = (model: Model, i: number) => {
+  const path = model.data.schematic.sheets[i].path;
+  return path === "/" ? "Top sheet" : `Sheet ${path}`;
+};
 
 export const naturalCompare = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
 

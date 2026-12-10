@@ -874,7 +874,8 @@ def main() -> None:
             text = f.read_text(encoding="utf-8")
             vb = re.search(r'viewBox="([\d.\s-]+)"', text).group(1).split()
             sch_sheets.append({
-                "name": sh.name, "path": "/" + "/".join(sh.names), "page": sh.page, "parent": sh.parent,
+                "name": sh.name, "file": Path(sh.file).stem, "path": "/" + "/".join(sh.names), "page": sh.page,
+                "parent": sh.parent,
                 "w": float(vb[2]), "h": float(vb[3]), "svg": len(svgs),
                 "symbols": [[r, r3(a), r3(b), r3(c), r3(d)] for r, a, b, c, d in sh.symbols],
                 "pins": [[net_index[pin_net[(r, n)]], r3(x), r3(y)] for r, n, x, y in sh.pins if (r, n) in pin_net],

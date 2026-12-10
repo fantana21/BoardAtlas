@@ -156,7 +156,7 @@ export function Inspector({ model, selection, onSelect, onGotoSheet, onClose }: 
   const d = model.data;
   const pages = (sheets: Iterable<number>) =>
     [...new Set(sheets)].sort((a, b) => model.pageOrder.indexOf(a) - model.pageOrder.indexOf(b)).map((s) => (
-      <Chip key={s} title={d.schematic.sheets[s].path} onClick={() => onGotoSheet(s)}>
+      <Chip key={s} title={model.pageName[s]} onClick={() => onGotoSheet(s)}>
         p.{d.schematic.sheets[s].page}
       </Chip>
     ));
