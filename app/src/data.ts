@@ -66,6 +66,7 @@ export interface Data {
     tracks: Track[];
     vias: Via[];
     zones: Zone[];
+    copper?: Record<string, { len: Record<string, number>; vias: number }>; // routed copper per board net
   };
   netMap: { schToBoard: number[]; boardToSch: Record<string, number[]> };
 }
@@ -296,6 +297,17 @@ export const sheetTip = (model: Model, i: number) => {
   const path = model.data.schematic.sheets[i].path;
   return path === "/" ? "Top sheet" : `Sheet ${path}`;
 };
+
+/** A board net's routed copper: track length per copper layer (front, inner layers, back) and vias. */
+export function netCopper(m: Model, b: number): { total: number; layers: [string, number][]; vias: number } | null {
+  const c = m.data.board.copper?.[b];
+  if (!c) return null;
+  const rank = (l: string) => (l === "F.Cu" ? -1 : l === "B.Cu" ? 999 : parseInt(l.slice(2)) || 500);
+  const layers = Object.entries(c.len).sort(([a], [b]) => rank(a) - rank(b));
+  return { total: layers.reduce((s, [, v]) => s + v, 0), layers, vias: c.vias };
+}
+
+export const mm = (v: number) => `${v < 10 ? v.toFixed(2) : v.toFixed(1)} mm`;
 
 export const naturalCompare = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
 

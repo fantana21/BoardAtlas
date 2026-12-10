@@ -400,6 +400,19 @@ def net_of(node: list, numbers: dict[str, str]) -> str | None:
     return numbers.get(n[1], n[1])
 
 
+def arc_length(p1: tuple, pm: tuple, p2: tuple) -> float:
+    """Length of the arc from p1 through pm to p2."""
+    (ax, ay), (bx, by), (cx, cy) = p1, pm, p2
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1e-12:  # the three points lie on a line
+        return math.dist(p1, p2)
+    ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay) + (cx * cx + cy * cy) * (ay - by)) / d
+    uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx) + (cx * cx + cy * cy) * (bx - ax)) / d
+    a1 = math.atan2(ay - uy, ax - ux)
+    to_mid, to_end = (math.atan2(by - uy, bx - ux) - a1) % math.tau, (math.atan2(cy - uy, cx - ux) - a1) % math.tau
+    return math.hypot(ax - ux, ay - uy) * (to_end if to_mid <= to_end else math.tau - to_end)
+
+
 def load_board(pcb: Path) -> dict:
     """Footprints with pads, front/back tracks, vias and zone outlines, in board mm."""
     b = parse_sexpr(pcb.read_text(encoding="utf-8"))
@@ -469,6 +482,21 @@ def load_board(pcb: Path) -> dict:
     for v in children(b, "via"):
         x, y = xy(child(v, "at"))
         vias.append([nid(net_of(v, numbers)), r3(x), r3(y), r3(float(child(v, "size")[1]))])
+    # routed copper per net, on every copper layer: track length per layer (mm) and the number of vias
+    copper: dict[int, dict] = {}
+    for s in [*children(b, "segment"), *children(b, "arc")]:
+        layer, n = child(s, "layer")[1], nid(net_of(s, numbers))
+        if n < 0 or not layer.endswith(".Cu"):
+            continue
+        p1, p2 = xy(child(s, "start")), xy(child(s, "end"))
+        length = arc_length(p1, xy(child(s, "mid")), p2) if s[0] == "arc" else math.dist(p1, p2)
+        per_layer = copper.setdefault(n, {"len": {}, "vias": 0})["len"]
+        per_layer[layer] = per_layer.get(layer, 0.0) + length
+    for n, *_ in vias:
+        if n >= 0:
+            copper.setdefault(n, {"len": {}, "vias": 0})["vias"] += 1
+    for c in copper.values():
+        c["len"] = {k: round(v, 2) for k, v in c["len"].items()}
     zones = []  # the poured copper as filled (with clearances), front and back only
     for z in children(b, "zone"):
         layers = [child(z, "layer")[1]] if child(z, "layer") else list(child(z, "layers")[1:]) if child(z, "layers") else []
@@ -492,7 +520,7 @@ def load_board(pcb: Path) -> dict:
         edge = [(f["box"][0], f["box"][1]) for f in footprints] + [(f["box"][2], f["box"][3]) for f in footprints]
     bbox = [r3(min(p[0] for p in edge)), r3(min(p[1] for p in edge)), r3(max(p[0] for p in edge)), r3(max(p[1] for p in edge))]
     return {"nets": list(nets), "footprints": footprints, "tracks": tracks, "vias": vias, "zones": zones,
-            "bbox": bbox, "pad_net": pad_net, "outline": outline}
+            "bbox": bbox, "pad_net": pad_net, "outline": outline, "copper": copper}
 
 
 def board_outline(b: list) -> list[list[tuple[float, float]]]:
@@ -928,7 +956,7 @@ def main() -> None:
         "schematic": {"nets": list(nets), "sheets": sch_sheets, "busAliases": aliases},
         "board": {"nets": board["nets"], "bbox": board["bbox"], "sides": sides, "renders": renders,
                   "footprints": board["footprints"], "tracks": board["tracks"], "vias": board["vias"],
-                  "zones": board["zones"]},
+                  "zones": board["zones"], "copper": {str(k): c for k, c in sorted(board["copper"].items())}},
         "netMap": {"schToBoard": sch_to_board, "boardToSch": board_to_sch},
     }
     payload = ("<script>window.KV_DATA=\"" + gz64(json.dumps(data, separators=(",", ":"))) + "\";"

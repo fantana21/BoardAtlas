@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronUp, Cpu, GripHorizontal, Search, Spline, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { naturalCompare, selectBoardNet, selectParts, type Model, type Selection } from "./data";
+import { mm, naturalCompare, netCopper, selectBoardNet, selectParts, type Model, type Selection } from "./data";
 import { usePref } from "./prefs";
 import { Chip, type ChipTone } from "./ui";
 
@@ -247,14 +247,27 @@ export function Inspector({ model, selection, onSelect, onGotoSheet, onClose }: 
     icon = <Spline size={14} />;
     title = shared ? `${shared}…` : "Bus";
     sub = shared ? `bus · ${nets.length} nets` : `${nets.length} nets`;
+    const lengths = new Map(nets.map((b) => [b, netCopper(model, b)?.total ?? 0]));
+    const routed = [...lengths.values()].filter((v) => v > 0);
     body = (
       <>
         <dl className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
           {pagesRow(selection.schNets.flatMap((n) => [...(model.netSheets.get(n) ?? [])]))}
+          {routed.length > 0 && (
+            <>
+              <dt className="text-zinc-500">Length</dt>
+              <dd title="Routed track length of each net (vias not counted)">
+                {mm(Math.min(...routed))} – {mm(Math.max(...routed))}
+                <span className="text-zinc-500"> · spread {mm(Math.max(...routed) - Math.min(...routed))}</span>
+                {routed.length < nets.length && <span className="text-zinc-500"> · {nets.length - routed.length} not routed</span>}
+              </dd>
+            </>
+          )}
         </dl>
         <ListSection key={selection.seq} title="Nets" count={nets.length} groupNoun={["net", "nets"]} groups={[]}
                      flat={nets.map((b): FlatItem => ({
-                       key: String(b), label: leaf(b), text: d.board.nets[b], tone: "fuchsia",
+                       key: String(b), text: d.board.nets[b], tone: "fuchsia",
+                       label: <>{leaf(b)}{lengths.get(b) ? <span className="ml-1 opacity-70">{lengths.get(b)!.toFixed(1)}</span> : null}</>,
                        title: `${d.board.nets[b]} · ${model.netPins.get(b)?.length ?? 0} pads`, onClick: () => onSelect(selectBoardNet(model, b, "ui")),
                      }))} />
       </>
@@ -280,10 +293,26 @@ export function Inspector({ model, selection, onSelect, onGotoSheet, onClose }: 
     const flat: FlatItem[] = pins.map((pin): FlatItem => ({
       key: pin, label: pin, text: pin, tone: "amber", onClick: () => onSelect(selectParts([pin.split(".")[0]], "ui")),
     }));
+    const cu = b !== undefined ? netCopper(model, b) : null;
     body = (
       <>
         <dl className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
           {pagesRow(selection.schNets.flatMap((n) => [...(model.netSheets.get(n) ?? [])]))}
+          {cu && (
+            <>
+              <dt className="text-zinc-500">Length</dt>
+              <dd title="Routed track length (vias not counted)">
+                {mm(cu.total)}
+                <span className="text-zinc-500"> · {cu.vias} {cu.vias === 1 ? "via" : "vias"}</span>
+              </dd>
+              <dt className="text-zinc-500">Layers</dt>
+              <dd className="flex flex-wrap gap-x-2 font-mono text-[11px]">
+                {cu.layers.filter(([, v]) => v > 0).map(([l, v]) => (
+                  <span key={l} className="whitespace-nowrap">{l.replace(".Cu", "")} <span className="text-zinc-500">{v < 1 ? v.toFixed(2) : v.toFixed(1)}</span></span>
+                ))}
+              </dd>
+            </>
+          )}
         </dl>
         {pins.length > 0 && <ListSection key={selection.seq} title="Pads" count={pins.length} groupNoun={["part", "parts"]} groups={groups} flat={flat} />}
       </>
