@@ -28,7 +28,9 @@ export function IconButton({ active, className, ...rest }: ButtonHTMLAttributes<
 }
 
 /** A header button that opens a small panel below it; a click elsewhere closes it. */
-export function Dropdown({ icon, label, title, children }: { icon: ReactNode; label: string; title: string; children: ReactNode }) {
+export function Dropdown({ icon, label, labelClassName, title, children }: {
+  icon: ReactNode; label: string; labelClassName?: string; title: string; children: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -43,7 +45,7 @@ export function Dropdown({ icon, label, title, children }: { icon: ReactNode; la
     <div ref={ref} className="relative">
       <IconButton title={title} active={open} onClick={() => setOpen(!open)}>
         {icon}
-        <span className="text-[11px] font-medium">{label}</span>
+        <span className={`text-[11px] font-medium ${labelClassName ?? ""}`}>{label}</span>
       </IconButton>
       {open && (
         <div className="absolute top-full right-0 z-30 mt-1 min-w-44 rounded-lg border border-zinc-200 bg-white p-1 shadow-xl dark:border-zinc-700 dark:bg-zinc-900">

@@ -1,4 +1,4 @@
-import { ArrowLeftRight, CircuitBoard, Combine, Layers, Link2, Maximize, RotateCw, SunDim } from "lucide-react";
+import { ArrowLeftRight, CircuitBoard, Combine, Layers, Link2, Maximize, MousePointerClick, RotateCw, SunDim } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { boxUnion, CAD_LAYERS, grow, renderedPicture, segDist, selectBoardNet, selectParts, stackedSvgUrl, svgUrl, type Box, type Footprint, type Model, type Pad, type Picture, type Selection, type Side } from "./data";
 import { BACK_OPACITY, LAYER_COLOURS, throughSvgUrl } from "./boardLayers";
@@ -10,6 +10,14 @@ import { CheckRow, Dropdown, IconButton, PaneHeader, Segmented, VectorToggle } f
 export type BoardMode = "F" | "B" | "FB";
 // CAD: layer colours as in KiCad; real ("Populated"): board colours with part bodies; render: KiCad ray-traced picture
 export type BoardLook = "cad" | "real" | "render";
+
+// what a click on the board can select, in the order it is tried
+const PICKS: { key: string; label: string; title: string }[] = [
+  { key: "pads", label: "Pads", title: "A click on a pad selects its net (otherwise its part)" },
+  { key: "tracks", label: "Tracks and vias", title: "Their net" },
+  { key: "parts", label: "Parts", title: "A click on a part's pads or anywhere in its outline" },
+  { key: "pours", label: "Pours", title: "Copper zones: their net" },
+];
 
 interface Props {
   model: Model;
@@ -61,6 +69,10 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
   // the CAD look's layers that are shown (comma-separated keys, see CAD_LAYERS)
   const [cadLayers, setCadLayers] = usePref<string>("boardLayers", CAD_LAYERS.filter((l) => l.on).map((l) => l.key).join(","));
   const shownLayers = cadLayers.split(",");
+  // what a click selects (comma-separated keys, see PICKS)
+  const [pick, setPick] = usePref<string>("boardPick", "tracks,parts,pours");
+  const picks = pick.split(",");
+  const setPickKey = (key: string, on: boolean) => setPick(PICKS.filter((p) => (p.key === key ? on : picks.includes(p.key))).map((p) => p.key).join(","));
   const setLayer = (key: string, on: boolean) =>
     setCadLayers(CAD_LAYERS.filter((l) => (l.key === key ? on : shownLayers.includes(l.key))).map((l) => l.key).join(","));
   const locked = lock && mode === "FB" && !through;
@@ -114,6 +126,13 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
             ))}
           </Dropdown>
         )}
+        <Dropdown icon={<MousePointerClick size={14} />} label="Select" labelClassName="hidden xl:inline" title="What a click on the board selects">
+          {PICKS.map((p) => (
+            <CheckRow key={p.key} checked={picks.includes(p.key)} onChange={(on) => setPickKey(p.key, on)}>
+              <span title={p.title}>{p.label}</span>
+            </CheckRow>
+          ))}
+        </Dropdown>
         {mode === "FB" && look === "cad" && (
           <IconButton title="Combine front and back in one view: the back drawn faint under the front, as seen through the board"
                       active={combine} onClick={() => setCombine(!combine)}>
@@ -153,7 +172,7 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
         {sides.map((s) => (
           <BoardSide key={through ? "combined" : s} side={s} model={model} selection={selection} onSelect={onSelect} labels={labels}
                      autoZoom={autoZoom} rotation={rotation} vector={vector} look={look} handle={handles[s]}
-                     locked={locked} onView={onView(s)} dim={dim} cadLayers={cadLayers} through={through} />
+                     locked={locked} onView={onView(s)} dim={dim} cadLayers={cadLayers} through={through} pick={pick} />
         ))}
       </div>
     </div>
@@ -190,14 +209,20 @@ function useSideIndex(model: Model, side: Side | null) {
     const vias = b.vias.filter((v) => v[0] >= 0);
     const zones = b.zones.filter((z) => z[1] === side && z[0] >= 0).map((z) => ({ net: z[0], pts: z[2], box: polyBox(z[2]) }));
     zones.sort((a, c) => (a.box[2] - a.box[0]) * (a.box[3] - a.box[1]) - (c.box[2] - c.box[0]) * (c.box[3] - c.box[1]));
-    const fpGrid = new GridIndex(5), trackGrid = new GridIndex(2), viaGrid = new GridIndex(2);
+    // pads on this side's copper, of any part (through-hole parts have them on both sides)
+    const pads = b.footprints.flatMap((f) => f.pads.filter((p) => p[8].includes(side)).map((p) => ({ p, ref: f.ref })));
+    const fpGrid = new GridIndex(5), trackGrid = new GridIndex(2), viaGrid = new GridIndex(2), padGrid = new GridIndex(2);
     fps.forEach((f, i) => fpGrid.add(i, f.box));
+    pads.forEach(({ p }, i) => {
+      const r = Math.max(p[5], p[6]) / 2;
+      padGrid.add(i, [p[3] - r, p[4] - r, p[3] + r, p[4] + r]);
+    });
     tracks.forEach((t, i) => {
       const r = t[6] / 2;
       trackGrid.add(i, [Math.min(t[2], t[4]) - r, Math.min(t[3], t[5]) - r, Math.max(t[2], t[4]) + r, Math.max(t[3], t[5]) + r]);
     });
     vias.forEach((v, i) => viaGrid.add(i, [v[1] - v[3] / 2, v[2] - v[3] / 2, v[1] + v[3] / 2, v[2] + v[3] / 2]));
-    return { fps, tracks, vias, zones, fpGrid, trackGrid, viaGrid };
+    return { fps, tracks, vias, zones, pads, fpGrid, trackGrid, viaGrid, padGrid };
   }, [model, side]);
 }
 type SideIndex = NonNullable<ReturnType<typeof useSideIndex>>;
@@ -251,8 +276,23 @@ function PartHighlight({ fps, pads, dashed }: { fps: Footprint[]; pads: string; 
   );
 }
 
-// what is under a board point on one side: the smallest part, else the nearest track or via
-// (within tol), else a pour
+// what is under a board point on one side: a pad (the smallest one the point is on, within
+// margin), the nearest track or via (within tol), the smallest part outline, a pour
+function hitPad(ix: SideIndex, x: number, y: number, margin: number) {
+  let best: { ref: string; net: number } | null = null, area = Infinity;
+  for (const i of ix.padGrid.near(x, y, margin)) {
+    const { p, ref } = ix.pads[i];
+    const [, , shape, px, py, w, h, a] = p, dx = x - px, dy = y - py;
+    let on: boolean;
+    if (shape === "circle") on = Math.hypot(dx, dy) <= w / 2 + margin;
+    else {
+      const r = (-a * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r); // into the pad's frame (as padsPath draws it)
+      on = Math.abs(dx * c + dy * s) <= w / 2 + margin && Math.abs(-dx * s + dy * c) <= h / 2 + margin;
+    }
+    if (on && w * h < area) [area, best] = [w * h, { ref, net: p[0] }];
+  }
+  return best;
+}
 function hitPart(ix: SideIndex, x: number, y: number) {
   let ref: string | undefined, area = Infinity;
   for (const i of ix.fpGrid.near(x, y, 0)) {
@@ -278,11 +318,12 @@ function hitPour(ix: SideIndex, x: number, y: number) {
   return undefined;
 }
 
-function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotation, vector, look, handle, locked, onView, dim, cadLayers, through }: {
+function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotation, vector, look, handle, locked, onView, dim, cadLayers, through, pick }: {
   side: Side; model: Model; selection: Selection | null; onSelect: (s: Selection) => void; labels: boolean;
   autoZoom: boolean; rotation: number; vector: boolean; look: BoardLook; handle: RefObject<PanZoomHandle | null>;
   locked: boolean; onView?: (c: [number, number], z: number, immediate: boolean) => void; dim: boolean; cadLayers: string;
   through: boolean; // this side with the other seen through it (CAD look)
+  pick: string; // what a click selects (see PICKS)
 }) {
   const b = model.data.board;
   const info = b.sides[side];
@@ -339,16 +380,28 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
     if (u) setFocus({ box: grow(u, refs.size ? 12 : 8, refs.size ? 4 : 1.3), seq: selection.seq });
   }, [selection?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // in the combined view both sides count: the smallest part, the nearest track
+  // what a click selects, as the selection filter allows: a pad (its net, or its part), a track
+  // or via, a part's outline, a pour. In the combined view both sides count (this one's pads first)
   const hit = (x: number, y: number, tol: number): { ref?: string; net?: number } | null => {
-    const ixs = back ? [idx, back] : [idx];
-    const parts = ixs.map((ix) => hitPart(ix, x, y)).filter((h) => h !== null);
-    if (parts.length) return { ref: parts.reduce((a, h) => (h.area < a.area ? h : a)).ref };
-    const wires = ixs.map((ix) => hitWire(ix, x, y, tol)).filter((w) => w !== null);
-    if (wires.length) return { net: wires.reduce((a, w) => (w.d < a.d ? w : a)).net };
-    for (const ix of ixs) {
-      const net = hitPour(ix, x, y);
-      if (net !== undefined) return { net };
+    const ixs = back ? [idx, back] : [idx], on = pick.split(",");
+    if (on.includes("pads") || on.includes("parts")) {
+      const pad = ixs.map((ix) => hitPad(ix, x, y, tol * 0.3)).find((h) => h !== null);
+      if (pad && on.includes("pads") && pad.net >= 0) return { net: pad.net };
+      if (pad && on.includes("parts")) return { ref: pad.ref };
+    }
+    if (on.includes("tracks")) {
+      const wires = ixs.map((ix) => hitWire(ix, x, y, tol)).filter((w) => w !== null);
+      if (wires.length) return { net: wires.reduce((a, w) => (w.d < a.d ? w : a)).net };
+    }
+    if (on.includes("parts")) {
+      const parts = ixs.map((ix) => hitPart(ix, x, y)).filter((h) => h !== null);
+      if (parts.length) return { ref: parts.reduce((a, h) => (h.area < a.area ? h : a)).ref };
+    }
+    if (on.includes("pours")) {
+      for (const ix of ixs) {
+        const net = hitPour(ix, x, y);
+        if (net !== undefined) return { net };
+      }
     }
     return null;
   };
