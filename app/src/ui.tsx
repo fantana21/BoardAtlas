@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from "react";
 import { usePref } from "./prefs";
 
 export function PaneHeader({ icon, title, children }: { icon: ReactNode; title: string; children?: ReactNode }) {
@@ -112,63 +112,81 @@ export function Chip({ children, onClick, title, tone = "zinc", className }: {
 }
 
 /**
- * A card floating over its (position: relative) parent, docked to the top-right corner and
- * draggable by any element marked data-drag-handle. The offset is remembered, and the card
- * is shown inside the parent (a smaller pane moves it in without forgetting the place).
+ * A card floating over the page, docked to the top-right corner of its parent and draggable
+ * by any element marked data-drag-handle, also past the parent: anywhere inside the ancestor
+ * matched by `bounds` (default: the parent), e.g. over the neighbouring pane. The place is
+ * remembered as an offset from the parent's top-right corner; a smaller window moves the card
+ * in for as long as it is small, without forgetting the place.
  *
- * flip: show it mirrored to the left side (same offset) without changing the remembered
- * place, e.g. while it would cover the selection; dragging it from there calls onMoved and
- * remembers the new place.
+ * It is position: fixed, so the parent's overflow does not clip it (an ancestor with a
+ * transform or filter would).
+ *
+ * flip: show it mirrored to the parent's left side (same offset) without changing the
+ * remembered place, e.g. while it would cover the selection; dragging it from there calls
+ * onMoved and remembers the new place.
  */
-export function Floating({ id, flip = false, onMoved, children }: {
+export function Floating({ id, bounds, flip = false, onMoved, children }: {
   id: string;
+  bounds?: string;
   flip?: boolean;
   onMoved?: () => void;
   children: ReactNode;
 }) {
-  const [pos, setPos] = usePref<string>(`float.${id}`, "12,12"); // right, top in px
+  const [pos, setPos] = usePref<string>(`float.${id}`, "12,12"); // right, top in px from the parent's top-right corner
   const [right, top] = pos.split(",").map(Number);
   const ref = useRef<HTMLDivElement>(null);
   const [, relayout] = useReducer((n: number) => n + 1, 0);
 
-  const clamp = (r: number, t: number) => {
-    const el = ref.current, parent = el?.parentElement;
-    if (!el || !parent) return [r, t];
-    const maxR = Math.max(0, parent.clientWidth - el.offsetWidth), maxT = Math.max(0, parent.clientHeight - el.offsetHeight);
-    return [Math.min(Math.max(r, 0), maxR), Math.min(Math.max(t, 0), maxT)];
+  const frame = () => {
+    const el = ref.current, home = el?.parentElement, area = bounds ? home?.closest(bounds) : home;
+    return el && home && area ? { el, home: home.getBoundingClientRect(), area: area.getBoundingClientRect() } : null;
   };
+  type Frame = NonNullable<ReturnType<typeof frame>>;
+  // where the card is shown for a wished left/top (viewport px): inside the bounds
+  const clamp = (f: Frame, x: number, y: number) => [
+    Math.min(Math.max(x, f.area.left), Math.max(f.area.left, f.area.right - f.el.offsetWidth)),
+    Math.min(Math.max(y, f.area.top), Math.max(f.area.top, f.area.bottom - f.el.offsetHeight)),
+  ];
+  const remember = (f: Frame, x: number, y: number) =>
+    setPos(`${Math.round(f.home.right - x - f.el.offsetWidth)},${Math.round(y - f.home.top)}`);
 
-  useEffect(() => {
-    // the pane or the card changed size: lay it out again, to keep it inside
-    const el = ref.current, parent = el?.parentElement;
-    if (!el || !parent) return;
+  useLayoutEffect(() => {
+    // measured: place it before the first paint, and again when the panes or the card change size
+    const el = ref.current, home = el?.parentElement, area = bounds ? home?.closest(bounds) : home;
+    if (!el || !home || !area) return;
+    relayout();
     const ro = new ResizeObserver(() => relayout());
-    ro.observe(parent);
-    ro.observe(el);
+    for (const e of [el, home, area]) ro.observe(e);
     return () => ro.disconnect();
-  }, []);
-  const [shownR, shownT] = clamp(right, top);
+  }, [bounds]);
+
+  const f = frame();
+  let style: CSSProperties = { visibility: "hidden" };
+  if (f) {
+    const [left, y] = clamp(f, flip ? f.home.left + right : f.home.right - right - f.el.offsetWidth, f.home.top + top);
+    style = { left, top: y, maxHeight: f.area.height - 16, maxWidth: f.area.width - 16 };
+  }
 
   return (
     <div
       ref={ref}
       data-floating={flip ? "flipped" : ""}
-      className="absolute z-20 flex"
-      style={{ ...(flip ? { left: shownR } : { right: shownR }), top: shownT, maxHeight: "calc(100% - 16px)", maxWidth: "max(100%, 16rem)" }}
+      className="fixed z-20 flex"
+      style={style}
       onPointerDown={(e) => {
         if (!(e.target as Element).closest("[data-drag-handle]") || (e.target as Element).closest("button, a, input, select")) return;
+        const f0 = frame();
+        if (!f0) return;
         e.preventDefault();
-        let r0 = shownR; // continue from where it is shown
+        const shown = f0.el.getBoundingClientRect(); // continue from where it is shown
         if (flip) {
-          const el = ref.current!, parent = el.parentElement!;
-          r0 = Math.max(0, parent.clientWidth - shownR - el.offsetWidth); // its offset from the right edge
-          setPos(`${Math.round(r0)},${Math.round(shownT)}`);
+          remember(f0, shown.left, shown.top);
           onMoved?.();
         }
-        const start = { x: e.clientX, y: e.clientY, r: r0, t: shownT };
+        const start = { x: e.clientX, y: e.clientY };
         const move = (ev: PointerEvent) => {
-          const [r, t] = clamp(start.r - (ev.clientX - start.x), start.t + (ev.clientY - start.y));
-          setPos(`${Math.round(r)},${Math.round(t)}`);
+          const f1 = frame();
+          if (f1) remember(f1, ...(clamp(f1, shown.left + ev.clientX - start.x, shown.top + ev.clientY - start.y) as [number, number]));
         };
         const up = () => {
           window.removeEventListener("pointermove", move);

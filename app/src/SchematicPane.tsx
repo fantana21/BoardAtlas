@@ -22,7 +22,7 @@ interface Props {
 type Rect = [number, number, number, number]; // x0, y0, x1, y1 in px, relative to the view
 const overlaps = (a: Rect, b: Rect) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 
-/** Where the floating card (the inspector) sits in its remembered place, in view pixels. */
+/** Where the floating card (the inspector) sits in its remembered place, in view pixels (it may reach past the view). */
 function cardRect(area: HTMLElement | null): { card: Rect; W: number; H: number } | null {
   const el = area?.querySelector<HTMLElement>("[data-floating]");
   if (!area || !el) return null;
@@ -30,6 +30,12 @@ function cardRect(area: HTMLElement | null): { card: Rect; W: number; H: number 
   let x0 = c.left - a.left, x1 = c.right - a.left;
   if (el.dataset.floating === "flipped") [x0, x1] = [a.width - x1, a.width - x0];
   return { card: [x0, c.top - a.top, x1, c.bottom - a.top], W: a.width, H: a.height };
+}
+
+/** The part of r inside a W x H view, or null. */
+function clip(r: Rect, W: number, H: number): Rect | null {
+  const c: Rect = [Math.max(r[0], 0), Math.max(r[1], 0), Math.min(r[2], W), Math.min(r[3], H)];
+  return c[0] < c[2] && c[1] < c[3] ? c : null;
 }
 
 /**
@@ -106,12 +112,13 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
     const u = boxUnion(boxes);
     setCur(target);
     if (u && autoZoom) {
-      const box = grow(u, refs.size ? 40 : 25), c = cardRect(area.current);
-      setFocus({ box: c ? besideCard(box, u, c, MAX_ZOOM) : box, seq: selection.seq });
+      const box = grow(u, refs.size ? 40 : 25), c = cardRect(area.current), over = c && clip(c.card, c.W, c.H);
+      setFocus({ box: c && over ? besideCard(box, u, { ...c, card: over }, MAX_ZOOM) : box, seq: selection.seq });
     }
   }, [selection?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // a part the inspector would cover where it is: show the inspector on the other side
+  // (only while it sits over the sheet; moved over the board it stays where it is)
   useEffect(() => {
     if (!selection || !floating) {
       setFlip(false);
@@ -121,6 +128,10 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
       const v = pz.current?.view(), c = cardRect(area.current);
       if (!v || !c) return;
       const { card, W, H } = c;
+      if (card[0] < 0 || card[2] > W || card[1] >= H) {
+        setFlip(false);
+        return;
+      }
       const hits = sheet.symbols.filter((s) => refs.has(s[0])).map(([, x1, y1, x2, y2]): Rect =>
         [W / 2 + (x1 - v.c[0]) * v.z, H / 2 + (y1 - v.c[1]) * v.z, W / 2 + (x2 - v.c[0]) * v.z, H / 2 + (y2 - v.c[1]) * v.z]);
       const mirrored: Rect = [W - card[2], card[1], W - card[0], card[3]];
@@ -268,7 +279,7 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
             </>
           )}
         </PanZoom>
-        {floating && <Floating id="inspector" flip={flip} onMoved={() => setFlip(false)}>{floating}</Floating>}
+        {floating && <Floating id="inspector" bounds="main" flip={flip} onMoved={() => setFlip(false)}>{floating}</Floating>}
         <div className="pointer-events-none absolute right-2 bottom-2 rounded bg-zinc-900/60 px-2 py-0.5 text-[11px] text-zinc-200">
           p.{sheet.page} · {pos + 1}/{sheets.length}
         </div>
