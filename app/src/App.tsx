@@ -1,9 +1,9 @@
-import { Columns2, CircuitBoard, ListChecks, Loader2, Moon, Rows2, ScanSearch, Sun, Tag } from "lucide-react";
+import { Check, Columns2, CircuitBoard, Link, ListChecks, Loader2, Moon, Rows2, ScanSearch, Sun, Tag } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePref } from "./prefs";
 import { BoardPane, type BoardLook, type BoardMode } from "./BoardPane";
 import { BomPanel } from "./BomPanel";
-import { loadModel, type Model, type Selection } from "./data";
+import { linkHash, loadModel, parseLink, type Model, type Selection } from "./data";
 import { Inspector } from "./Inspector";
 import { SchematicPane } from "./SchematicPane";
 import { SearchBox } from "./SearchBox";
@@ -27,14 +27,42 @@ export function App() {
   const [pcbVector, setPcbVector] = usePref<boolean>("pcbVector", false);
   const [boardLook, setBoardLook] = usePref<BoardLook>("boardLook", "cad");
   const [bom, setBom] = useState(false);
+  const [start, setStart] = useState<number | null>(null); // the sheet a link asks for
+  const [page, setPage] = useState<number | null>(null); // the sheet shown now
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (typeof DecompressionStream === "undefined") {
       setError("This browser is too old for the viewer (it needs DecompressionStream). Use a current Chrome, Edge, Firefox or Safari.");
       return;
     }
-    loadModel().then(setModel, (e) => setError(String(e)));
+    loadModel().then((m) => {
+      if (m) {
+        const link = parseLink(m, location.hash);
+        setSelection(link.selection);
+        setStart(link.sheet);
+      }
+      setModel(m);
+    }, (e) => setError(String(e)));
   }, []);
+
+  // the address follows the page and the selection; a link typed or pasted into it is followed
+  useEffect(() => {
+    if (!model || page === null) return;
+    const hash = linkHash(model, selection, page);
+    if (hash !== location.hash) history.replaceState(null, "", hash || location.pathname + location.search);
+  }, [model, selection, page]);
+
+  useEffect(() => {
+    if (!model) return;
+    const onHash = () => {
+      const link = parseLink(model, location.hash);
+      if (link.sheet !== null) setGoto({ sheet: link.sheet, seq: Date.now() });
+      setSelection(link.selection);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [model]);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -104,6 +132,12 @@ export function App() {
           <IconButton title="Reference labels on the board" active={labels} onClick={() => setLabels(!labels)}>
             <Tag size={14} />
           </IconButton>
+          <IconButton title={copied ? "Link copied" : "Copy a link to this page and selection"} onClick={() => copyText(location.href).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          })}>
+            {copied ? <Check size={15} /> : <Link size={14} />}
+          </IconButton>
           <IconButton title="Bill of materials" active={bom} onClick={() => setBom(!bom)}>
             <ListChecks size={15} />
           </IconButton>
@@ -115,7 +149,8 @@ export function App() {
 
       <main className="relative min-h-0 flex-1">
         <Split vertical={layout === "stacked"} ratio={split} onRatio={setSplit}
-               a={<SchematicPane model={model} selection={selection} onSelect={select} goto={goto} dark={dark} autoZoom={autoZoom}
+               a={<SchematicPane model={model} selection={selection} onSelect={select} goto={goto} start={start} onPage={setPage}
+                    dark={dark} autoZoom={autoZoom}
                     vector={schVector} onToggleVector={() => setSchVector(!schVector)}
                     floating={selection && (
                       <Inspector model={model} selection={selection} onSelect={select} onClose={() => setSelection(null)}
@@ -188,6 +223,22 @@ function Split({ vertical, ratio, onRatio, a, b }: {
       <div className="min-h-0 min-w-0 flex-1 overflow-hidden">{b}</div>
     </div>
   );
+}
+
+/** Copy to the clipboard; pages opened from a file may not get the clipboard API, so fall back to a hidden text box. */
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const t = document.createElement("textarea");
+    t.value = text;
+    t.style.position = "fixed";
+    t.style.opacity = "0";
+    document.body.appendChild(t);
+    t.select();
+    document.execCommand("copy");
+    t.remove();
+  }
 }
 
 function Splash({ children }: { children: ReactNode }) {

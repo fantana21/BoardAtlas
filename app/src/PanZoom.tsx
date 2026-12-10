@@ -81,6 +81,8 @@ export function PanZoom(p: Props) {
   const size = useRef({ w: 0, h: 0 });
   // still showing the fitted overview (no zoom, pan or focus since): refit when the size changes
   const fitted = useRef(true);
+  // a focus asked for before the first layout (a link opened with a selection): shown once the size is known
+  const pending = useRef<Box | null>(null);
   const maxZoom = p.maxZoom ?? 30;
   const rot = ((p.rotation ?? 0) % 360 + 360) % 360;
   const mirror = !!p.mirror;
@@ -183,7 +185,11 @@ export function PanZoom(p: Props) {
       const W = el.clientWidth, H = el.clientHeight;
       const old = size.current;
       size.current = { w: W, h: H };
-      if (!old.w || !live.current.z || fitted.current) fitAll();
+      if (!old.w && pending.current) {
+        fitTo(pending.current, 1);
+        pending.current = null;
+        fitted.current = false;
+      } else if (!old.w || !live.current.z || fitted.current) fitAll();
       else {
         const v = live.current;
         setLive({ ...v, x: v.x + (W - old.w) / 2, y: v.y + (H - old.h) / 2 }, true);
@@ -191,7 +197,7 @@ export function PanZoom(p: Props) {
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [fitAll, setLive]);
+  }, [fitAll, fitTo, setLive]);
 
   useEffect(() => {
     if (size.current.w) fitAll();
@@ -200,7 +206,8 @@ export function PanZoom(p: Props) {
 
   useEffect(() => {
     if (p.focus) {
-      fitTo(p.focus.box, 1);
+      if (!size.current.w) pending.current = p.focus.box;
+      else fitTo(p.focus.box, 1);
       fitted.current = false;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

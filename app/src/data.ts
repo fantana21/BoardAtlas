@@ -325,6 +325,62 @@ export function selectBoardNet(m: Model, b: number, origin: Origin): Selection {
   return { refs: [], schNets: m.data.netMap.boardToSch[b] ?? [], boardNets: [b], origin, seq: ++seq };
 }
 
+// ------------------------------------------------------------------ links
+// The address keeps the page and the selection (#page=20&part=IC3&net=GND), so a link opens the same view.
+export function linkHash(m: Model, sel: Selection | null, sheet: number): string {
+  const p: string[] = [];
+  const add = (key: string, value: string) => p.push(`${key}=${encodeURIComponent(value).replace(/%2F/g, "/")}`);
+  const root = m.data.schematic.sheets.findIndex((s) => s.parent === -1);
+  if (sheet !== root) add("page", m.data.schematic.sheets[sheet].page);
+  if (sel) {
+    for (const r of sel.refs) add("part", r);
+    // schematic names read better (the board's may be made up, like NetC10_1); one name per connected net
+    const coveredSch = new Set<number>(), coveredBoard = new Set<number>();
+    for (const n of sel.schNets) {
+      if (coveredSch.has(n)) continue;
+      add("net", m.data.schematic.nets[n]);
+      const b = m.data.netMap.schToBoard[n];
+      if (b >= 0) {
+        coveredBoard.add(b);
+        for (const x of m.data.netMap.boardToSch[b] ?? []) coveredSch.add(x);
+      }
+    }
+    for (const b of sel.boardNets) if (!coveredBoard.has(b)) add("net", m.data.board.nets[b]);
+  }
+  return p.length ? `#${p.join("&")}` : "";
+}
+
+export function parseLink(m: Model, hash: string): { sheet: number | null; selection: Selection | null } {
+  // decoded by hand: in a typed link "+3V3" means plus, not a space as URLSearchParams would read it
+  const p = new Map<string, string[]>();
+  for (const part of hash.replace(/^#/, "").split("&")) {
+    const i = part.indexOf("="), key = i < 0 ? part : part.slice(0, i);
+    let value = i < 0 ? "" : part.slice(i + 1);
+    try {
+      value = decodeURIComponent(value);
+    } catch {
+      continue;
+    }
+    p.set(key, [...(p.get(key) ?? []), value]);
+  }
+  const all = (key: string) => p.get(key) ?? [];
+  const page = all("page")[0] ?? null;
+  const sheet = page === null ? -1 : m.data.schematic.sheets.findIndex((s) => s.page === page);
+  const refs = [...new Set(all("part"))].filter((r) => m.refLoc.has(r) || m.fpByRef.has(r));
+  const schNets = new Set<number>(), boardNets = new Set<number>();
+  for (const name of all("net")) {
+    if (!name) continue;
+    const b = m.data.board.nets.indexOf(name), n = m.data.schematic.nets.indexOf(name);
+    const s = n >= 0 ? selectSchNet(m, n, "ui") : b >= 0 ? selectBoardNet(m, b, "ui") : null;
+    s?.schNets.forEach((x) => schNets.add(x));
+    s?.boardNets.forEach((x) => boardNets.add(x));
+  }
+  const selection: Selection | null = refs.length || schNets.size || boardNets.size
+    ? { refs, schNets: [...schNets], boardNets: [...boardNets], origin: "ui", seq: ++seq }
+    : null;
+  return { sheet: sheet >= 0 ? sheet : null, selection };
+}
+
 export function boxUnion(boxes: Box[]): Box | null {
   if (!boxes.length) return null;
   return boxes.reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]);

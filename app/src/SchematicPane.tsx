@@ -14,6 +14,8 @@ interface Props {
   selection: Selection | null;
   onSelect: (s: Selection) => void;
   goto: { sheet: number; seq: number } | null; // navigation requests from the inspector
+  start?: number | null; // the sheet to open first (from a link)
+  onPage?: (sheet: number) => void; // the sheet shown now
   dark: boolean;
   autoZoom: boolean;
   floating?: ReactNode; // card shown over the sheet (the inspector)
@@ -66,10 +68,12 @@ function besideCard(b: Box, tight: Box, view: { card: Rect; W: number; H: number
 
 const MAX_ZOOM = 25;
 
-export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom, floating, vector, onToggleVector }: Props) {
+export function SchematicPane({ model, selection, onSelect, goto, start, onPage, dark, autoZoom, floating, vector, onToggleVector }: Props) {
   const sheets = model.data.schematic.sheets;
   const root = Math.max(0, sheets.findIndex((s) => s.parent === -1));
-  const [cur, setCur] = useState(root);
+  const [cur, setCur] = useState(start ?? root);
+  const curRef = useRef(cur); // the sheet as of the latest navigation request, before React re-renders
+  curRef.current = cur;
   const [src, setSrc] = useState<string | null>(null);
   const [focus, setFocus] = useState<Focus | null>(null);
   const [outline, setOutline] = usePref<boolean>("outline", true);
@@ -88,8 +92,12 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
   }, [sheet.svg, dark]);
 
   useEffect(() => {
-    if (goto) setCur(goto.sheet);
+    if (!goto) return;
+    curRef.current = goto.sheet;
+    setCur(goto.sheet);
   }, [goto?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => onPage?.(cur), [cur]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const refs = useMemo(() => new Set(selection?.refs ?? []), [selection]);
   const nets = useMemo(() => new Set(selection?.schNets ?? []), [selection]);
@@ -105,7 +113,8 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
   // follow selections made on the board or in the UI: open the sheet and zoom in
   useEffect(() => {
     if (!selection || selection.origin === "sch" || selection.jump === false || !hitSheets.size) return;
-    const target = hitSheets.has(cur) ? cur : model.pageOrder.find((i) => hitSheets.has(i)) ?? cur;
+    const now = curRef.current;
+    const target = hitSheets.has(now) ? now : model.pageOrder.find((i) => hitSheets.has(i)) ?? now;
     const sh = sheets[target];
     const boxes: Box[] = [];
     for (const [ref, ...b] of sh.symbols) if (refs.has(ref)) boxes.push(b as Box);
