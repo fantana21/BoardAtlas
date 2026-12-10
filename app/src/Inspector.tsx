@@ -235,6 +235,30 @@ export function Inspector({ model, selection, onSelect, onGotoSheet, onClose }: 
       <ListSection key={selection.seq} title="Parts" count={refs.length} groupNoun={["part", "parts"]} groups={[]}
                    flat={refs.map((r): FlatItem => ({ key: r, label: r, text: `${r} ${d.parts[r]?.value ?? ""}`, tone: "amber", title: d.parts[r]?.value, onClick: () => onSelect(selectParts([r], "ui")) }))} />
     );
+  } else if (selection.boardNets.length > 1) {
+    // a bus: several nets, named after what their names share
+    const nets = [...selection.boardNets].sort((a, c) => naturalCompare(d.board.nets[a], d.board.nets[c]));
+    const leaf = (b: number) => d.board.nets[b].slice(d.board.nets[b].lastIndexOf("/") + 1);
+    const shared = nets.map(leaf).reduce((a, l) => {
+      let i = 0;
+      while (i < a.length && a[i] === l[i]) i++;
+      return a.slice(0, i);
+    });
+    icon = <Spline size={14} />;
+    title = shared ? `${shared}…` : "Bus";
+    sub = shared ? `bus · ${nets.length} nets` : `${nets.length} nets`;
+    body = (
+      <>
+        <dl className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
+          {pagesRow(selection.schNets.flatMap((n) => [...(model.netSheets.get(n) ?? [])]))}
+        </dl>
+        <ListSection key={selection.seq} title="Nets" count={nets.length} groupNoun={["net", "nets"]} groups={[]}
+                     flat={nets.map((b): FlatItem => ({
+                       key: String(b), label: leaf(b), text: d.board.nets[b], tone: "fuchsia",
+                       title: `${d.board.nets[b]} · ${model.netPins.get(b)?.length ?? 0} pads`, onClick: () => onSelect(selectBoardNet(model, b, "ui")),
+                     }))} />
+      </>
+    );
   } else {
     const b = selection.boardNets[0];
     const schNames = selection.schNets.map((n) => d.schematic.nets[n]);

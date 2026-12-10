@@ -1,6 +1,7 @@
 // PDF-style outline beside the schematic: pages (sheet hierarchy), parts and net labels.
 import { ChevronDown, ChevronRight, ListFilter, Search } from "lucide-react";
 import { useMemo, useState } from "react";
+import { busNets, selectSchNets } from "./bus";
 import { naturalCompare, selectParts, selectSchNet, type LabelKind, type Model, type Selection } from "./data";
 import { usePref } from "./prefs";
 
@@ -153,10 +154,13 @@ export function Outline({ model, cur, hitSheets, selection, onSheet, onSelect, o
                     </button>
                     <button
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                      title={g.net >= 0 ? `Highlight net ${model.data.schematic.nets[g.net]}` : "Not on a single net (bus label?)"}
-                      onClick={() =>
-                        g.net >= 0 ? onSelect(selectSchNet(model, g.net, "ui")) : onLabel(g.occ[0].sheet, g.occ[0].x, g.occ[0].y, -1)
-                      }
+                      title={g.net >= 0 ? `Highlight net ${model.data.schematic.nets[g.net]}` : "A bus label: show it and highlight the nets it stands for"}
+                      onClick={() => {
+                        if (g.net >= 0) return onSelect(selectSchNet(model, g.net, "ui"));
+                        const o = g.occ[0], nets = busNets(model, o.sheet, g.text);
+                        onLabel(o.sheet, o.x, o.y, -1);
+                        if (nets.length) onSelect(selectSchNets(model, nets, "sch"));
+                      }}
                     >
                       <span className="flex shrink-0 gap-0.5">
                         {[...g.kinds].map((k) => (

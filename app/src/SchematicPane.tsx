@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight, ChevronRight as Sep, FileText, Maximize, PanelLeft } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { busNets, selectSchNets } from "./bus";
 import { boxUnion, grow, segDist, selectParts, selectSchNet, svgUrl, type Box, type Model, type Selection } from "./data";
 import { circlesPath, segmentsPath } from "./geom";
 import { Outline } from "./Outline";
@@ -149,8 +150,16 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
     };
   }, [nets, sheet]);
 
+  // bus labels: the nets they stand for, worked out once per label
+  const busCache = useMemo(() => new Map<string, number[]>(), [cur]);
+  const bus = (text: string) => {
+    let nets = busCache.get(text);
+    if (!nets) busCache.set(text, (nets = busNets(model, cur, text)));
+    return nets;
+  };
+
   const hit = (x: number, y: number, tol: number) => {
-    let best: { net?: number; ref?: string; sheet?: number } | null = null, bestD = tol;
+    let best: { net?: number; ref?: string; sheet?: number; bus?: number[] } | null = null, bestD = tol;
     for (const [n, x1, y1, x2, y2] of sheet.wires) {
       const d = segDist(x, y, x1, y1, x2, y2);
       if (d < bestD) [bestD, best] = [d, { net: n }];
@@ -159,10 +168,11 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
       const d = Math.hypot(x - px, y - py);
       if (d < bestD) [bestD, best] = [d, { net: n }];
     }
-    for (const [n, kind, , lx, ly] of sheet.labels) {
-      if (n < 0) continue;
+    for (const [n, kind, text, lx, ly] of sheet.labels) {
       const d = Math.hypot(x - lx, y - ly) - (kind === "P" ? 3.5 : 2.5);
-      if (d < bestD) [bestD, best] = [d, { net: n }];
+      if (d >= bestD) continue;
+      if (n >= 0) [bestD, best] = [d, { net: n }];
+      else if (bus(text).length) [bestD, best] = [d, { bus: bus(text) }]; // a bus label: all its nets
     }
     if (best) return best;
     let area = Infinity;
@@ -256,6 +266,7 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
             if (!h) return;
             if (h.ref) onSelect(selectParts([h.ref], "sch"));
             else if (h.net !== undefined) onSelect(selectSchNet(model, h.net, "sch"));
+            else if (h.bus) onSelect(selectSchNets(model, h.bus, "sch"));
             else if (h.sheet !== undefined) setCur(h.sheet);
           }}
         >
