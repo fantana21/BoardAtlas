@@ -1,6 +1,6 @@
 import { ArrowLeftRight, CircuitBoard, Combine, Layers, Link2, Maximize, MousePointerClick, RotateCw, SunDim } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { boxUnion, CAD_LAYERS, grow, renderedPicture, segDist, selectBoardNet, selectParts, stackedSvgUrl, svgUrl, type Box, type Footprint, type Model, type Pad, type Picture, type Selection, type Side } from "./data";
+import { boxUnion, CAD_LAYERS, grow, renderedPicture, segDist, selectBoardNet, selectParts, stackedSvgUrl, svgUrl, type Box, type Footprint, type Marker, type Model, type Pad, type Picture, type Selection, type Side } from "./data";
 import { BACK_OPACITY, LAYER_COLOURS, throughSvgUrl } from "./boardLayers";
 import { boxesOverlap, circlesPath, GridIndex, inBox, padsPath, polygonsPath, segmentsPath } from "./geom";
 import { PanZoom, uprightTransform, type Focus, type PanZoomHandle } from "./PanZoom";
@@ -32,9 +32,10 @@ interface Props {
   onToggleVector: () => void;
   look: BoardLook;
   onLook: (l: BoardLook) => void;
+  marker?: Marker | null; // a check's finding to show
 }
 
-export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, rotation, onRotate, vector, onToggleVector, look: wanted, onLook }: Props) {
+export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, rotation, onRotate, vector, onToggleVector, look: wanted, onLook, marker }: Props) {
   const hasRender = Object.keys(model.data.board.renders ?? {}).length > 0;
   const look: BoardLook = wanted === "render" && !hasRender ? "cad" : wanted;
   const wrap = useRef<HTMLDivElement>(null);
@@ -170,7 +171,7 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
       </PaneHeader>
       <div ref={wrap} className={`flex min-h-0 flex-1 gap-px bg-zinc-300 dark:bg-zinc-800 ${row ? "flex-row" : "flex-col"}`}>
         {sides.map((s) => (
-          <BoardSide key={through ? "combined" : s} side={s} model={model} selection={selection} onSelect={onSelect} labels={labels}
+          <BoardSide key={through ? "combined" : s} side={s} model={model} selection={selection} onSelect={onSelect} labels={labels} marker={marker}
                      autoZoom={autoZoom} rotation={rotation} vector={vector} look={look} handle={handles[s]}
                      locked={locked} onView={onView(s)} dim={dim} cadLayers={cadLayers} through={through} pick={pick} />
         ))}
@@ -318,8 +319,8 @@ function hitPour(ix: SideIndex, x: number, y: number) {
   return undefined;
 }
 
-function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotation, vector, look, handle, locked, onView, dim, cadLayers, through, pick }: {
-  side: Side; model: Model; selection: Selection | null; onSelect: (s: Selection) => void; labels: boolean;
+function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotation, vector, look, handle, locked, onView, dim, cadLayers, through, pick, marker }: {
+  side: Side; model: Model; selection: Selection | null; onSelect: (s: Selection) => void; labels: boolean; marker?: Marker | null;
   autoZoom: boolean; rotation: number; vector: boolean; look: BoardLook; handle: RefObject<PanZoomHandle | null>;
   locked: boolean; onView?: (c: [number, number], z: number, immediate: boolean) => void; dim: boolean; cadLayers: string;
   through: boolean; // this side with the other seen through it (CAD look)
@@ -379,6 +380,13 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
     const u = boxUnion(boxes);
     if (u) setFocus({ box: grow(u, refs.size ? 12 : 8, refs.size ? 4 : 1.3), seq: selection.seq });
   }, [selection?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // a board finding: zoom to it (linked views: the front leads)
+  useEffect(() => {
+    if (marker?.where !== "board" || (locked && side === "B")) return;
+    const u = boxUnion(marker.pts.map(([x, y]): Box => [x, y, x, y]));
+    if (u) setFocus({ box: grow(u, 6), seq: marker.seq });
+  }, [marker?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // what a click selects, as the selection filter allows: a pad (its net, or its part), a track
   // or via, a part's outline, a pour. In the combined view both sides count (this one's pads first)
@@ -442,6 +450,16 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
             {partFps.length > 0 && <PartHighlight fps={partFps} pads={partPads} />}
             {labels && back && <Labels fps={back.fps} z={z} visible={visible} upright={uprightTransform(rotation, mirror)} refs={refs} faint />}
             {labels && <Labels fps={idx.fps} z={z} visible={visible} upright={uprightTransform(rotation, mirror)} refs={refs} />}
+            {/* a finding: a white ring with a dark halo, seen on every layer colour */}
+            {marker?.where === "board" && (() => {
+              const d = circlesPath(marker.pts.map(([x, y]) => [x, y, Math.max(0.3, 16 / z)]));
+              return (
+                <>
+                  <path d={d} fill="none" stroke="#000" strokeOpacity={0.75} strokeWidth={6} vectorEffect="non-scaling-stroke" />
+                  <path d={d} fill="none" stroke="#fff" strokeWidth={2.5} vectorEffect="non-scaling-stroke" />
+                </>
+              );
+            })()}
           </>
         )}
       </PanZoom>

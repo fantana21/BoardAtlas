@@ -69,6 +69,21 @@ export interface Data {
     copper?: Record<string, { len: Record<string, number>; vias: number }>; // routed copper per board net
   };
   netMap: { schToBoard: number[]; boardToSch: Record<string, number[]> };
+  // KiCad's DRC and ERC: severity, type, text, (ERC: sheet,) items [x, y, text] in board / sheet mm
+  checks?: {
+    drc: [string, string, string, [number, number, string][]][];
+    erc: [string, string, string, number, [number, number, string][]][];
+    counts: { drc: Record<string, number>; erc: Record<string, number> }; // all findings, per type
+  };
+}
+
+/** A place to show (a check's finding): points on the board, or on a schematic sheet. */
+export interface Marker {
+  where: "board" | "sch";
+  sheet?: number;
+  pts: [number, number][];
+  key: string; // which finding
+  seq: number;
 }
 
 export interface Model {

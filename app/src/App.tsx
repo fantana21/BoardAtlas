@@ -1,9 +1,10 @@
-import { Check, Columns2, CircuitBoard, Link, ListChecks, Loader2, Moon, Rows2, ScanSearch, Sun, Tag } from "lucide-react";
+import { Check, Columns2, CircuitBoard, Link, ListChecks, Loader2, Moon, Rows2, ScanSearch, ShieldAlert, Sun, Tag } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePref } from "./prefs";
 import { BoardPane, type BoardLook, type BoardMode } from "./BoardPane";
 import { BomPanel } from "./BomPanel";
-import { linkHash, loadModel, parseLink, type Model, type Selection } from "./data";
+import { ChecksPanel } from "./ChecksPanel";
+import { linkHash, loadModel, parseLink, type Marker, type Model, type Selection } from "./data";
 import { Inspector } from "./Inspector";
 import { SchematicPane } from "./SchematicPane";
 import { SearchBox } from "./SearchBox";
@@ -30,6 +31,8 @@ export function App() {
   const [start, setStart] = useState<number | null>(null); // the sheet a link asks for
   const [page, setPage] = useState<number | null>(null); // the sheet shown now
   const [copied, setCopied] = useState(false);
+  const [checks, setChecks] = useState(false);
+  const [marker, setMarker] = useState<Marker | null>(null); // a check's finding being shown
 
   useEffect(() => {
     if (typeof DecompressionStream === "undefined") {
@@ -77,6 +80,8 @@ export function App() {
       if (e.key === "Escape" && !(e.target instanceof HTMLInputElement)) {
         setSelection(null);
         setBom(false);
+        setChecks(false);
+        setMarker(null);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -138,7 +143,21 @@ export function App() {
           })}>
             {copied ? <Check size={15} /> : <Link size={14} />}
           </IconButton>
-          <IconButton title="Bill of materials" active={bom} onClick={() => setBom(!bom)}>
+          {d.checks && (
+            <IconButton title="Design checks: the errors KiCad's DRC and ERC found" active={checks} onClick={() => {
+              setChecks(!checks);
+              setBom(false);
+            }}>
+              <ShieldAlert size={15} />
+              <span className="text-[11px] font-medium tabular-nums">
+                {d.checks.drc.filter((f) => f[0] === "error").length + d.checks.erc.filter((f) => f[0] === "error").length}
+              </span>
+            </IconButton>
+          )}
+          <IconButton title="Bill of materials" active={bom} onClick={() => {
+            setBom(!bom);
+            setChecks(false);
+          }}>
             <ListChecks size={15} />
           </IconButton>
           <IconButton title={dark ? "Light mode" : "Dark mode"} onClick={() => setDark(!dark)}>
@@ -147,23 +166,32 @@ export function App() {
         </div>
       </header>
 
-      <main className="relative min-h-0 flex-1">
-        <Split vertical={layout === "stacked"} ratio={split} onRatio={setSplit}
-               a={<SchematicPane model={model} selection={selection} onSelect={select} goto={goto} start={start} onPage={setPage}
-                    dark={dark} autoZoom={autoZoom}
-                    vector={schVector} onToggleVector={() => setSchVector(!schVector)}
-                    floating={selection && (
-                      <Inspector model={model} selection={selection} onSelect={select} onClose={() => setSelection(null)}
-                                 onGotoSheet={(sheet) => setGoto({ sheet, seq: Date.now() })} />
-                    )} />}
-               b={<BoardPane model={model} selection={selection} onSelect={select} mode={boardMode} labels={labels}
-                              autoZoom={autoZoom} rotation={rotation} onRotate={() => setRotation((rotation + 90) % 360)}
-                              vector={pcbVector} onToggleVector={() => setPcbVector(!pcbVector)}
-                              look={boardLook} onLook={setBoardLook} />} />
-        {bom && (
-          <div className="absolute inset-y-0 right-0 z-30">
-            <BomPanel model={model} selection={selection} onSelect={select} onClose={() => setBom(false)} />
-          </div>
+      <main className="relative flex min-h-0 flex-1">
+        <div className="relative min-h-0 min-w-0 flex-1">
+          <Split vertical={layout === "stacked"} ratio={split} onRatio={setSplit}
+                 a={<SchematicPane model={model} selection={selection} onSelect={select} goto={goto} start={start} onPage={setPage} marker={marker}
+                      dark={dark} autoZoom={autoZoom}
+                      vector={schVector} onToggleVector={() => setSchVector(!schVector)}
+                      floating={selection && (
+                        <Inspector model={model} selection={selection} onSelect={select} onClose={() => setSelection(null)}
+                                   onGotoSheet={(sheet) => setGoto({ sheet, seq: Date.now() })} />
+                      )} />}
+                 b={<BoardPane model={model} selection={selection} onSelect={select} mode={boardMode} labels={labels} marker={marker}
+                                autoZoom={autoZoom} rotation={rotation} onRotate={() => setRotation((rotation + 90) % 360)}
+                                vector={pcbVector} onToggleVector={() => setPcbVector(!pcbVector)}
+                                look={boardLook} onLook={setBoardLook} />} />
+          {bom && (
+            <div className="absolute inset-y-0 right-0 z-30">
+              <BomPanel model={model} selection={selection} onSelect={select} onClose={() => setBom(false)} />
+            </div>
+          )}
+        </div>
+        {/* beside the views, not over them: a finding is shown on the board or the sheet */}
+        {checks && d.checks && (
+          <ChecksPanel model={model} marker={marker} onPick={setMarker} onClose={() => {
+            setChecks(false);
+            setMarker(null);
+          }} />
         )}
       </main>
 

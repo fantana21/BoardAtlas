@@ -2,7 +2,7 @@ import { ChevronLeft, ChevronRight, ChevronRight as Sep, FileText, Maximize, Pan
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { busNets, selectSchNets } from "./bus";
 import { sheetBuses, type SheetBuses } from "./busGeom";
-import { boxUnion, grow, segDist, selectParts, selectSchNet, sheetTip, svgUrl, type Box, type Model, type Selection } from "./data";
+import { boxUnion, grow, segDist, selectParts, selectSchNet, sheetTip, svgUrl, type Box, type Marker, type Model, type Selection } from "./data";
 import { circlesPath, segmentsPath } from "./geom";
 import { Outline } from "./Outline";
 import { PanZoom, type Focus, type PanZoomHandle } from "./PanZoom";
@@ -16,6 +16,7 @@ interface Props {
   goto: { sheet: number; seq: number } | null; // navigation requests from the inspector
   start?: number | null; // the sheet to open first (from a link)
   onPage?: (sheet: number) => void; // the sheet shown now
+  marker?: Marker | null; // a check's finding to show
   dark: boolean;
   autoZoom: boolean;
   floating?: ReactNode; // card shown over the sheet (the inspector)
@@ -68,7 +69,7 @@ function besideCard(b: Box, tight: Box, view: { card: Rect; W: number; H: number
 
 const MAX_ZOOM = 25;
 
-export function SchematicPane({ model, selection, onSelect, goto, start, onPage, dark, autoZoom, floating, vector, onToggleVector }: Props) {
+export function SchematicPane({ model, selection, onSelect, goto, start, onPage, marker, dark, autoZoom, floating, vector, onToggleVector }: Props) {
   const sheets = model.data.schematic.sheets;
   const root = Math.max(0, sheets.findIndex((s) => s.parent === -1));
   const [cur, setCur] = useState(start ?? root);
@@ -98,6 +99,15 @@ export function SchematicPane({ model, selection, onSelect, goto, start, onPage,
   }, [goto?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => onPage?.(cur), [cur]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // a schematic finding: open its sheet and zoom to it
+  useEffect(() => {
+    if (marker?.where !== "sch" || marker.sheet === undefined) return;
+    curRef.current = marker.sheet;
+    setCur(marker.sheet);
+    const u = boxUnion(marker.pts.map(([x, y]): Box => [x, y, x, y]));
+    if (u) setFocus({ box: grow(u, 40), seq: marker.seq });
+  }, [marker?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const refs = useMemo(() => new Set(selection?.refs ?? []), [selection]);
   const nets = useMemo(() => new Set(selection?.schNets ?? []), [selection]);
@@ -340,6 +350,10 @@ export function SchematicPane({ model, selection, onSelect, goto, start, onPage,
                         className="fill-amber-400/25 stroke-amber-500 dark:stroke-amber-400" strokeWidth={2} vectorEffect="non-scaling-stroke" />
                   <path d={circlesPath(netGeom.pins.map(([x, y]) => [x, y, Math.max(0.5, 4 / z)]))} className="fill-amber-500 dark:fill-amber-400" />
                 </>
+              )}
+              {marker?.where === "sch" && marker.sheet === cur && (
+                <path d={circlesPath(marker.pts.map(([x, y]) => [x, y, Math.max(1.5, 14 / z)]))} fill="none"
+                      className="stroke-red-500" strokeWidth={3} vectorEffect="non-scaling-stroke" />
               )}
             </>
           )}

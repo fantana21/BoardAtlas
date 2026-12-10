@@ -839,6 +839,52 @@ def gz64(data: str | bytes) -> str:
     return base64.b64encode(gzip.compress(raw, 9, mtime=0)).decode("ascii")
 
 
+# findings kept per kind of check (all are counted): on the board, and per page in the schematic
+DRC_PER_TYPE, ERC_PER_TYPE_AND_PAGE = 300, 50
+
+
+def design_checks(cli: KiCadCli, sch: Path, pcb: Path, tmp: Path, sheets: list[Sheet]) -> dict:
+    """KiCad's DRC and ERC, every severity, without excluded findings:
+    {"drc": [[severity, type, text, [[x, y, item], ...]], ...],
+     "erc": [[severity, type, text, sheet, [[x, y, item], ...]], ...],
+     "counts": {"drc": {type: n}, "erc": {type: n}}}, positions in board / sheet mm."""
+    out: dict = {"drc": [], "erc": [], "counts": {"drc": {}, "erc": {}}}
+    kept: Counter = Counter()
+
+    def keep(kind: str, v: dict, row: list, where: object = None) -> None:
+        counts = out["counts"][kind]
+        counts[v["type"]] = counts.get(v["type"], 0) + 1
+        kept[(kind, v["type"], where)] += 1
+        if kept[(kind, v["type"], where)] <= (DRC_PER_TYPE if kind == "drc" else ERC_PER_TYPE_AND_PAGE):
+            out[kind].append(row)
+
+    def items(v: dict, scale: float = 1.0) -> list:
+        return [[r3(i["pos"]["x"] * scale), r3(i["pos"]["y"] * scale), i.get("description", "")]
+                for i in v.get("items", []) if "pos" in i]
+
+    drc_file, erc_file = tmp / "drc.json", tmp / "erc.json"
+    cli("pcb", "drc", "--format", "json", "--severity-all", "-o", str(drc_file), str(pcb), quiet=True)
+    drc = json.loads(drc_file.read_text(encoding="utf-8"))
+    for v in [*drc.get("violations", []), *drc.get("unconnected_items", [])]:
+        if not v.get("excluded"):
+            keep("drc", v, [v.get("severity", "error"), v.get("type", "?"), v.get("description", ""), items(v)])
+
+    cli("sch", "erc", "--format", "json", "--severity-all", "-o", str(erc_file), str(sch), quiet=True)
+    erc = json.loads(erc_file.read_text(encoding="utf-8"))
+    found = [(s, v) for s in erc.get("sheets", []) for v in s.get("violations", []) if not v.get("excluded")]
+    # KiCad 10 writes ERC positions in 1/100 of the stated mm (41.91 mm as 0.4191); scale them
+    # when every position is far too small for the pages, so a fixed KiCad still reads right
+    biggest = max((abs(c) for _, v in found for i in v.get("items", []) for c in i.get("pos", {}).values()), default=0)
+    scale = 100.0 if found and biggest < 20 else 1.0
+    by_path = {sh.inst_path: i for i, sh in enumerate(sheets)}
+    root = sheets[0].inst_path if sheets else ""
+    for s, v in found:
+        path = s.get("uuid_path", "").rstrip("/") or root
+        sheet = by_path.get(path, 0)
+        keep("erc", v, [v.get("severity", "error"), v.get("type", "?"), v.get("description", ""), sheet, items(v, scale)], sheet)
+    return out
+
+
 def svg_for_sheet(svg_dir: Path, root_stem: str, sh: Sheet) -> Path | None:
     def norm(s: str) -> str:
         return re.sub(r"[^A-Za-z0-9]+", "", s).lower()
@@ -864,6 +910,7 @@ def main() -> None:
     ap.add_argument("--no-standins", action="store_true",
                     help="render only the 3D models the footprints have (no generated bodies for the rest)")
     ap.add_argument("--render-size", type=int, default=2400, help="size of the ray-traced pictures in px")
+    ap.add_argument("--no-checks", action="store_true", help="skip KiCad's DRC and ERC (their findings are listed in the page)")
     args = ap.parse_args()
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(errors="replace")
@@ -891,6 +938,12 @@ def main() -> None:
         wires, labels = assign_wire_nets(sheets, pin_net, set(nets))
         log(f"{len(nets)} schematic nets; {sum(map(len, wires))} of {sum(len(s.wires) for s in sheets)} "
             "wires assigned to a net")
+
+        checks = None
+        if not args.no_checks:
+            log("running KiCad's DRC and ERC")
+            checks = design_checks(cli, sch, pcb, tmp, sheets)
+            log(f"{sum(checks['counts']['drc'].values())} DRC and {sum(checks['counts']['erc'].values())} ERC findings")
 
         log("reading the board")
         board = load_board(pcb)
@@ -958,6 +1011,7 @@ def main() -> None:
                   "footprints": board["footprints"], "tracks": board["tracks"], "vias": board["vias"],
                   "zones": board["zones"], "copper": {str(k): c for k, c in sorted(board["copper"].items())}},
         "netMap": {"schToBoard": sch_to_board, "boardToSch": board_to_sch},
+        **({"checks": checks} if checks else {}),
     }
     payload = ("<script>window.KV_DATA=\"" + gz64(json.dumps(data, separators=(",", ":"))) + "\";"
                "window.KV_SVGS=" + json.dumps(svgs) + ";window.KV_IMGS=" + json.dumps(images) + ";</script>")
