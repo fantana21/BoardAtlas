@@ -1,7 +1,7 @@
 {
   "name": "boardatlas",
   "private": true,
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "BoardAtlas page: schematic and board of a KiCad project, cross-probed. Filled with design data by the boardatlas command.",
   "author": "lumascet (https://github.com/lumascet)",
   "license": "MIT",

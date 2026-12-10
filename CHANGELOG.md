@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.4
+
+- Pages are named after their schematic file (the name in the title block), not the
+  sheet symbol; pages that share a file add the sheet name.
+- Links: the address keeps the page and the selection (`#page=4&part=U3&net=GND`), so a
+  link opens the same view; a header button copies it.
+- Buses named by a bus alias (`{ALIAS}`, `NAME{ALIAS}`) can be clicked; the command
+  passes the project's bus aliases to the page.
+- Inspector: a net's routed length, its layers and vias; for a bus, each net's length
+  and the spread between the shortest and the longest.
+- Design checks: KiCad's DRC and ERC findings in a panel beside the views; a click shows
+  the spot on the board or the page (`--no-checks` leaves them out).
+- BOM: CSV download; DNP parts on lines of their own; parts not in the BOM left out.
+- Changes since an earlier version: `--compare OLD.html` lists parts added, removed,
+  changed and moved, nets that connect differently (matched by their pads, so renames
+  are not rewiring) and nets routed to another length; `--changes FILE.md` writes them
+  as Markdown for release notes, and `python -m boardatlas.compare` compares two atlases.
+- The action takes `checks`, `compare` and `changes`.
+
 ## 0.1.3
 
 - Inspector: smaller, and it no longer covers what is selected. Long pin lists scroll on
