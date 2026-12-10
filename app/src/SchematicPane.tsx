@@ -175,6 +175,21 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
       else if (bus(text).length) [bestD, best] = [d, { bus: bus(text) }]; // a bus label: all its nets
     }
     if (best) return best;
+    // a bus label's text: its bus line is not in the data, so the text has to be clickable. It
+    // runs from the anchor (where the label connects) along x or y, and the data does not say
+    // which way: every way that does not lead into a symbol counts (~1.2 mm a character)
+    const inSymbol = (px: number, py: number) => sheet.symbols.some(([, x1, y1, x2, y2]) => px >= x1 && px <= x2 && py >= y1 && py <= y2);
+    let across = 1.3;
+    for (const [n, kind, text, lx, ly] of sheet.labels) {
+      if (n >= 0 || kind === "P" || !bus(text).length) continue;
+      const len = 2 + text.length * 1.2;
+      for (const [ux, uy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const along = (x - lx) * ux + (y - ly) * uy, off = Math.abs((x - lx) * uy - (y - ly) * ux);
+        if (along < -0.5 || along > len || off > across || inSymbol(lx + 2 * ux, ly + 2 * uy)) continue;
+        [across, best] = [off, { bus: bus(text) }];
+      }
+    }
+    if (best) return best;
     let area = Infinity;
     for (const [ref, x1, y1, x2, y2] of sheet.symbols) {
       if (x >= x1 - 0.5 && x <= x2 + 0.5 && y >= y1 - 0.5 && y <= y2 + 0.5 && (x2 - x1) * (y2 - y1) < area) {
