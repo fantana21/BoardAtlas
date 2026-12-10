@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight, ChevronRight as Sep, FileText, Maximize, PanelLeft } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { busNets, selectSchNets } from "./bus";
+import { sheetBuses, type SheetBuses } from "./busGeom";
 import { boxUnion, grow, segDist, selectParts, selectSchNet, svgUrl, type Box, type Model, type Selection } from "./data";
 import { circlesPath, segmentsPath } from "./geom";
 import { Outline } from "./Outline";
@@ -141,14 +142,30 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
     return () => cancelAnimationFrame(id);
   }, [selection?.seq, cur, focus?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // the sheet's bus lines and entries, found in its picture (not in the design data)
+  const [buses, setBuses] = useState<SheetBuses | null>(null);
+  useEffect(() => {
+    let live = true;
+    setBuses(null);
+    sheetBuses(model, cur).then((b) => live && setBuses(b));
+    return () => {
+      live = false;
+    };
+  }, [model, cur]);
+
   const netGeom = useMemo(() => {
     if (!nets.size) return null;
     return {
-      wires: segmentsPath(sheet.wires.filter((w) => nets.has(w[0])).map((w) => [w[1], w[2], w[3], w[4]])),
+      wires: segmentsPath([
+        ...sheet.wires.filter((w) => nets.has(w[0])).map((w): [number, number, number, number] => [w[1], w[2], w[3], w[4]]),
+        ...(buses?.entries ?? []).filter((e) => e.net !== null && nets.has(e.net)).map((e) => e.seg),
+      ]),
+      // a bus whose nets are all selected
+      buses: segmentsPath((buses?.lines ?? []).filter((l) => l.nets.length && l.nets.every((n) => nets.has(n))).map((l) => l.seg)),
       labels: sheet.labels.filter((l) => nets.has(l[0])).map((l) => [l[3], l[4]]),
       pins: sheet.pins.filter((p) => nets.has(p[0])).map((p) => [p[1], p[2]]),
     };
-  }, [nets, sheet]);
+  }, [nets, sheet, buses]);
 
   // bus labels: the nets they stand for, worked out once per label
   const busCache = useMemo(() => new Map<string, number[]>(), [cur]);
@@ -163,6 +180,17 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
     for (const [n, x1, y1, x2, y2] of sheet.wires) {
       const d = segDist(x, y, x1, y1, x2, y2);
       if (d < bestD) [bestD, best] = [d, { net: n }];
+    }
+    // a bus line: all its nets; a bus entry: the net of the wire it leads to
+    for (const { seg, nets: carried } of buses?.lines ?? []) {
+      const d = segDist(x, y, ...seg);
+      if (d < bestD && carried.length) [bestD, best] = [d, { bus: carried }];
+    }
+    for (const e of buses?.entries ?? []) {
+      const d = segDist(x, y, ...e.seg);
+      if (d >= bestD) continue;
+      if (e.net !== null) [bestD, best] = [d, { net: e.net }];
+      else if (e.nets.length) [bestD, best] = [d, { bus: e.nets }];
     }
     for (const [n, px, py] of sheet.pins) {
       const d = Math.hypot(x - px, y - py);
@@ -297,6 +325,7 @@ export function SchematicPane({ model, selection, onSelect, goto, dark, autoZoom
                 <>
                   {/* nets in gold, like parts and the board (a shade deeper on light paper) */}
                   <path d={netGeom.wires} fill="none" className="stroke-amber-500 dark:stroke-amber-400" strokeWidth={4} strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+                  <path d={netGeom.buses} fill="none" className="stroke-amber-500 dark:stroke-amber-400" strokeWidth={6} strokeLinecap="round" vectorEffect="non-scaling-stroke" />
                   <path d={circlesPath(netGeom.labels.map(([x, y]) => [x, y, Math.max(1.2, 7 / z)]))}
                         className="fill-amber-400/25 stroke-amber-500 dark:stroke-amber-400" strokeWidth={2} vectorEffect="non-scaling-stroke" />
                   <path d={circlesPath(netGeom.pins.map(([x, y]) => [x, y, Math.max(0.5, 4 / z)]))} className="fill-amber-500 dark:fill-amber-400" />
