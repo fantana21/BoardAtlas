@@ -13,14 +13,14 @@ export const LAYER_COLOURS: Record<string, Record<Side, string>> = {
   edge: { F: "#D0D2CD", B: "#D0D2CD" },
 };
 
-/** How strongly the back shows through in the combined view, and through the front's copper. */
+/** How strongly the far side shows through in the combined view, and through the near side's copper. */
 export const BACK_OPACITY = 0.45;
 const FRONT_OPACITY = 0.82;
 
 const cache = new Map<string, Promise<string>>();
 /**
- * The board seen from the front with the back showing through: the back's layer SVGs, faint,
- * under the front's, as one image (both sides are drawn on the same page, in board
+ * One side of the board with the other showing through: the far side's layer SVGs, faint,
+ * under the near side's, as one image (both sides are drawn on the same page, in board
  * coordinates). Like stackedSvgUrl, which draws the layers of one side.
  */
 export function throughSvgUrl(back: number[], front: number[]): Promise<string> {

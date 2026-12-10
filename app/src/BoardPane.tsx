@@ -1,4 +1,4 @@
-import { CircuitBoard, Combine, Layers, Link2, Maximize, RotateCw, SunDim } from "lucide-react";
+import { ArrowLeftRight, CircuitBoard, Combine, Layers, Link2, Maximize, RotateCw, SunDim } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { boxUnion, CAD_LAYERS, grow, renderedPicture, segDist, selectBoardNet, selectParts, stackedSvgUrl, svgUrl, type Box, type Footprint, type Model, type Pad, type Picture, type Selection, type Side } from "./data";
 import { BACK_OPACITY, LAYER_COLOURS, throughSvgUrl } from "./boardLayers";
@@ -46,10 +46,12 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
     ro.observe(el);
     return () => ro.disconnect();
   }, [rotation, bbox]);
-  // combined: front and back in one view, the back faint underneath (as seen through the board)
+  // combined: front and back in one view, the far side faint underneath (as seen through the
+  // board), looked at from the front or, flipped, from the back
   const [combine, setCombine] = usePref<boolean>("boardCombine", false);
+  const [near, setNear] = usePref<Side>("boardCombineSide", "F");
   const through = mode === "FB" && look === "cad" && combine;
-  const sides: Side[] = through ? ["F"] : mode === "FB" ? ["F", "B"] : [mode];
+  const sides: Side[] = through ? [near] : mode === "FB" ? ["F", "B"] : [mode];
   const handles = { F: useRef<PanZoomHandle>(null), B: useRef<PanZoomHandle>(null) };
   // locked: both sides keep the same zoom and the same board point in the middle; the back is
   // drawn mirrored (seen from below), so it moves mirrored, as if looking through the board
@@ -64,6 +66,17 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
   const locked = lock && mode === "FB" && !through;
   const onView = (s: Side) =>
     locked ? (c: [number, number], z: number, immediate: boolean) => handles[s === "F" ? "B" : "F"].current?.follow(c, z, immediate) : undefined;
+  // flipping the combined view keeps the same board point in the middle at the same zoom
+  const flipView = useRef<{ c: [number, number]; z: number } | null>(null);
+  const flip = () => {
+    flipView.current = handles[near].current?.view() ?? null;
+    setNear(near === "F" ? "B" : "F");
+  };
+  useEffect(() => {
+    const v = flipView.current;
+    flipView.current = null;
+    if (v) handles[near].current?.follow(v.c, v.z, true);
+  }, [near]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!locked) return;
     const v = handles.F.current?.view();
@@ -74,7 +87,7 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
     <div className="flex h-full min-h-0 flex-col">
       <PaneHeader icon={<CircuitBoard size={15} />} title="Board">
         <span className="flex-1 truncate text-xs text-zinc-500 dark:text-zinc-400">
-          {through ? "Front, the back seen through" : mode === "FB" ? "Front and back" : mode === "F" ? "Front" : "Back (seen from below, mirrored)"}
+          {through ? (near === "F" ? "Front, the back seen through" : "Back (from below), the front seen through") : mode === "FB" ? "Front and back" : mode === "F" ? "Front" : "Back (seen from below, mirrored)"}
           {rotation ? ` · rotated ${rotation}°` : ""}
         </span>
         <Segmented<BoardLook>
@@ -108,6 +121,14 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
             <span className="hidden text-[11px] font-medium xl:inline">Combine</span>
           </IconButton>
         )}
+        {through && (
+          <IconButton title={near === "F" ? "Seen from the front: flip to look from the back (the front seen through)"
+                                          : "Seen from the back: flip to look from the front (the back seen through)"}
+                      active={near === "B"} onClick={flip}>
+            <ArrowLeftRight size={14} />
+            <span className="font-mono text-[10px]">{near === "F" ? "F" : "B"}</span>
+          </IconButton>
+        )}
         {mode === "FB" && !through && (
           <IconButton title="Lock front and back: same zoom, panning one moves the other (the back mirrored, as seen through the board)"
                       active={lock} onClick={() => setLock(!lock)}>
@@ -130,7 +151,7 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
       </PaneHeader>
       <div ref={wrap} className={`flex min-h-0 flex-1 gap-px bg-zinc-300 dark:bg-zinc-800 ${row ? "flex-row" : "flex-col"}`}>
         {sides.map((s) => (
-          <BoardSide key={s} side={s} model={model} selection={selection} onSelect={onSelect} labels={labels}
+          <BoardSide key={through ? "combined" : s} side={s} model={model} selection={selection} onSelect={onSelect} labels={labels}
                      autoZoom={autoZoom} rotation={rotation} vector={vector} look={look} handle={handles[s]}
                      locked={locked} onView={onView(s)} dim={dim} cadLayers={cadLayers} through={through} />
         ))}
@@ -138,6 +159,8 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
     </div>
   );
 }
+
+const other = (s: Side): Side => (s === "F" ? "B" : "F");
 
 function inPolygon(x: number, y: number, pts: number[]): boolean {
   let inside = false;
@@ -259,7 +282,7 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
   side: Side; model: Model; selection: Selection | null; onSelect: (s: Selection) => void; labels: boolean;
   autoZoom: boolean; rotation: number; vector: boolean; look: BoardLook; handle: RefObject<PanZoomHandle | null>;
   locked: boolean; onView?: (c: [number, number], z: number, immediate: boolean) => void; dim: boolean; cadLayers: string;
-  through: boolean; // the front with the back seen through it (CAD look)
+  through: boolean; // this side with the other seen through it (CAD look)
 }) {
   const b = model.data.board;
   const info = b.sides[side];
@@ -278,9 +301,9 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
       const shown = cadLayers.split(",");
       const ids = (s: Side) => b.sides[s].layers.filter(([key]) => shown.includes(key)).map(([, i]) => i);
       if (through) {
-        // the outline once, on top
-        const back = b.sides.B.layers.filter(([key]) => shown.includes(key) && key !== "edge").map(([, i]) => i);
-        if (back.length || ids("F").length) throughSvgUrl(back, ids("F")).then((u) => live && setSrc(u));
+        // the far side under this one; the outline once, on top
+        const far = b.sides[other(side)].layers.filter(([key]) => shown.includes(key) && key !== "edge").map(([, i]) => i);
+        if (far.length || ids(side).length) throughSvgUrl(far, ids(side)).then((u) => live && setSrc(u));
       } else if (ids(side).length) stackedSvgUrl(ids(side)).then((u) => live && setSrc(u));
     }
     return () => {
@@ -289,7 +312,7 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
   }, [info, look, side, b, cadLayers, through]);
 
   const idx = useSideIndex(model, side)!;
-  const back = useSideIndex(model, through ? "B" : null); // the side seen through the board
+  const back = useSideIndex(model, through ? other(side) : null); // the side seen through the board
   // pre-render the board area plus a margin for parts overhanging the edge
   const bitmapBox = useMemo<Box>(() => [b.bbox[0] - 6, b.bbox[1] - 6, b.bbox[2] + 6, b.bbox[3] + 6], [b.bbox]);
   const refs = useMemo(() => new Set(selection?.refs ?? []), [selection]);
@@ -297,7 +320,7 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
 
   // highlight geometry, built once per selection as a few combined paths
   const netPaths = useMemo(() => (nets.size ? netHighlight(idx, side, nets, b.footprints, true) : null), [nets, idx, side, b]);
-  const backNetPaths = useMemo(() => (nets.size && back ? netHighlight(back, "B", nets, b.footprints, false) : null), [nets, back, b]);
+  const backNetPaths = useMemo(() => (nets.size && back ? netHighlight(back, other(side), nets, b.footprints, false) : null), [nets, back, b]);
 
   const partFps = useMemo(() => idx.fps.filter((f) => refs.has(f.ref)), [idx, refs]);
   const partPads = useMemo(() => padsPath(partFps.flatMap((f) => f.pads)), [partFps]);
@@ -359,18 +382,18 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
             {dim && (refs.size > 0 || nets.size > 0) && (
               <rect x={-info.w} y={-info.h} width={info.w * 3} height={info.h * 3} fill="#000" opacity={0.7} />
             )}
-            {/* the back's highlight faint and its parts dashed, under the front's */}
+            {/* the far side's highlight faint and its parts dashed, under this side's */}
             {backNetPaths && <g opacity={BACK_OPACITY + 0.2}><NetHighlight paths={backNetPaths} /></g>}
             {backPartFps.length > 0 && <g opacity={BACK_OPACITY + 0.2}><PartHighlight fps={backPartFps} pads={backPartPads} dashed /></g>}
             {netPaths && <NetHighlight paths={netPaths} />}
             {partFps.length > 0 && <PartHighlight fps={partFps} pads={partPads} />}
-            {labels && back && <Labels fps={back.fps} z={z} visible={visible} upright={uprightTransform(rotation, false)} refs={refs} faint />}
+            {labels && back && <Labels fps={back.fps} z={z} visible={visible} upright={uprightTransform(rotation, mirror)} refs={refs} faint />}
             {labels && <Labels fps={idx.fps} z={z} visible={visible} upright={uprightTransform(rotation, mirror)} refs={refs} />}
           </>
         )}
       </PanZoom>
       <div className="pointer-events-none absolute top-2 left-2 rounded bg-black/55 px-2 py-0.5 text-[11px] font-medium tracking-wide text-zinc-200">
-        {through ? "FRONT · BACK SEEN THROUGH" : side === "F" ? "FRONT" : "BACK"}
+        {through ? (side === "F" ? "FRONT · BACK SEEN THROUGH" : "BACK · FRONT SEEN THROUGH") : side === "F" ? "FRONT" : "BACK"}
       </div>
     </div>
   );
@@ -404,7 +427,7 @@ function Bodies({ fps }: { fps: Footprint[] }) {
   );
 }
 
-// faint: the back's labels in the combined view
+// faint: the far side's labels in the combined view
 function Labels({ fps, z, visible, upright, refs, faint }: { fps: Footprint[]; z: number; visible: Box; upright: string; refs: Set<string>; faint?: boolean }) {
   return (
     <g className="font-mono" style={{ paintOrder: "stroke" }}>
