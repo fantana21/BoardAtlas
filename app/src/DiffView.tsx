@@ -55,6 +55,152 @@ const LOOK = {
   light: { bg: [255, 255, 255], same: [82, 82, 91], gone: [220, 38, 38], added: [5, 150, 105] },
   dark: { bg: [11, 13, 16], same: [161, 161, 170], gone: [248, 113, 113], added: [52, 211, 153] },
 };
+const YELLOW = [202, 138, 4]; // a part that changed (value, footprint, ...): framed only
+const BLUE = [59, 130, 246]; // a part that moved (and changed nothing else)
+
+/** A sheet's symbols keyed by reference and the how-manieth unit of it, to match them across versions. */
+function keyed(symbols: [string, number, number, number, number][]): [string, string, Box][] {
+  const seen = new Map<string, number>();
+  return symbols.map(([r, x1, y1, x2, y2]) => {
+    const k = seen.get(r) ?? 0;
+    seen.set(r, k + 1);
+    return [`${r}#${k}`, r, [x1, y1, x2, y2]];
+  });
+}
+
+/** Parts that only moved are not changes: their lines at the new place that the older version has
+ *  at the old place (the same, shifted by the part's move: body, pins, reference, value) count as in
+ *  both, and the old place loses them. A new value stays red and green. Each place is compared with
+ *  the other version's drawing of the other place, drawn aside, so it works off screen too. */
+async function settle(o: Uint8ClampedArray, n: Uint8ClampedArray, W: number, H: number, v: View,
+                      moves: Move[], older: Part, newer: Part) {
+  const [imgO, imgN] = await Promise.all([drawing(true, older.ids), drawing(false, newer.ids)]);
+  if (!imgO || !imgN) return;
+  const M = 6; // mm around a part's body: its texts
+  const T = 4; // mm around a changed part's body: its texts, shown as they are now
+  const ink = (a: Uint8ClampedArray, i: number) => Math.min(a[i], a[i + 1], a[i + 2]) <= 224; // as blend: 0.12
+  const px = (b: Box, m: number) => [
+    Math.max(0, Math.floor((b[0] - m - v.x) * v.s)), Math.max(0, Math.floor((b[1] - m - v.y) * v.s)),
+    Math.min(W - 1, Math.ceil((b[2] + m - v.x) * v.s)), Math.min(H - 1, Math.ceil((b[3] + m - v.y) * v.s)),
+  ];
+  /** A drawing, moved by (dx, dy) mm, over an area of the canvas (pixels). */
+  const aside = (img: HTMLImageElement, part: Part, r: number[], dx: number, dy: number) => {
+    const w = r[2] - r[0] + 1, h = r[3] - r[1] + 1;
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext("2d", { willReadFrequently: true })!;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.setTransform(v.s, 0, 0, v.s, (dx - v.x) * v.s - r[0], (dy - v.y) * v.s - r[1]);
+    ctx.drawImage(img, 0, 0, part.w, part.h);
+    return { d: ctx.getImageData(0, 0, w, h).data, w, h };
+  };
+  const near = (a: { d: Uint8ClampedArray; w: number; h: number }, x: number, y: number) => {
+    for (const [ex, ey] of [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]]) {
+      const X = x + ex, Y = y + ey;
+      if (X >= 0 && Y >= 0 && X < a.w && Y < a.h && ink(a.d, (Y * a.w + X) * 4)) return true;
+    }
+    return false;
+  };
+  const inkNear = (a: Uint8ClampedArray, x: number, y: number) => {
+    for (const [ex, ey] of [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]]) {
+      const X = x + ex, Y = y + ey;
+      if (X >= 0 && Y >= 0 && X < W && Y < H && ink(a, (Y * W + X) * 4)) return true;
+    }
+    return false;
+  };
+  const same = (i: number) => {
+    o[i] = n[i];
+    o[i + 1] = n[i + 1];
+    o[i + 2] = n[i + 2];
+  };
+  /** A changed part's place only as it is now: what differs near its body (a new value, ...), and
+   *  what differs and hangs together with that (the rest of the text, letter gaps of half a mm). */
+  const calm = (b: Box) => {
+    const R = px(b, 15), S = px(b, T);
+    if (R[0] > R[2] || R[1] > R[3]) return;
+    const c = Math.max(1, Math.round(0.5 * v.s)); // cells of half a millimetre
+    const cw = Math.floor((R[2] - R[0]) / c) + 1, chh = Math.floor((R[3] - R[1]) / c) + 1;
+    const cell = new Uint8Array(cw * chh); // 1: something differs in it; 2: reached from the part
+    for (let y = R[1]; y <= R[3]; y++) {
+      for (let x = R[0]; x <= R[2]; x++) {
+        const i = (y * W + x) * 4;
+        if (ink(o, i) !== ink(n, i)) cell[Math.floor((y - R[1]) / c) * cw + Math.floor((x - R[0]) / c)] = 1;
+      }
+    }
+    const queue: number[] = [];
+    for (let cy = Math.floor((S[1] - R[1]) / c); cy <= Math.floor((S[3] - R[1]) / c); cy++) {
+      for (let cx = Math.floor((S[0] - R[0]) / c); cx <= Math.floor((S[2] - R[0]) / c); cx++) {
+        if (cell[cy * cw + cx] === 1) {
+          cell[cy * cw + cx] = 2;
+          queue.push(cy * cw + cx);
+        }
+      }
+    }
+    while (queue.length) {
+      const k = queue.pop()!, cx = k % cw, cy = (k - cx) / cw;
+      for (let ey = -1; ey <= 1; ey++) {
+        for (let ex = -1; ex <= 1; ex++) {
+          const X = cx + ex, Y = cy + ey;
+          if (X >= 0 && Y >= 0 && X < cw && Y < chh && cell[Y * cw + X] === 1) {
+            cell[Y * cw + X] = 2;
+            queue.push(Y * cw + X);
+          }
+        }
+      }
+    }
+    for (let y = R[1]; y <= R[3]; y++) {
+      for (let x = R[0]; x <= R[2]; x++) {
+        if (cell[Math.floor((y - R[1]) / c) * cw + Math.floor((x - R[0]) / c)] === 2) same((y * W + x) * 4);
+      }
+    }
+  };
+  for (const m of moves) {
+    const at: Box = [m.box[0] + m.dx, m.box[1] + m.dy, m.box[2] + m.dx, m.box[3] + m.dy]; // the new place
+    if (!m.moved) { // changed in place (its value, ...): marked yellow, not red and green
+      calm(at);
+      continue;
+    }
+    const rNew = px(at, M), rOld = px(m.box, M);
+    const seeNew = rNew[0] <= rNew[2] && rNew[1] <= rNew[3], seeOld = rOld[0] <= rOld[2] && rOld[1] <= rOld[3];
+    if (!seeNew && !seeOld) continue;
+    const was = seeNew ? aside(imgO, older, rNew, m.dx, m.dy) : null; // the old drawing, moved onto the new place
+    const now = seeOld ? aside(imgN, newer, rOld, -m.dx, -m.dy) : null; // the new drawing, moved back onto the old place
+    // the same part, moved? Its body's lines from the other version turn up here (whatever else lies
+    // here): not a part that only took over the reference of another one elsewhere, which stays red and green
+    const [patch, img, r, b] = was ? [was, n, rNew, px(at, 0)] : [now!, o, rOld, px(m.box, 0)];
+    let body = 0, found = 0;
+    for (let y = b[1]; y <= b[3]; y++) {
+      for (let x = b[0]; x <= b[2]; x++) {
+        if (!ink(patch.d, ((y - r[1]) * patch.w + x - r[0]) * 4)) continue;
+        body++;
+        if (inkNear(img, x, y)) found++;
+      }
+    }
+    if (body < 8 || found < 0.8 * body) continue;
+    if (was) {
+      for (let y = rNew[1]; y <= rNew[3]; y++) {
+        for (let x = rNew[0]; x <= rNew[2]; x++) {
+          const i = (y * W + x) * 4;
+          if (ink(n, i) && near(was, x - rNew[0], y - rNew[1])) same(i); // moved here: in both
+        }
+      }
+    }
+    if (now) {
+      for (let y = rOld[1]; y <= rOld[3]; y++) {
+        for (let x = rOld[0]; x <= rOld[2]; x++) {
+          const i = (y * W + x) * 4;
+          if (ink(o, i) && near(now, x - rOld[0], y - rOld[1])) same(i); // moved away: gone from here
+        }
+      }
+    }
+    if (m.changed) { // moved and changed: its texts as they are now, and none left behind
+      calm(at);
+      calm(m.box);
+    }
+  }
+}
 
 /** Two drawings of the same area as one: each pixel by how much ink it has in either. */
 function blend(older: Uint8ClampedArray, newer: Uint8ClampedArray, out: Uint8ClampedArray, dark: boolean) {
@@ -73,6 +219,108 @@ function blend(older: Uint8ClampedArray, newer: Uint8ClampedArray, out: Uint8Cla
     }
     out[i + 3] = 255;
   }
+}
+
+/** Texts and other small drawings that only moved (a part's value or reference dragged aside, a
+ *  label put elsewhere): a piece only in the older version that turns up, the same shape, up to
+ *  25 mm away only in the newer one counts as in both, there, and as gone from where it was. */
+function rematch(o: Uint8ClampedArray, n: Uint8ClampedArray, W: number, H: number, v: View) {
+  const ink = (a: Uint8ClampedArray, i: number) => Math.min(a[i], a[i + 1], a[i + 2]) <= 224;
+  const c = Math.max(2, Math.round(0.5 * v.s)); // cells of half a millimetre: a word is one piece
+  const cw = Math.ceil(W / c), chh = Math.ceil(H / c);
+  type Piece = { x1: number; y1: number; x2: number; y2: number; cx: number; cy: number };
+  const pieces = (only: (i: number) => boolean): Piece[] => {
+    const cell = new Uint8Array(cw * chh);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (only((y * W + x) * 4)) cell[Math.floor(y / c) * cw + Math.floor(x / c)] = 1;
+    const out: Piece[] = [];
+    for (let k0 = 0; k0 < cell.length; k0++) {
+      if (cell[k0] !== 1) continue;
+      cell[k0] = 2;
+      const queue = [k0];
+      let x1 = cw, y1 = chh, x2 = 0, y2 = 0, size = 0;
+      while (queue.length) {
+        const k = queue.pop()!, cx = k % cw, cy = (k - cx) / cw;
+        size++;
+        x1 = Math.min(x1, cx); y1 = Math.min(y1, cy); x2 = Math.max(x2, cx); y2 = Math.max(y2, cy);
+        for (let ey = -1; ey <= 1; ey++) {
+          for (let ex = -1; ex <= 1; ex++) {
+            const X = cx + ex, Y = cy + ey;
+            if (X >= 0 && Y >= 0 && X < cw && Y < chh && cell[Y * cw + X] === 1) {
+              cell[Y * cw + X] = 2;
+              queue.push(Y * cw + X);
+            }
+          }
+        }
+      }
+      if (size > 400) continue; // a big change, not a text that moved
+      const b = { x1: x1 * c, y1: y1 * c, x2: Math.min(W - 1, (x2 + 1) * c - 1), y2: Math.min(H - 1, (y2 + 1) * c - 1) };
+      out.push({ ...b, cx: (b.x1 + b.x2) / 2, cy: (b.y1 + b.y2) / 2 });
+    }
+    return out;
+  };
+  const gone = pieces((i) => ink(o, i) && !ink(n, i)), come = pieces((i) => ink(n, i) && !ink(o, i));
+  if (!gone.length || !come.length || gone.length * come.length > 200000) return;
+  const reach = 25 * v.s;
+  const inkNear = (a: Uint8ClampedArray, x: number, y: number) => {
+    for (const [ex, ey] of [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]]) {
+      const X = x + ex, Y = y + ey;
+      if (X >= 0 && Y >= 0 && X < W && Y < H && ink(a, (Y * W + X) * 4)) return true;
+    }
+    return false;
+  };
+  // how much of one drawing's ink in a box turns up in the other, shifted
+  const fits = (from: Uint8ClampedArray, to: Uint8ClampedArray, p: Piece, dx: number, dy: number) => {
+    let all = 0, found = 0;
+    for (let y = p.y1; y <= p.y2; y++) {
+      for (let x = p.x1; x <= p.x2; x++) {
+        if (!ink(from, (y * W + x) * 4)) continue;
+        all++;
+        if (inkNear(to, x + dx, y + dy)) found++;
+      }
+    }
+    return all >= 6 && found >= 0.9 * all;
+  };
+  const used = new Set<Piece>();
+  for (const g of gone) {
+    const w = g.x2 - g.x1, h = g.y2 - g.y1;
+    const candidates = come.filter((a) => !used.has(a) && Math.abs(a.x2 - a.x1 - w) <= Math.max(2 * c, 0.3 * w)
+      && Math.abs(a.y2 - a.y1 - h) <= Math.max(2 * c, 0.3 * h) && Math.hypot(a.cx - g.cx, a.cy - g.cy) <= reach)
+      .sort((a, b) => Math.hypot(a.cx - g.cx, a.cy - g.cy) - Math.hypot(b.cx - g.cx, b.cy - g.cy)).slice(0, 4);
+    for (const a of candidates) {
+      const dx = Math.round(a.cx - g.cx), dy = Math.round(a.cy - g.cy);
+      if (!fits(o, n, g, dx, dy) || !fits(n, o, a, -dx, -dy)) continue;
+      used.add(a);
+      const moves: [number, number][] = [];
+      for (let y = g.y1; y <= g.y2; y++) {
+        for (let x = g.x1; x <= g.x2; x++) if (ink(o, (y * W + x) * 4) && inkNear(n, x + dx, y + dy)) moves.push([x, y]);
+      }
+      for (const [x, y] of moves) {
+        for (const [X, Y] of [[x, y], [x + dx, y + dy]]) { // gone from here, there in both
+          if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
+          const i = (Y * W + X) * 4;
+          o[i] = n[i];
+          o[i + 1] = n[i + 1];
+          o[i + 2] = n[i + 2];
+        }
+      }
+      break;
+    }
+  }
+}
+
+/** A part on both versions of a sheet: where it was, how far it moved, whether it changed. */
+interface Move {
+  box: Box;
+  dx: number;
+  dy: number;
+  moved: boolean;
+  changed: boolean;
+}
+
+interface Part {
+  ids: number[];
+  w: number;
+  h: number;
 }
 
 interface View {
@@ -111,29 +359,79 @@ export function DiffView({ model, dark, onClose, show, focus }: {
   const ch = d.changes;
   const added = useMemo(() => new Set(ch?.parts.added ?? []), [ch]);
   const changed = useMemo(() => new Set(Object.keys(ch?.parts.changed ?? {})), [ch]);
-  const moved = useMemo(() => new Set((ch?.parts.moved ?? []).map(([r]) => r)), [ch]);
+  const moved = useMemo(() => new Set((ch?.parts.moved ?? []).map(([r]) => r)), [ch]); // on the board
   const removed = useMemo(() => new Set(ch?.parts.removed ?? []), [ch]);
-  const marks = (refs: string[]) => refs.filter((r) => added.has(r) || changed.has(r) || moved.has(r)).length;
+  // parts placed elsewhere on a sheet (how far), brought from another sheet (null), or drawn
+  // differently ("other": another symbol, e.g. one that took over the reference): per sheet, by key
+  const shifted = useMemo(() => {
+    const before = new Set(old.sheets.flatMap((o) => (o.symbols ?? []).map(([r]) => r)));
+    return sheets.map((s) => {
+      const out = new Map<string, [number, number] | null | "other">();
+      if (s.newer < 0) return out;
+      const was = new Map(keyed(s.older >= 0 ? old.sheets[s.older].symbols ?? [] : []).map(([k, , b]) => [k, b]));
+      for (const [k, r, [x1, y1, x2, y2]] of keyed(d.schematic.sheets[s.newer].symbols)) {
+        if (added.has(r)) continue;
+        const b = was.get(k);
+        if (!b) {
+          if (before.has(r)) out.set(k, null);
+          continue;
+        }
+        const dx = (x1 + x2 - b[0] - b[2]) / 2, dy = (y1 + y2 - b[1] - b[3]) / 2;
+        const w = x2 - x1, h = y2 - y1, wb = b[2] - b[0], hb = b[3] - b[1];
+        const same = Math.abs(w - wb) <= 0.05 && Math.abs(h - hb) <= 0.05, turned = Math.abs(w - hb) <= 0.05 && Math.abs(h - wb) <= 0.05;
+        if (!same && !turned) out.set(k, "other");
+        else if (Math.max(Math.abs(dx), Math.abs(dy)) > 0.01 || !same) out.set(k, [dx, dy]);
+      }
+      return out;
+    });
+  }, [sheets, d, old, added]);
+  // the parts that changed on a sheet: added, changed, moved on it, or removed from it
+  const partsOn = (i: number) => {
+    const s = sheets[i];
+    const here = s.newer >= 0 ? keyed(d.schematic.sheets[s.newer].symbols).filter(([k, r]) => added.has(r) || changed.has(r) || shifted[i].has(k)) : [];
+    const gone = s.older >= 0 ? (old.sheets[s.older].symbols ?? []).filter(([r]) => removed.has(r)) : [];
+    return new Set([...here.map(([, r]) => r), ...gone.map(([r]) => r)]).size;
+  };
   // which sheets changed: their own drawing, or parts on them, or they are in one version only
   const redrawn = useMemo(() => new Set((ch?.drawings ?? []).filter(([w]) => w[0] === "sheet" && w[1] !== "*").map(([w]) => w[1])), [ch]);
-  const changedSheets = useMemo(() => sheets.map((s) => s.newer < 0 || s.older < 0
-    || redrawn.has(d.schematic.sheets[s.newer].path) || marks(d.schematic.sheets[s.newer].symbols.map(([r]) => r)) > 0),
-  [sheets, redrawn, d]); // eslint-disable-line react-hooks/exhaustive-deps
+  const changedSheets = useMemo(() => sheets.map((s, i) => s.newer < 0 || s.older < 0
+    || redrawn.has(d.schematic.sheets[s.newer].path) || partsOn(i) > 0),
+  [sheets, redrawn, d, shifted]); // eslint-disable-line react-hooks/exhaustive-deps
   const [onlyChanged, setOnlyChanged] = useState(true);
   const [sheet, setSheet] = useState(() => Math.max(0, changedSheets.indexOf(true)));
+  const nChanged = changedSheets.filter(Boolean).length;
+  const all = !onlyChanged || nChanged === 0; // the arrows step through every sheet
   const step = (by: 1 | -1) => {
     for (let i = sheet + by; i >= 0 && i < sheets.length; i += by) {
-      if (!onlyChanged || changedSheets[i]) return setSheet(i);
+      if (all || changedSheets[i]) return setSheet(i);
     }
   };
   const canStep = (by: 1 | -1) => {
-    for (let i = sheet + by; i >= 0 && i < sheets.length; i += by) if (!onlyChanged || changedSheets[i]) return true;
+    for (let i = sheet + by; i >= 0 && i < sheets.length; i += by) if (all || changedSheets[i]) return true;
     return false;
   };
-  const nChanged = changedSheets.filter(Boolean).length;
+  // no sheet changed but the board did: start there
+  const boardChanged = !!ch && (ch.parts.moved.length > 0 || ch.routing.length > 0 || (ch.pours?.length ?? 0) > 0
+    || ch.parts.added.length > 0 || ch.parts.removed.length > 0 || (ch.drawings ?? []).some(([w]) => w[0] === "board"));
+  useEffect(() => {
+    if (nChanged === 0 && boardChanged) setWhat("pcb");
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // what is drawn: the two images, how they lie (mm), and the area to fit
-  const pick = sheets[Math.min(sheet, sheets.length - 1)];
+  const at = Math.min(sheet, sheets.length - 1);
+  const pick = sheets[at];
+  // the parts on the shown sheet that moved or changed: marked yellow only, not red and green
+  const moves = useMemo(() => {
+    if (what !== "sch" || pick.newer < 0 || pick.older < 0) return [];
+    const here = new Set(keyed(d.schematic.sheets[pick.newer].symbols).map(([k]) => k));
+    const out: Move[] = [];
+    for (const [k, ref, box] of keyed(old.sheets[pick.older].symbols ?? [])) {
+      const m = shifted[at].get(k);
+      if (Array.isArray(m)) out.push({ box, dx: m[0], dy: m[1], moved: true, changed: changed.has(ref) });
+      else if (m === undefined && here.has(k) && changed.has(ref)) out.push({ box, dx: 0, dy: 0, moved: false, changed: true });
+    }
+    return out;
+  }, [what, pick, at, shifted, old, d, changed]);
   const mirror = what === "pcb" && side === "B";
   const job = useMemo(() => {
     if (what === "sch") {
@@ -245,6 +543,9 @@ export function DiffView({ model, dark, onClose, show, focus }: {
       };
       const [o, n] = await Promise.all([paint(job.older), paint(job.newer)]);
       if (!live) return;
+      if (moves.length && job.older && job.newer) await settle(o, n, W, H, view, moves, job.older, job.newer);
+      if (!live) return;
+      if (what === "sch" && job.older && job.newer) rematch(o, n, W, H, view);
       const el = canvas.current!;
       el.width = W;
       el.height = H;
@@ -259,7 +560,7 @@ export function DiffView({ model, dark, onClose, show, focus }: {
       live = false;
       clearTimeout(t);
     };
-  }, [view, size, job, dark, mirror]);
+  }, [view, size, job, dark, mirror, moves, what]);
 
   // panning and zooming move the last picture at once; it is drawn again when they stop
   const drag = useRef<{ x: number; y: number; v: View } | null>(null);
@@ -272,29 +573,37 @@ export function DiffView({ model, dark, onClose, show, focus }: {
   // the parts that changed, framed (board: this side; sheets: the newer sheet's symbols)
   const frames = useMemo(() => {
     const out: { box: Box; tone: string; dashed?: boolean; ref: string }[] = [];
+    const yellow = YELLOW.join(","), blue = BLUE.join(",");
+    const what_ = (ref: string) => (ch?.parts.changed[ref] ?? []).map(([k, a, b]) => `${k}: ${a || "–"} → ${b || "–"}`).join("\n");
     const flip = (b: Box): Box => (mirror ? [-b[2], b[1], -b[0], b[3]] : b);
     if (what === "pcb") {
       for (const f of d.board.footprints) {
         if (f.side !== side) continue;
         if (added.has(f.ref)) out.push({ box: flip(f.box), tone: LOOK.light.added.join(","), ref: f.ref });
-        else if (changed.has(f.ref)) out.push({ box: flip(f.box), tone: "217,119,6", ref: f.ref });
-        else if (moved.has(f.ref)) out.push({ box: flip(f.box), tone: LOOK.light.added.join(","), ref: f.ref });
+        else if (changed.has(f.ref)) out.push({ box: flip(f.box), tone: yellow, ref: `${f.ref}\n${what_(f.ref)}` });
+        else if (moved.has(f.ref)) out.push({ box: flip(f.box), tone: blue, ref: `${f.ref}\nmoved` });
       }
       for (const [ref, s, box] of old.footprints) {
-        if (s === side && (removed.has(ref) || moved.has(ref))) out.push({ box: flip(box), tone: LOOK.light.gone.join(","), dashed: true, ref });
+        if (s !== side) continue;
+        if (removed.has(ref)) out.push({ box: flip(box), tone: LOOK.light.gone.join(","), dashed: true, ref });
+        else if (moved.has(ref)) out.push({ box: flip(box), tone: blue, dashed: true, ref: `${ref}\nwas here` });
       }
     } else {
       const n = pick.newer >= 0 ? d.schematic.sheets[pick.newer] : null;
-      for (const [ref, x1, y1, x2, y2] of n?.symbols ?? []) {
-        if (added.has(ref)) out.push({ box: [x1, y1, x2, y2], tone: LOOK.light.added.join(","), ref });
-        else if (changed.has(ref)) out.push({ box: [x1, y1, x2, y2], tone: "217,119,6", ref });
+      for (const [k, ref, box] of keyed(n?.symbols ?? [])) {
+        if (added.has(ref)) out.push({ box, tone: LOOK.light.added.join(","), ref });
+        else if (changed.has(ref) || shifted[at].has(k)) {
+          const m = shifted[at].get(k);
+          const went = m === undefined ? "" : m === "other" ? "drawn differently" : m ? "moved" : "moved from another sheet";
+          out.push({ box, tone: changed.has(ref) || m === "other" ? yellow : blue, ref: [ref, what_(ref), went].filter(Boolean).join("\n") });
+        }
       }
       for (const [ref, x1, y1, x2, y2] of pick.older >= 0 ? old.sheets[pick.older].symbols ?? [] : []) {
         if (removed.has(ref)) out.push({ box: [x1, y1, x2, y2], tone: LOOK.light.gone.join(","), dashed: true, ref });
       }
     }
     return out;
-  }, [what, side, mirror, d, old, pick, added, changed, moved, removed]);
+  }, [what, side, mirror, d, old, pick, at, ch, added, changed, moved, removed, shifted]);
 
   const W = size[0] / dpr, H = size[1] / dpr;
   return (
@@ -318,7 +627,7 @@ export function DiffView({ model, dark, onClose, show, focus }: {
             <select value={sheet} onChange={(e) => setSheet(Number(e.target.value))} title="The sheet shown (● changed)"
                     className="h-7 max-w-72 rounded-md border border-zinc-300 bg-white px-2 dark:border-zinc-700 dark:bg-zinc-900">
               {sheets.map((s, i) => {
-                const n = s.newer >= 0 ? marks(d.schematic.sheets[s.newer].symbols.map(([r]) => r)) : 0;
+                const n = partsOn(i);
                 return (
                   <option key={i} value={i}>
                     {changedSheets[i] ? "● " : "\u2003"}{s.label}{s.older < 0 ? " (new)" : ""}{n ? ` · ${n} changed part${n === 1 ? "" : "s"}` : ""}
@@ -328,9 +637,13 @@ export function DiffView({ model, dark, onClose, show, focus }: {
             </select>
             <button className="rounded p-1 enabled:hover:bg-zinc-200 disabled:opacity-30 dark:enabled:hover:bg-zinc-800" disabled={!canStep(1)}
                     title={onlyChanged ? "The next changed sheet" : "The next sheet"} onClick={() => step(1)}><ChevronRight size={15} /></button>
-            <label className="ml-1 flex items-center gap-1 text-zinc-500" title="The arrows step through the changed sheets only">
-              <input type="checkbox" checked={onlyChanged} onChange={(e) => setOnlyChanged(e.target.checked)} /> changed only ({nChanged} of {sheets.length})
-            </label>
+            {nChanged ? (
+              <label className="ml-1 flex items-center gap-1 text-zinc-500" title="The arrows step through the changed sheets only">
+                <input type="checkbox" checked={onlyChanged} onChange={(e) => setOnlyChanged(e.target.checked)} /> changed only ({nChanged} of {sheets.length})
+              </label>
+            ) : (
+              <span className="ml-1 text-zinc-500" title="The arrows step through every sheet">no sheet changed{boardChanged ? "; the board did" : ""}</span>
+            )}
           </span>
         ) : (
           <>
@@ -350,6 +663,8 @@ export function DiffView({ model, dark, onClose, show, focus }: {
           <Legend rgb={dark ? LOOK.dark.same : LOOK.light.same} text="in both" />
           <Legend rgb={LOOK.light.gone} text={`only in ${old.label}`} />
           <Legend rgb={LOOK.light.added} text={`only in ${old.newer || d.version || "this version"}`} />
+          <Legend rgb={YELLOW} text="part changed" frame />
+          <Legend rgb={BLUE} text="part moved" frame />
         </span>
         <span className="ml-auto flex items-center gap-1">
           {busy && <span className="mr-2 text-zinc-400">drawing…</span>}
@@ -392,6 +707,7 @@ export function DiffView({ model, dark, onClose, show, focus }: {
   );
 }
 
-function Legend({ rgb, text }: { rgb: number[]; text: string }) {
-  return <span className="flex items-center gap-1.5"><span className="size-2.5 rounded-sm" style={{ background: `rgb(${rgb.join(",")})` }} />{text}</span>;
+function Legend({ rgb, text, frame }: { rgb: number[]; text: string; frame?: boolean }) {
+  const c = `rgb(${rgb.join(",")})`;
+  return <span className="flex items-center gap-1.5"><span className="size-2.5 rounded-sm" style={frame ? { border: `1.5px solid ${c}` } : { background: c }} />{text}</span>;
 }

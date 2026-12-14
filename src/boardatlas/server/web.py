@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from starlette.middleware.sessions import SessionMiddleware
 
 from boardatlas import __version__
-from boardatlas.compare import compare, diff_page, drawing_changes, on_viewer, page_data, svgs_of
+from boardatlas.compare import TEMPLATE, compare, diff_page, drawing_changes, on_viewer, page_data, svgs_of
 from boardatlas.system import PIN_COLUMNS, connection_pins, footprint_view, leaf, mate, suggest
 
 from .config import Settings
@@ -639,6 +639,8 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         except ValueError:  # not laid out as expected: the page as it is
             return HTMLResponse(page)
 
+    viewer = hashlib.sha256(TEMPLATE.read_bytes()).hexdigest()[:10]  # comparisons made on another viewer are made again
+
     @app.get("/compare", response_class=HTMLResponse)
     def compared(a: int, b: int):
         va, vb = store.get(a), store.get(b)
@@ -646,7 +648,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             raise HTTPException(404, "No such version")
         if va.project != vb.project:
             raise HTTPException(400, "Both versions must be of the same project")
-        cached = s.data / "compared" / f"{a}-{b}.v{__version__}.html"  # pages of this server's viewer
+        cached = s.data / "compared" / f"{a}-{b}.v{__version__}-{viewer}.html"  # pages of this server's viewer
         if not cached.exists():
             new_page, old_page = store.page(vb), store.page(va)
             new, old = page_data(new_page), page_data(old_page)
