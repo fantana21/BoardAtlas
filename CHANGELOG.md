@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6
+
+- BoardAtlas is made by Fantana: the licence (© Fantana GmbH), the README, the package
+  and action metadata and the page's footer name Fantana.
+
 ## 0.1.5
 
 - Changes since an earlier version: footprints without a reference of their own (an
