@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.3
+
+- **Server images on every release:** CI publishes `ghcr.io/fantana21/boardatlas-server` for
+  each release tag: `X.Y.Z` and `latest` (collects atlases), `X.Y.Z-kicad` and `latest-kicad`
+  (also builds them). `server/compose.yaml` runs the published image by default, so a server
+  needs only `compose.yaml` and `.env`; `server/compose.build.yaml` builds it from a checkout.
+- **Quieter server log:** the HTTP client's lines, which carried GitHub's temporary signed
+  download links, are left out, and sign-in codes are taken out of the access log.
+
 ## 0.2.2
 
 - **Builds on the server:** in the server image with KiCad (`BOARDATLAS_IMAGE=kicad`), the
