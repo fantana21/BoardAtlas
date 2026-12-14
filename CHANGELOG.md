@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.1
+
+- **3D, part labels:** the board pane's labels show the parts' references in 3D too, over the
+  parts on the side turned to you; selected parts first, then the bigger ones, none over
+  another.
+- **3D, a third of the space:** the 3D data in the page is now a compact form of BoardAtlas's
+  own (each piece of model stored once, positions as 16-bit steps, numbers stored as
+  differences that compress well, normals worked out again in the browser). KiCad's Tiny
+  Tapeout demo: 245 KB in the page instead of 774 KB. Pages made by 0.3.0 still show in 3D.
+- **The bill of materials beside the views,** like Checks and Changes, instead of over the
+  board; its "Zoom to parts" (was "Jump to part") with Auto zoom's icon.
+- **Checks:** the Board and Schematic tabs show the errors, as the count in the top bar
+  does, and then all findings; small groups start open.
+- **The comparison bar** has no title and close button of its own beside the list of
+  changes.
+- **One look for the same thing:** one logo in the viewer and on the projects page; one noun
+  per thing on the projects page (projects with versions; an atlas is the file); the same
+  version groups everywhere (Releases, Commits, Uploads and files); one chip for versions,
+  tags, commits, origins and log entries; one Open button, one Log link and one bin (always
+  visible); layers and sides named as in the board pane; Ctrl K and / open search in both.
+
 ## 0.3.0
 
 - **The board in 3D:** a third look of the board pane, next to CAD and Rendered: the board to
