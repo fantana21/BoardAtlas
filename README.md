@@ -12,7 +12,7 @@ KiCad, so it can travel with a release, a review or a production hand-over.
 
 *The RoyalBlue54L Feather by Lord's Boards, one of KiCad's demo projects (CERN-OHL-P v2).
 The net VSYS is selected: it is highlighted on its schematic page and on both board
-sides, and the inspector lists its pages and pads.*
+sides, and the inspector (folded here) lists its pages and pads.*
 
 ## What is in the file
 
@@ -56,6 +56,12 @@ sides, and the inspector lists its pages and pads.*
 - **HD:** draw a view as vectors (sharp at any zoom) or from bitmaps (smoother zooming
   on large boards).
 - Dark and light theme; the version of the design (its git tag) next to the title.
+
+![The Tiny Tapeout demo board in 3D beside its schematic, the 7-segment display selected](docs/board-3d.png)
+
+*The board in 3D: KiCad's demo of the Tiny Tapeout demo board (Apache 2.0), its parts'
+3D models fetched from KiCad's library. The 7-segment display U1 is selected, in 3D and
+on the schematic.*
 
 > **The file contains your whole design** (schematic, layout, BOM). Share it like you
 > would share the KiCad files.
@@ -179,6 +185,16 @@ docker compose -f server/compose.yaml up -d
 
 It runs the published image `ghcr.io/fantana21/boardatlas-server` (`latest`, or
 `latest-kicad` to generate atlases too). Setup and settings in [docs/server.md](docs/server.md).
+
+![The server's projects page with two boards and their pictures](docs/server-projects.png)
+
+*The projects page, here with two of KiCad's demo projects.*
+
+![Two versions of a board compared: the schematic sheets overlaid, a changed part framed yellow, a moved one blue, a removed one red](docs/server-compare.png)
+
+*Two versions compared, drawn in the schematic and board views themselves: C1 got another
+value (framed yellow), R4 moved (blue, drawn as it is now), and C6 was deleted from the
+schematic (red) while its footprint stayed on the board. The list of changes is beside it.*
 
 ## How it works
 
