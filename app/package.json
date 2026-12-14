@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.5",
   "description": "BoardAtlas page: schematic and board of a KiCad project, cross-probed. Filled with design data by the boardatlas command.",
-  "author": "lumascet (https://github.com/lumascet)",
+  "author": "Fantana GmbH (https://github.com/fantana21)",
   "license": "MIT",
   "homepage": "https://github.com/fantana21/boardatlas",
   "type": "module",

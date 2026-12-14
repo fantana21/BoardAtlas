@@ -218,9 +218,9 @@ export function App() {
             BoardAtlas v{__VIEWER_VERSION__}
           </a>{" "}
           by{" "}
-          <a href="https://github.com/lumascet" target="_blank" rel="noreferrer"
-             className="hover:text-sky-600 dark:hover:text-sky-400" title="Author">
-            @lumascet
+          <a href="https://github.com/fantana21" target="_blank" rel="noreferrer"
+             className="hover:text-sky-600 dark:hover:text-sky-400" title="Fantana on GitHub">
+            Fantana
           </a>
         </span>
       </footer>

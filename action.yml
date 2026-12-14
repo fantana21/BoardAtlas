@@ -2,7 +2,7 @@ name: BoardAtlas
 description: >-
   One offline HTML file per KiCad project: schematic and board side by side, cross-probed,
   with search, BOM and ray-traced renders.
-author: lumascet
+author: Fantana GmbH
 branding:
   icon: map
   color: blue

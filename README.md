@@ -161,4 +161,5 @@ demo project with the command and with the action.
 
 ## Author and licence
 
-[@lumascet](https://github.com/lumascet). MIT licence, see [LICENSE](LICENSE).
+Made by [Fantana](https://github.com/fantana21). MIT licence, © 2026 Fantana GmbH, see
+[LICENSE](LICENSE).
