@@ -43,7 +43,8 @@ sides, and the inspector (folded here) lists its pages and pads.*
   - **Rendered:** KiCad's ray-traced picture of each side.
   - **3D:** the board to turn, move and zoom: the parts' 3D models on the board, its
     surface in the board's own solder mask, silkscreen and finish colours. A click on a
-    part selects it everywhere; a part selected elsewhere is turned to.
+    part selects it everywhere; a part selected elsewhere is turned to; the labels show the
+    parts' references over them.
 
   When KiCad's library of 3D models is not installed (as on a server), the standard models
   a board names are fetched from KiCad's public library and kept for the next time; only

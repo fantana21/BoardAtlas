@@ -212,9 +212,9 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
             </IconButton>
           </>
         )}
-        {!in3d && <IconButton title="Reference labels on the board" active={labels} onClick={() => onLabels(!labels)}>
+        <IconButton title="Reference labels on the board" active={labels} onClick={() => onLabels(!labels)}>
           <Tag size={14} />
-        </IconButton>}
+        </IconButton>
         <IconButton title="Dim the board except what is highlighted" active={dim} onClick={() => setDim(!dim)}>
           <SunDim size={14} />
           <span className={`text-[11px] font-medium ${HIDE_SOON}`}>Dim</span>
@@ -236,7 +236,7 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
         </IconButton>
       </PaneHeader>
       <div ref={wrap} className={`flex min-h-0 flex-1 gap-px bg-zinc-300 dark:bg-zinc-800 ${row ? "flex-row" : "flex-col"}`}>
-        {in3d && <Board3D model={model} selection={selection} onSelect={onSelect} handle={view3d} dim={dim} />}
+        {in3d && <Board3D model={model} selection={selection} onSelect={onSelect} handle={view3d} dim={dim} labels={labels} />}
         {!in3d && sides.map((s) => (
           <BoardSide key={through ? "combined" : s} side={s} model={model} selection={selection} onSelect={onSelect} labels={labels} marker={marker}
                      autoZoom={autoZoom} rotation={rotation} flip={mirrored} vector={vector} look={look} handle={handles[s]}

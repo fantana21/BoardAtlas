@@ -1,0 +1,92 @@
+"""The board in 3D: KiCad's glTF export made into the viewer's compact form, read back the way
+the viewer reads it."""
+import json
+import struct
+
+from boardatlas.viewer import compact_3d
+
+
+def glb(doc: dict, data: bytes) -> bytes:
+    text = json.dumps(doc).encode()
+    text += b" " * (-len(text) % 4)
+    data += b"\0" * (-len(data) % 4)
+    body = struct.pack("<II", len(text), 0x4E4F534A) + text + struct.pack("<II", len(data), 0x004E4942) + data
+    return struct.pack("<4sII", b"glTF", 2, 12 + len(body)) + body
+
+
+def read_back(b: bytes):
+    """As the viewer reads it (Board3D.tsx): the pieces and where each is placed."""
+    magic, version, nc, npc, nm, npl = struct.unpack_from("<4s5I", b, 0)
+    assert (magic, version) == (b"BA3D", 4)
+    at = 24 + 4 * nc
+    pieces = []
+    for _ in range(npc):
+        nv, ni, colour, small = struct.unpack_from("<4I", b, at)
+        lo, step = struct.unpack_from("<3f", b, at + 16), struct.unpack_from("<3f", b, at + 28)
+        at += 40
+        steps = struct.unpack_from(f"<{nv * 3}H", b, at)
+        at += 6 * nv
+        at += -at % 4
+        coded = struct.unpack_from(f"<{ni}{'H' if small else 'I'}", b, at)
+        at += ni * (2 if small else 4)
+        at += -at % 4
+        q, pos = [0, 0, 0], []
+        for i, s in enumerate(steps):
+            q[i % 3] = (q[i % 3] + s) & 0xFFFF
+            pos.append(lo[i % 3] + q[i % 3] * step[i % 3])
+        idx, top = [], -1
+        for z in coded:
+            v = (-(z + 1) // 2 if z % 2 else z // 2) + top + 1
+            idx.append(v)
+            top = max(top, v)
+        pieces.append((pos, idx, colour))
+    matrices = [struct.unpack_from("<12f", b, at + 48 * i) for i in range(nm)]
+    at += 48 * nm
+    placements = [struct.unpack_from("<4I", b, at + 16 * i) for i in range(npl)]
+    assert at + 16 * npl == len(b)
+    return pieces, matrices, placements
+
+
+def test_compact_3d():
+    # a 1 x 1 mm square (two triangles) used by two resistors, and a board 30 x 20 mm, in metres
+    square = [0, 0, 0, 0.001, 0, 0, 0.001, 0, 0.001, 0, 0, 0.001]
+    board = [0, 0, 0, 0.03, 0, 0, 0.03, 0, 0.02, 0, 0, 0.02]
+    idx = [0, 1, 2, 0, 2, 3]
+    data = struct.pack("<12f", *square) + struct.pack("<12f", *board) + struct.pack("<6H", *idx)
+    doc = {
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [
+            {"children": [1, 2, 3, 4]},
+            {"name": "R1", "mesh": 0, "translation": [0.01, 0.0016, 0.005]},
+            {"name": "R2", "mesh": 0, "translation": [0.02, 0.0016, 0.005]},
+            {"name": "=>[0:1:1:9]", "mesh": 1},  # the board: no reference, as big as the board
+            {"name": "=>[0:1:1:10]", "mesh": 0, "translation": [0.015, 0.0016, 0.012]},  # unnamed, where C1 is
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 2, "material": 0}]},
+                   {"primitives": [{"attributes": {"POSITION": 1}, "indices": 2, "material": 1}]}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [0.1, 0.1, 0.1, 1]}},
+                      {"pbrMetallicRoughness": {"baseColorFactor": [0.2, 0.5, 0.2, 1]}}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [0, 0, 0], "max": [0.001, 0, 0.001]},
+            {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3", "min": [0, 0, 0], "max": [0.03, 0, 0.02]},
+            {"bufferView": 2, "componentType": 5123, "count": 6, "type": "SCALAR"},
+        ],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 48}, {"buffer": 0, "byteOffset": 48, "byteLength": 48},
+                        {"buffer": 0, "byteOffset": 96, "byteLength": 12}],
+        "buffers": [{"byteLength": 108}],
+    }
+    footprints = [{"ref": "R1", "x": 10, "y": 5}, {"ref": "R2", "x": 20, "y": 5}, {"ref": "C1", "x": 15, "y": 12}]
+    out = compact_3d(glb(doc, data), footprints, [0, 0, 30, 20])
+    pieces, matrices, placements = read_back(out)
+    assert len(pieces) == 2  # the square once, though placed three times; the board
+    by_part = {part: (piece, where, flags) for piece, where, part, flags in placements}
+    assert set(by_part) == {1, 2, 3, 0}  # R1, R2, C1 (found where it sits) and the board
+    assert by_part[0][2] == 1 and all(by_part[p][2] == 0 for p in (1, 2, 3))
+    # in mm: R2's square from (20, 5) to (21, 6) in x and z, at the board's top (1.6 mm)
+    pos, faces, _ = pieces[by_part[2][0]]
+    m = matrices[by_part[2][1]]
+    world = [(m[0] * x + m[3] * y + m[6] * z + m[9], m[1] * x + m[4] * y + m[7] * z + m[10], m[2] * x + m[5] * y + m[8] * z + m[11])
+             for x, y, z in zip(pos[0::3], pos[1::3], pos[2::3])]
+    assert all(abs(a - b) < 1e-3 for p, q in zip(world, [(20, 1.6, 5), (21, 1.6, 5), (21, 1.6, 6), (20, 1.6, 6)]) for a, b in zip(p, q))
+    assert faces == idx
+    assert len(out) < 1000

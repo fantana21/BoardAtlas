@@ -1,4 +1,5 @@
-// The board in 3D: KiCad's glTF export of the board body and the parts' models (window.KV_GLB,
+// The board in 3D: KiCad's 3D export of the board body and the parts' models (window.KV_3D, the
+// compact form the boardatlas command writes; window.KV_GLB in pages of 0.3.0, KiCad's glTF;
 // gzipped), the board's surface painted from the CAD layers in the board's own colours, and boxes
 // for parts without a model. Plain WebGL2, drawn only when something changes; a click picks a part
 // from an ID picture drawn just for that click.
@@ -11,11 +12,12 @@ export interface Board3DHandle {
 
 declare global {
   interface Window {
-    KV_GLB?: string;
+    KV_3D?: string; // gzipped, the compact form (see compact_3d in viewer.py)
+    KV_GLB?: string; // gzipped glTF (pages made by 0.3.0)
   }
 }
 
-export const has3D = () => typeof window.KV_GLB === "string" && window.KV_GLB.length > 0;
+export const has3D = () => !!window.KV_3D || !!window.KV_GLB;
 
 // ---------------------------------------------------------------------------- small matrix maths
 type M4 = Float32Array;
@@ -218,11 +220,119 @@ function program(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgr
 const SIZES: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
 const BYTES: Record<number, number> = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 };
 
-/** The scene as one piece for the GPU, drawn in one go: the glTF's meshes placed in mm (y up, x
+/** Normals of a mesh from its faces: smooth where faces share vertices, sharp where they don't. */
+function faceNormals(P: ArrayLike<number>, I: ArrayLike<number>): Float32Array {
+  const N = new Float32Array(P.length);
+  for (let t = 0; t + 2 < I.length; t += 3) {
+    const i0 = I[t] * 3, i1 = I[t + 1] * 3, i2 = I[t + 2] * 3;
+    const f = cross([P[i1] - P[i0], P[i1 + 1] - P[i0 + 1], P[i1 + 2] - P[i0 + 2]], [P[i2] - P[i0], P[i2 + 1] - P[i0 + 1], P[i2 + 2] - P[i0 + 2]]);
+    for (const v of [i0, i1, i2]) for (let k = 0; k < 3; k++) N[v + k] += f[k];
+  }
+  for (let i = 0; i < N.length; i += 3) {
+    const l = Math.hypot(N[i], N[i + 1], N[i + 2]) || 1;
+    N[i] /= l;
+    N[i + 1] /= l;
+    N[i + 2] /= l;
+  }
+  return N;
+}
+
+type Source = { compact: ArrayBuffer } | { glb: { json: Gltf; bin: Uint8Array } };
+
+/** The scene as one piece for the GPU, drawn in one go: the model's pieces placed in mm (y up, x
  * and z as the board's x and y), plus the stand-in boxes. Returns it and the board's top and
  * bottom height. */
-function buildScene(gl: WebGL2RenderingContext, model: Model, json: Gltf, bin: Uint8Array) {
+function buildScene(gl: WebGL2RenderingContext, model: Model, source: Source) {
   const b = model.data.board;
+  interface Piece { pos: Float32Array; nrm: Float32Array; idx: Uint32Array; rgba: number[]; part: number }
+  const pieces: Piece[] = [];
+  const extents = new Map<number, number[]>(); // part -> min x, y, z, max x, y, z (mm)
+  let boardTop = -Infinity, boardBottom = Infinity;
+  // a mesh placed by matrix m; rgb as sRGB bytes
+  const place = (pos: ArrayLike<number>, nrm: ArrayLike<number> | null, idx: ArrayLike<number> | null, m: M4, rgb: number[], part: number, board: boolean) => {
+    const n = pos.length / 3, P = new Float32Array(n * 3), N = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+      P[i * 3] = m[0] * x + m[4] * y + m[8] * z + m[12];
+      P[i * 3 + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
+      P[i * 3 + 2] = m[2] * x + m[6] * y + m[10] * z + m[14];
+      if (board) {
+        boardTop = Math.max(boardTop, P[i * 3 + 1]);
+        boardBottom = Math.min(boardBottom, P[i * 3 + 1]);
+      }
+    }
+    const I = idx ? Uint32Array.from(idx) : Uint32Array.from({ length: n }, (_, i) => i);
+    const local = nrm ?? faceNormals(pos, I);
+    for (let i = 0; i < n; i++) {
+      const x = local[i * 3], y = local[i * 3 + 1], z = local[i * 3 + 2];
+      const a = m[0] * x + m[4] * y + m[8] * z, c = m[1] * x + m[5] * y + m[9] * z, d = m[2] * x + m[6] * y + m[10] * z;
+      const l = Math.hypot(a, c, d) || 1;
+      N[i * 3] = a / l;
+      N[i * 3 + 1] = c / l;
+      N[i * 3 + 2] = d / l;
+    }
+    pieces.push({ pos: P, nrm: N, idx: I, rgba: [...rgb, board ? 255 : 0], part });
+    if (part > 0) {
+      const box = extents.get(part) ?? [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < P.length; i += 3)
+        for (let k = 0; k < 3; k++) {
+          box[k] = Math.min(box[k], P[i + k]);
+          box[k + 3] = Math.max(box[k + 3], P[i + k]);
+        }
+      extents.set(part, box);
+    }
+  };
+
+  if ("compact" in source) {
+    // the compact form (compact_3d in viewer.py): pieces once, then where each is placed
+    const dv = new DataView(source.compact);
+    let at = 0;
+    const u32 = () => ((at += 4), dv.getUint32(at - 4, true));
+    const f32 = () => ((at += 4), dv.getFloat32(at - 4, true));
+    const pad = () => (at += (4 - (at % 4)) % 4);
+    if (String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3)) !== "BA3D") throw new Error("not BoardAtlas 3D data");
+    at = 4;
+    const version = u32();
+    if (version !== 4) throw new Error(`its 3D data (form ${version}) is newer than this viewer`);
+    const nc = u32(), np = u32(), nm = u32(), npl = u32();
+    const colours: number[][] = [];
+    for (let i = 0; i < nc; i++, at += 4) colours.push([dv.getUint8(at), dv.getUint8(at + 1), dv.getUint8(at + 2)]);
+    const kept: { pos: Float32Array; nrm: Float32Array; idx: Uint32Array; colour: number }[] = [];
+    for (let k = 0; k < np; k++) {
+      const nv = u32(), ni = u32(), colour = u32(), small = u32();
+      const lo = [f32(), f32(), f32()], step = [f32(), f32(), f32()];
+      const pos = new Float32Array(nv * 3), q = [0, 0, 0];
+      for (let i = 0; i < nv * 3; i++, at += 2) {
+        const a = i % 3;
+        q[a] = (q[a] + dv.getUint16(at, true)) & 0xffff;
+        pos[i] = lo[a] + q[a] * step[a];
+      }
+      pad();
+      const idx = new Uint32Array(ni);
+      let top = -1;
+      for (let i = 0; i < ni; i++) {
+        const z = small ? dv.getUint16(at, true) : dv.getUint32(at, true);
+        at += small ? 2 : 4;
+        const v = (z & 1 ? -((z + 1) / 2) : z / 2) + top + 1;
+        idx[i] = v;
+        if (v > top) top = v;
+      }
+      pad();
+      kept.push({ pos, nrm: faceNormals(pos, idx), idx, colour });
+    }
+    const where: M4[] = [];
+    for (let i = 0; i < nm; i++) {
+      const m = ident();
+      for (let c = 0; c < 4; c++) for (let r = 0; r < 3; r++) m[c * 4 + r] = f32();
+      where.push(m);
+    }
+    for (let i = 0; i < npl; i++) {
+      const k = u32(), w = u32(), part = u32(), flags = u32();
+      const p = kept[k];
+      place(p.pos, p.nrm, p.idx, where[w], colours[p.colour], part, (flags & 1) === 1);
+    }
+  } else {
+  const { json, bin } = source.glb;
   const refIndex = new Map(b.footprints.map((f, i) => [f.ref, i]));
   const bboxArea = Math.max((b.bbox[2] - b.bbox[0]) * (b.bbox[3] - b.bbox[1]), 1);
   const dv = new DataView(bin.buffer, bin.byteOffset, bin.byteLength);
@@ -242,47 +352,6 @@ function buildScene(gl: WebGL2RenderingContext, model: Model, json: Gltf, bin: U
     return out;
   };
 
-  interface Piece { pos: Float32Array; nrm: Float32Array; idx: Uint32Array; rgba: number[]; part: number }
-  const pieces: Piece[] = [];
-  let boardTop = -Infinity, boardBottom = Infinity;
-  // a mesh placed by matrix m; rgb as sRGB bytes
-  const place = (pos: ArrayLike<number>, nrm: ArrayLike<number> | null, idx: ArrayLike<number> | null, m: M4, rgb: number[], part: number, board: boolean) => {
-    const n = pos.length / 3, P = new Float32Array(n * 3), N = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) {
-      const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
-      P[i * 3] = m[0] * x + m[4] * y + m[8] * z + m[12];
-      P[i * 3 + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
-      P[i * 3 + 2] = m[2] * x + m[6] * y + m[10] * z + m[14];
-      if (board) {
-        boardTop = Math.max(boardTop, P[i * 3 + 1]);
-        boardBottom = Math.min(boardBottom, P[i * 3 + 1]);
-      }
-    }
-    const I = idx ? Uint32Array.from(idx) : Uint32Array.from({ length: n }, (_, i) => i);
-    if (nrm) {
-      for (let i = 0; i < n; i++) {
-        const x = nrm[i * 3], y = nrm[i * 3 + 1], z = nrm[i * 3 + 2];
-        const a = m[0] * x + m[4] * y + m[8] * z, c = m[1] * x + m[5] * y + m[9] * z, d = m[2] * x + m[6] * y + m[10] * z;
-        const l = Math.hypot(a, c, d) || 1;
-        N[i * 3] = a / l;
-        N[i * 3 + 1] = c / l;
-        N[i * 3 + 2] = d / l;
-      }
-    } else {
-      // none given: from the faces
-      for (let t = 0; t + 2 < I.length; t += 3) {
-        const [i0, i1, i2] = [I[t] * 3, I[t + 1] * 3, I[t + 2] * 3];
-        const e1: V3 = [P[i1] - P[i0], P[i1 + 1] - P[i0 + 1], P[i1 + 2] - P[i0 + 2]], e2: V3 = [P[i2] - P[i0], P[i2 + 1] - P[i0 + 1], P[i2 + 2] - P[i0 + 2]];
-        const f = cross(e1, e2);
-        for (const v of [i0, i1, i2]) for (let k = 0; k < 3; k++) N[v + k] += f[k];
-      }
-      for (let i = 0; i < n; i++) {
-        const l = Math.hypot(N[i * 3], N[i * 3 + 1], N[i * 3 + 2]) || 1;
-        for (let k = 0; k < 3; k++) N[i * 3 + k] /= l;
-      }
-    }
-    pieces.push({ pos: P, nrm: N, idx: I, rgba: [...rgb, board ? 255 : 0], part });
-  };
   const srgb = (c: number) => Math.round(255 * Math.pow(Math.min(1, Math.max(0, c)), 1 / 2.2));
 
   const toMm = trs(undefined, undefined, [1000, 1000, 1000]);
@@ -326,6 +395,8 @@ function buildScene(gl: WebGL2RenderingContext, model: Model, json: Gltf, bin: U
     if (fp === undefined && n.translation) fp = fpAt.get(`${(n.translation[0] * 1000).toFixed(2)},${(n.translation[2] * 1000).toFixed(2)}`);
     walk(ni, base, fp === undefined ? 0 : fp + 1, fp === undefined && extent(ni) > bboxArea * 0.4);
   }
+  }
+  const refIndex = new Map(b.footprints.map((f, i) => [f.ref, i]));
   if (!isFinite(boardTop)) {
     boardTop = b.look?.thickness ?? 1.6;
     boardBottom = 0;
@@ -381,7 +452,7 @@ function buildScene(gl: WebGL2RenderingContext, model: Model, json: Gltf, bin: U
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
   gl.bindVertexArray(null);
-  return { vao, count: ni, boardTop, boardBottom };
+  return { vao, count: ni, boardTop, boardBottom, extents };
 }
 
 // ---------------------------------------------------------------------------- the view
@@ -393,14 +464,18 @@ interface Camera {
 }
 const FOV = (32 * Math.PI) / 180;
 
-export function Board3D({ model, selection, onSelect, handle, dim }: {
+export function Board3D({ model, selection, onSelect, handle, dim, labels }: {
   model: Model;
   selection: Selection | null;
   onSelect: (s: Selection) => void;
   handle: RefObject<Board3DHandle | null>;
   dim: boolean; // fade what is not selected
+  labels: boolean; // the parts' references over them
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const overlay = useRef<HTMLCanvasElement>(null);
+  const labelsRef = useRef(labels);
+  labelsRef.current = labels;
   const [status, setStatus] = useState<string>("Loading the 3D model…");
   const api = useRef<{ draw: () => void; setView: (v: "above" | "below" | "fit") => void; setSelected: (refs: Set<string>, jump: boolean) => void } | null>(null);
   const onSelectRef = useRef(onSelect);
@@ -419,11 +494,11 @@ export function Board3D({ model, selection, onSelect, handle, dim }: {
     let alive = true, frame = 0;
     const cleanups: (() => void)[] = [];
     (async () => {
-      const { json, bin } = parseGlb(await gunzipBytes(window.KV_GLB!));
+      const source: Source = window.KV_3D ? { compact: await gunzipBytes(window.KV_3D) } : { glb: parseGlb(await gunzipBytes(window.KV_GLB!)) };
       if (!alive) return;
       const prog = program(gl, VS, FS), pick = program(gl, VS, PICK_FS);
       const U = (p: WebGLProgram, n: string) => gl.getUniformLocation(p, n);
-      const scene = buildScene(gl, model, json, bin), { boardTop, boardBottom } = scene;
+      const scene = buildScene(gl, model, source), { boardTop, boardBottom } = scene;
       const b = model.data.board;
       const box = [b.bbox[0] - 1, b.bbox[1] - 1, b.bbox[2] + 1, b.bbox[3] + 1];
       const span = Math.max(box[2] - box[0], box[3] - box[1]);
@@ -535,6 +610,56 @@ export function Board3D({ model, selection, onSelect, handle, dim }: {
         gl.drawElements(gl.TRIANGLES, scene.count, gl.UNSIGNED_INT, 0);
         gl.bindVertexArray(null);
       };
+      // each part's label: over its middle, at its top (bottom for parts on the back); the bigger
+      // parts first, and none over another
+      // (only parts with a body: not stitching vias, holes, logos)
+      const anchors = b.footprints.flatMap((f, i) => {
+        const e = scene.extents.get(i + 1);
+        if (!e) return [];
+        const back = f.side === "B";
+        return [{ ref: f.ref, i, back, at: [(e[0] + e[3]) / 2, back ? e[1] : e[4], (e[2] + e[5]) / 2] as V3, size: (e[3] - e[0]) * (e[5] - e[2]) }];
+      }).sort((p, q) => q.size - p.size);
+      const widths = new Map<string, number>();
+      const drawLabels = () => {
+        const ov = overlay.current;
+        if (!ov) return;
+        const { w, h, view, proj } = matrices();
+        if (ov.width !== w || ov.height !== h) {
+          ov.width = w;
+          ov.height = h;
+        }
+        const ctx = ov.getContext("2d")!;
+        ctx.clearRect(0, 0, w, h);
+        if (!labelsRef.current) return;
+        const vp = mul(proj, view), dpr = w / Math.max(el.clientWidth, 1);
+        const above = eyeOf(cam)[1] > (boardTop + boardBottom) / 2;
+        ctx.font = `500 ${Math.round(11 * dpr)}px ui-sans-serif, system-ui, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const taken: number[][] = [], th = 16 * dpr, pad = 3 * dpr;
+        const order = [...anchors.filter((a) => selected.has(a.i)), ...anchors.filter((a) => !selected.has(a.i))];
+        for (const a of order) {
+          if (a.back === above) continue; // the side turned away
+          const [x, y, z] = a.at;
+          const cw = vp[3] * x + vp[7] * y + vp[11] * z + vp[15];
+          if (cw <= 1e-3) continue;
+          const sx = (vp[0] * x + vp[4] * y + vp[8] * z + vp[12]) / cw, sy = (vp[1] * x + vp[5] * y + vp[9] * z + vp[13]) / cw;
+          if (Math.abs(sx) > 1.05 || Math.abs(sy) > 1.05) continue;
+          let tw = widths.get(a.ref);
+          if (tw === undefined) widths.set(a.ref, (tw = ctx.measureText(a.ref).width / dpr));
+          const bw = tw * dpr + 2 * pad * 2, px = (sx * 0.5 + 0.5) * w, py = (0.5 - sy * 0.5) * h - th / 2 - 2 * dpr;
+          const r = [px - bw / 2, py - th / 2, px + bw / 2, py + th / 2];
+          if (taken.some((o) => r[0] < o[2] + pad && r[2] > o[0] - pad && r[1] < o[3] + pad && r[3] > o[1] - pad)) continue;
+          taken.push(r);
+          const on = selected.has(a.i);
+          ctx.fillStyle = on ? "rgba(245, 158, 11, 0.95)" : "rgba(12, 14, 18, 0.72)";
+          ctx.beginPath();
+          ctx.roundRect(r[0], r[1], bw, th, 4 * dpr);
+          ctx.fill();
+          ctx.fillStyle = on ? "#18181b" : "#f4f4f5";
+          ctx.fillText(a.ref, px, py + 0.5 * dpr);
+        }
+      };
       const draw = () => {
         if (frame) return;
         frame = requestAnimationFrame((now) => {
@@ -561,6 +686,7 @@ export function Board3D({ model, selection, onSelect, handle, dim }: {
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
           drawScene(prog, false);
+          drawLabels();
         });
       };
       const fly = (to: Camera) => {
@@ -722,11 +848,12 @@ export function Board3D({ model, selection, onSelect, handle, dim }: {
   useEffect(() => {
     api.current?.setSelected(new Set(selection?.refs ?? []), !!selection && selection.origin !== "board" && selection.jump !== false);
   }, [selection]);
-  useEffect(() => api.current?.draw(), [dim]);
+  useEffect(() => api.current?.draw(), [dim, labels]);
 
   return (
     <div className="relative min-h-0 min-w-0 flex-1 bg-[radial-gradient(ellipse_at_50%_35%,#262b33_0%,#0b0d10_75%)]">
       <canvas ref={canvas} className="absolute inset-0 size-full touch-none select-none outline-none" />
+      <canvas ref={overlay} className="pointer-events-none absolute inset-0 size-full" />
       {status && <div className="absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-zinc-400">{status}</div>}
     </div>
   );

@@ -32,6 +32,7 @@ import sys
 import tempfile
 import time
 from collections import Counter, defaultdict
+from struct import error as struct_error
 from pathlib import Path
 
 from boardatlas import __version__
@@ -1023,6 +1024,156 @@ def board_glb(cli: KiCadCli, pcb: Path, tmp: Path) -> bytes | None:
     return out.read_bytes() if out.is_file() and out.stat().st_size else None
 
 
+def compact_3d(glb: bytes, footprints: list[dict], bbox: list[float]) -> bytes:
+    """KiCad's glTF export as the viewer's own compact form, smaller in the page: its long index
+    left out; a piece of model (in its own coordinates, positions as 16-bit steps, no normals:
+    the viewer works them out from the faces) stored once however often it is placed (all
+    the 100 nF capacitors); each placement a few numbers: the piece, where (a matrix stored
+    once per place), its part and whether it is the board.
+
+    Numbers are stored as the difference to the one before, which compresses well: a
+    vertex's 16-bit steps per axis to the vertex before (wrapping at 16 bits); an index to
+    the highest index so far plus one (0: the next new vertex), zigzag-coded (0, -1, 1, -2,
+    ... as 0, 1, 2, 3, ...).
+
+    Little-endian: "BA3D", version 4, the counts of colours, pieces, matrices and placements;
+    the colours (sRGB r, g, b, 0); per piece its vertex and index counts, its colour, 1 if its
+    indices are 16-bit (else 32-bit), the corner and step of its positions (3 + 3 floats), the
+    positions (3 x 16-bit) and the indices, each padded to 4 bytes; the matrices in mm (the
+    first three rows of a column-major 4 x 4, 12 floats each); per placement its piece, its
+    matrix, its part (footprint index + 1, 0: none) and its flags (1: the board), 4 x 32-bit."""
+    import hashlib
+    import struct
+    if glb[:4] != b"glTF":
+        raise ValueError("not a glTF file")
+    chunks, at = {}, 12
+    while at + 8 <= len(glb):
+        size, kind = struct.unpack_from("<II", glb, at)
+        chunks[kind] = glb[at + 8: at + 8 + size]
+        at += 8 + size
+    doc, data = json.loads(chunks[0x4E4F534A]), chunks.get(0x004E4942, b"")
+    accessors, views = doc.get("accessors", []), doc.get("bufferViews", [])
+    width = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
+    fmt = {5120: "b", 5121: "B", 5122: "h", 5123: "H", 5125: "I", 5126: "f"}
+
+    def read(ai: int) -> list:
+        a = accessors[ai]
+        v = views[a["bufferView"]]
+        n, c = width[a["type"]], fmt[a["componentType"]]
+        size = struct.calcsize(c)
+        stride = v.get("byteStride") or n * size
+        start = v.get("byteOffset", 0) + a.get("byteOffset", 0)
+        if stride == n * size:
+            return list(struct.unpack_from(f"<{a['count'] * n}{c}", data, start))
+        out = []
+        for i in range(a["count"]):
+            out.extend(struct.unpack_from(f"<{n}{c}", data, start + i * stride))
+        return out
+
+    def mul(a: list, b: list) -> list:
+        return [sum(a[k * 4 + r] * b[c * 4 + k] for k in range(4)) for c in range(4) for r in range(4)]
+
+    def local(node: dict) -> list:
+        if "matrix" in node:
+            return list(node["matrix"])
+        x, y, z, w = node.get("rotation", [0, 0, 0, 1])
+        sx, sy, sz = node.get("scale", [1, 1, 1])
+        tx, ty, tz = node.get("translation", [0, 0, 0])
+        return [(1 - 2 * (y * y + z * z)) * sx, 2 * (x * y + z * w) * sx, 2 * (x * z - y * w) * sx, 0,
+                2 * (x * y - z * w) * sy, (1 - 2 * (x * x + z * z)) * sy, 2 * (y * z + x * w) * sy, 0,
+                2 * (x * z + y * w) * sz, 2 * (y * z - x * w) * sz, (1 - 2 * (x * x + y * y)) * sz, 0,
+                tx, ty, tz, 1]
+
+    nodes, meshes, materials = doc.get("nodes", []), doc.get("meshes", []), doc.get("materials") or []
+    refs = {f["ref"]: i for i, f in enumerate(footprints)}
+    at_xy = {(round(f["x"], 2), round(f["y"], 2)): i for i, f in enumerate(footprints)}
+    board_area = max((bbox[2] - bbox[0]) * (bbox[3] - bbox[1]), 1.0)
+    colours: dict[tuple, int] = {}
+    pieces: dict[bytes, int] = {}  # by what they hold: each stored once
+    piece_data: list[bytes] = []
+    matrices: dict[tuple, int] = {}
+    placements: list[bytes] = []
+
+    def srgb(c: float) -> int:
+        return round(255 * min(1.0, max(0.0, c)) ** (1 / 2.2))
+
+    def extent(ni: int, m: list) -> float:  # the area a node covers from above (mm²)
+        n, area = nodes[ni], 0.0
+        m = mul(m, local(n))
+        if "mesh" in n:
+            for prim in meshes[n["mesh"]]["primitives"]:
+                a = accessors[prim["attributes"]["POSITION"]]
+                if a.get("min") and a.get("max"):
+                    area = max(area, abs((a["max"][0] - a["min"][0]) * m[0]) * abs((a["max"][2] - a["min"][2]) * m[10]))
+        for c in n.get("children", []):
+            area = max(area, extent(c, m))
+        return area
+
+    def piece(pos: list, idx: list, colour: int) -> int:
+        nv = len(pos) // 3
+        lo = [min(pos[k::3]) for k in range(3)]
+        step = [((max(pos[k::3]) - lo[k]) or 1e-9) / 65535 for k in range(3)]
+        q = [round((v - lo[i % 3]) / step[i % 3]) for i, v in enumerate(pos)]
+        steps = [(q[i] - (q[i - 3] if i >= 3 else 0)) & 0xFFFF for i in range(len(q))]
+        coded, top = [], -1
+        for v in idx:
+            d = v - (top + 1)
+            coded.append(d * 2 if d >= 0 else -d * 2 - 1)
+            top = max(top, v)
+        small = max(coded, default=0) < 65536
+        body = struct.pack("<4I6f", nv, len(idx), colour, 1 if small else 0, *lo, *step)
+        body += struct.pack(f"<{len(steps)}H", *steps)
+        body += b"\0" * (-len(body) % 4)
+        body += struct.pack(f"<{len(coded)}{'H' if small else 'I'}", *coded)
+        body += b"\0" * (-len(body) % 4)
+        key = hashlib.sha1(body).digest()
+        if key not in pieces:
+            pieces[key] = len(piece_data)
+            piece_data.append(body)
+        return pieces[key]
+
+    def place(ni: int, parent: list, part: int, flags: int) -> None:
+        n = nodes[ni]
+        m = mul(parent, local(n))
+        # the node's pieces joined by colour, in the node's own coordinates
+        by_colour: dict[int, tuple[list, list]] = {}
+        for prim in meshes[n["mesh"]]["primitives"] if "mesh" in n else []:
+            if prim.get("mode", 4) != 4 or "POSITION" not in prim.get("attributes", {}):
+                continue
+            mat = materials[prim["material"]] if "material" in prim and prim["material"] < len(materials) else {}
+            rgb = tuple(srgb(c) for c in (mat.get("pbrMetallicRoughness", {}).get("baseColorFactor") or [0.6, 0.6, 0.6])[:3])
+            pos = read(prim["attributes"]["POSITION"])
+            idx = read(prim["indices"]) if "indices" in prim else list(range(len(pos) // 3))
+            ps, ix = by_colour.setdefault(colours.setdefault(rgb, len(colours)), ([], []))
+            base = len(ps) // 3
+            ps += pos
+            ix += (i + base for i in idx)
+        if by_colour:
+            key = tuple(round(v, 6) for v in (m[c * 4 + r] for c in range(4) for r in range(3)))
+            where = matrices.setdefault(key, len(matrices))
+            for colour, (ps, ix) in by_colour.items():
+                placements.append(struct.pack("<4I", piece(ps, ix, colour), where, part, flags))
+        for c in n.get("children", []):
+            place(c, m, part, flags)
+
+    # in mm; the scene's top node holds the parts (named by reference) and the board
+    mm = [1000, 0, 0, 0, 0, 1000, 0, 0, 0, 0, 1000, 0, 0, 0, 0, 1]
+    for r in doc.get("scenes", [{}])[doc.get("scene", 0)].get("nodes", []):
+        top = nodes[r]
+        base, tops = (mul(mm, local(top)), top.get("children", [])) if "mesh" not in top and top.get("name") not in refs else (mm, [r])
+        for ni in tops:
+            n = nodes[ni]
+            fp = refs.get(n.get("name", ""))
+            if fp is None and "translation" in n:
+                fp = at_xy.get((round(n["translation"][0] * 1000, 2), round(n["translation"][2] * 1000, 2)))
+            board = fp is None and extent(ni, base) > board_area * 0.4
+            place(ni, base, 0 if fp is None else fp + 1, 1 if board else 0)
+
+    return b"".join([struct.pack("<4s5I", b"BA3D", 4, len(colours), len(piece_data), len(matrices), len(placements)),
+                     *(struct.pack("<4B", *rgb, 0) for rgb in colours), *piece_data,
+                     *(struct.pack("<12f", *m) for m in matrices), *placements])
+
+
 def git_version(where: Path) -> str:
     """The tag of the checked-out commit, or the latest tag plus the commits since it
     (v1.2-3-gabc1234), as git describe gives it; empty outside a repository."""
@@ -1217,6 +1368,12 @@ def main() -> None:
         if not args.no_3d:
             log("the board in 3D")
             glb = board_glb(cli, shown, tmp)
+            if glb:
+                try:
+                    glb = compact_3d(glb, board["footprints"], board["bbox"])
+                except (ValueError, KeyError, IndexError, struct_error) as e:
+                    log(f"no 3D view: KiCad's 3D export could not be read ({e})")
+                    glb = None
 
     for fp in board["footprints"]:
         parts.setdefault(fp["ref"], {"value": "", "footprint": ""})["side"] = fp["side"]
@@ -1242,7 +1399,7 @@ def main() -> None:
             args.changes.write_text(changes_markdown(changes), encoding="utf-8")
     payload = ("<script>window.KV_DATA=\"" + gz64(json.dumps(data, separators=(",", ":"))) + "\";"
                "window.KV_SVGS=" + json.dumps(svgs) + ";window.KV_IMGS=" + json.dumps(images) + ";"
-               + ("window.KV_GLB=\"" + gz64(glb) + "\";" if glb else "") + "</script>")
+               + ("window.KV_3D=\"" + gz64(glb) + "\";" if glb else "") + "</script>")
     page = TEMPLATE.read_text(encoding="utf-8")
     if PLACEHOLDER not in page:
         sys.exit(f"{TEMPLATE} has no {PLACEHOLDER} placeholder")
