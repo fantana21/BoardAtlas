@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.4
+
+- **Every commit, generated on request:** a project's page lists its releases, each with the
+  changes since the one before, and its commits, collapsed at first. For a watched repository
+  that is every commit of the branch: those with an atlas open it, the others have
+  **Generate**, which makes that one commit's atlas on the server (the image with KiCad).
+  Making each new commit by itself stays a separate switch, off at first.
+- **What was pulled, and when:** the projects page shows the server's log: new releases and CI
+  builds, atlases generated here (and who asked), uploads, repositories watched, and
+  repositories it could not read. Checks that found nothing are folded into one line.
+- **Find boards in the organisation:** **Add project** looks through the repositories the
+  server's token can read and lists those with atlases or a KiCad or Altium design, one click
+  from being watched; it looks again daily, and the projects page points out new ones.
+
 ## 0.2.3
 
 - **Server images on every release:** CI publishes `ghcr.io/fantana21/boardatlas-server` for
