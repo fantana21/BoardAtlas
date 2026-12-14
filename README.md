@@ -128,6 +128,14 @@ Output: `file`, the path of the written HTML file.
 For a private design, keep the atlas as a workflow artifact or a release asset of the
 private repository, not on a public page.
 
+## Server (optional)
+
+Every version of every project's atlas in one place inside your network: open any version,
+compare any two (the newer one opens with its changes listed), sign in with GitHub
+(members of one organisation). It fetches new versions from GitHub release files and CI
+artifacts itself, so it needs no inbound access. Runs in Docker; the atlas files stay
+exactly as above. Setup in [docs/server.md](docs/server.md).
+
 ## How it works
 
 `kicad-cli` exports every schematic sheet and both board sides as SVG, the netlist, and

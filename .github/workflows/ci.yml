@@ -44,6 +44,19 @@ jobs:
             test "${GITHUB_REF_NAME}" = "v$py" || { echo "::error::tag ${GITHUB_REF_NAME} is not v$py"; exit 1; }
           fi
 
+  server:
+    name: Server tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ".[test]"
+      - run: pytest tests -q
+      - name: The server's image builds
+        run: docker build -f server/Dockerfile -t boardatlas-server .
+
   demo:
     name: Atlas of a KiCad demo project (CLI)
     runs-on: ubuntu-latest

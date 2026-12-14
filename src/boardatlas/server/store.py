@@ -1,0 +1,116 @@
+"""The server's store: atlas files in a folder, indexed in SQLite."""
+from __future__ import annotations
+
+import hashlib
+import re
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from boardatlas.compare import page_data
+
+SCHEMA = """
+create table if not exists versions (
+    id integer primary key,
+    project text not null,      -- e.g. owner/repo
+    label text not null,        -- what the version is called: a tag, or branch and commit
+    kind text not null,         -- release, commit or file
+    ref text not null,          -- tag or branch
+    sha text not null default '',
+    created text not null,      -- ISO 8601, UTC
+    source text not null unique,-- where it came from (asset or artifact id, file), to fetch it once
+    file text not null,         -- relative to the data folder
+    size integer not null,
+    title text not null default '',
+    atlas text not null default ''  -- the version label the atlas carries
+);
+create index if not exists versions_project on versions(project, created);
+"""
+
+
+@dataclass
+class Version:
+    id: int
+    project: str
+    label: str
+    kind: str
+    ref: str
+    sha: str
+    created: str
+    source: str
+    file: str
+    size: int
+    title: str
+    atlas: str
+
+
+class Store:
+    def __init__(self, data_dir: Path):
+        self.dir = data_dir
+        (self.dir / "atlases").mkdir(parents=True, exist_ok=True)
+        (self.dir / "compared").mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(self.dir / "index.db", check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._db.executescript(SCHEMA)
+
+    def _rows(self, sql: str, *args) -> list[Version]:
+        with self._lock:
+            return [Version(**dict(r)) for r in self._db.execute(sql, args).fetchall()]
+
+    def has(self, source: str) -> bool:
+        with self._lock:
+            return self._db.execute("select 1 from versions where source = ?", (source,)).fetchone() is not None
+
+    def add(self, project: str, label: str, kind: str, ref: str, sha: str, created: str, source: str,
+            page: bytes) -> Version:
+        """Store an atlas page; raises ValueError if it is not one."""
+        data = page_data(page.decode("utf-8", errors="replace"))
+        if data is None:
+            raise ValueError(f"{source}: not a BoardAtlas page")
+        digest = hashlib.sha256(page).hexdigest()[:16]
+        rel = Path("atlases") / re.sub(r"[^A-Za-z0-9._-]+", "_", project) / f"{digest}.html"
+        (self.dir / rel).parent.mkdir(parents=True, exist_ok=True)
+        (self.dir / rel).write_bytes(page)
+        with self._lock:
+            if kind == "release":  # a release's file built again replaces the one before
+                old = self._db.execute("select id, file from versions where project = ? and kind = 'release'"
+                                       " and label = ? and source != ?", (project, label, source)).fetchall()
+                for row in old:
+                    self._db.execute("delete from versions where id = ?", (row["id"],))
+                    still = self._db.execute("select 1 from versions where file = ?", (row["file"],)).fetchone()
+                    if not still and row["file"] != rel.as_posix():
+                        (self.dir / row["file"]).unlink(missing_ok=True)
+            self._db.execute(
+                "insert or ignore into versions (project, label, kind, ref, sha, created, source, file, size, title, atlas)"
+                " values (?,?,?,?,?,?,?,?,?,?,?)",
+                (project, label, kind, ref, sha, created or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                 source, rel.as_posix(), len(page), data.get("title", ""), data.get("version", "")))
+            self._db.commit()
+            row = self._db.execute("select * from versions where source = ?", (source,)).fetchone()
+        return Version(**dict(row))
+
+    def projects(self) -> list[tuple[str, int, Version]]:
+        """(project, number of versions, newest version), by project name."""
+        out = []
+        for (name,) in self._query("select distinct project from versions order by project collate nocase"):
+            versions = self.versions(name)
+            out.append((name, len(versions), versions[0]))
+        return out
+
+    def _query(self, sql: str, *args) -> list[tuple]:
+        with self._lock:
+            return [tuple(r) for r in self._db.execute(sql, args).fetchall()]
+
+    def versions(self, project: str) -> list[Version]:
+        """A project's versions, newest first."""
+        return self._rows("select * from versions where project = ? order by created desc, id desc", project)
+
+    def get(self, vid: int) -> Version | None:
+        rows = self._rows("select * from versions where id = ?", vid)
+        return rows[0] if rows else None
+
+    def page(self, v: Version) -> str:
+        return (self.dir / v.file).read_text(encoding="utf-8")

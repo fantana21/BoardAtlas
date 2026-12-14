@@ -1,0 +1,16 @@
+# BoardAtlas server: docker compose -f server/compose.yaml up -d --build
+# Settings in server/.env (copy server/env.example); see docs/server.md.
+services:
+  boardatlas:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    env_file: .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - atlas-data:/data        # the atlases and their index; back this up
+    restart: unless-stopped
+
+volumes:
+  atlas-data:

@@ -1,0 +1,141 @@
+"""The server, with small made-up atlases (no KiCad needed): pip install -e ".[test]" && pytest"""
+from __future__ import annotations
+
+import base64
+import gzip
+import io
+import json
+import zipfile
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from boardatlas.compare import page_data
+from boardatlas.server.config import Settings
+from boardatlas.server.sources import GitHub, scan_folder
+from boardatlas.server.store import Store
+from boardatlas.server.web import create_app
+
+
+def atlas(version: str, parts: dict[str, str]) -> bytes:
+    """A page with just enough design data to be listed and compared."""
+    data = {
+        "title": "Demo board", "version": version, "generated": "2026-01-01 00:00",
+        "parts": {ref: {"value": value, "footprint": "R0402"} for ref, value in parts.items()},
+        "board": {"nets": ["GND"], "footprints": [
+            {"ref": ref, "side": "F", "x": 10.0 * i, "y": 0.0, "rot": 0.0, "box": [0, 0, 1, 1],
+             "pads": [[0, "1", "rect", 0, 0, 1, 1, 0, "F"]]} for i, ref in enumerate(parts)]},
+    }
+    packed = base64.b64encode(gzip.compress(json.dumps(data).encode())).decode()
+    return (f'<!doctype html><html><body><div id="root"></div><script>window.KV_DATA="{packed}";'
+            'window.KV_SVGS=[];window.KV_IMGS=[];</script></body></html>').encode()
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    folder = tmp_path / "in" / "demo" / "board"
+    folder.mkdir(parents=True)
+    (folder / "v1.html").write_bytes(atlas("v1", {"R1": "10k"}))
+    (folder / "v2.html").write_bytes(atlas("v2", {"R1": "4k7", "R2": "1k"}))
+    s = Settings()
+    s.data, s.folder, s.repos, s.no_auth = tmp_path / "data", tmp_path / "in", [], True
+    return s
+
+
+def test_folder_pages_and_compare(settings: Settings):
+    client = TestClient(create_app(settings, poll=False))
+    store: Store = client.app.state.store
+    assert scan_folder(store, settings) == 2 and scan_folder(store, settings) == 0  # each file once
+
+    assert "Demo board" in client.get("/").text
+    versions = store.versions("demo/board")
+    by_label = {v.label: v for v in versions}
+    project = client.get("/p/demo/board").text
+    assert "v1" in project and "v2" in project and f"/compare?a={by_label['v1'].id}&amp;b={by_label['v2'].id}" in project
+
+    opened = client.get(f"/v/{by_label['v1'].id}")
+    assert opened.status_code == 200 and "demo/board versions" in opened.text
+
+    cmp = client.get(f"/compare?a={by_label['v1'].id}&b={by_label['v2'].id}")
+    changes = page_data(cmp.text)["changes"]
+    assert changes["since"] == "v1"
+    assert changes["parts"]["added"] == ["R2"]
+    assert changes["parts"]["changed"]["R1"] == [["value", "10k", "4k7"]]
+    assert client.get(f"/compare?a={by_label['v1'].id}&b={by_label['v2'].id}").text == cmp.text  # cached
+
+    api = client.get("/api/versions").json()
+    assert {v["label"] for v in api} == {"v1", "v2"}
+
+
+def test_rebuilt_release_replaces_the_old_file(tmp_path: Path):
+    store = Store(tmp_path)
+    store.add("o/r", "v1", "release", "v1", "", "2026-01-01T00:00:00Z", "asset:1:a", atlas("v1", {"R1": "1k"}))
+    store.add("o/r", "v1", "release", "v1", "", "2026-01-02T00:00:00Z", "asset:1:b", atlas("v1", {"R1": "2k"}))
+    versions = store.versions("o/r")
+    assert len(versions) == 1 and versions[0].source == "asset:1:b"
+    assert len(list((tmp_path / "atlases").rglob("*.html"))) == 1
+    with pytest.raises(ValueError):
+        store.add("o/r", "x", "file", "x", "", "", "x", b"<html>not an atlas</html>")
+
+
+def test_github_releases_and_artifacts(tmp_path: Path):
+    zipped = io.BytesIO()
+    with zipfile.ZipFile(zipped, "w") as z:
+        z.writestr("board_main_viewer.html", atlas("main", {"R1": "1k"}))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer t0ken"
+        path = request.url.path
+        if path == "/repos/o/r/releases":
+            return httpx.Response(200, json=[{"tag_name": "v1", "draft": False, "assets": [
+                {"id": 7, "name": "board_v1_viewer.html", "updated_at": "2026-01-01T00:00:00Z"},
+                {"id": 8, "name": "board_v1_bom.csv", "updated_at": "2026-01-01T00:00:00Z"}]}])
+        if path == "/repos/o/r/releases/assets/7":
+            return httpx.Response(200, content=atlas("v1", {"R1": "1k"}))
+        if path == "/repos/o/r/actions/artifacts":
+            assert request.url.params["name"] == "kicad-release-viewer"
+            return httpx.Response(200, json={"artifacts": [
+                {"id": 1, "expired": False, "created_at": "2026-01-03T00:00:00Z",
+                 "archive_download_url": "https://api.example/zip/1",
+                 "workflow_run": {"head_branch": "main", "head_sha": "abcdef1234"}},
+                {"id": 2, "expired": False, "created_at": "2026-01-04T00:00:00Z",
+                 "archive_download_url": "https://api.example/zip/2",
+                 "workflow_run": {"head_branch": "feature", "head_sha": "0000000"}}]})
+        if path == "/zip/1":
+            return httpx.Response(200, content=zipped.getvalue())
+        return httpx.Response(404)
+
+    s = Settings()
+    s.repos, s.github_token, s.github_api = ["o/r"], "t0ken", "https://api.example"
+    store = Store(tmp_path)
+    gh = GitHub(s, transport=httpx.MockTransport(handler))
+    assert gh.releases(store, "o/r") == 1 and gh.releases(store, "o/r") == 0
+    assert gh.artifacts(store, "o/r") == 1  # only the watched branch
+    labels = [(v.label, v.kind, v.sha) for v in store.versions("o/r")]
+    assert labels == [("main · abcdef1", "commit", "abcdef1234"), ("v1", "release", "")]
+
+
+def test_signing_in(tmp_path: Path):
+    s = Settings()
+    s.data, s.repos, s.no_auth = tmp_path, [], False
+    s.client_id, s.client_secret, s.org = "id", "secret", "acme"
+    s.secret, s.public_url = "x" * 40, "http://atlas.example"
+    client = TestClient(create_app(s, poll=False), follow_redirects=False)
+    assert client.get("/healthz").status_code == 200
+    r = client.get("/p/o/r")
+    assert r.status_code == 307 and r.headers["location"].startswith("/login")
+    r = client.get(r.headers["location"])
+    assert r.status_code == 307 and r.headers["location"].startswith("https://github.com/login/oauth/authorize?")
+    assert "client_id=id" in r.headers["location"] and "read%3Aorg" in r.headers["location"]
+    assert client.post("/refresh").status_code == 401
+    assert client.get("/auth/callback?code=c&state=wrong").status_code == 200  # refused, with a message
+
+
+def test_settings_refuse_an_open_server(tmp_path: Path):
+    s = Settings()
+    s.data, s.no_auth = tmp_path, False
+    s.client_id = s.client_secret = s.org = s.secret = s.public_url = ""
+    with pytest.raises(SystemExit):
+        create_app(s, poll=False)

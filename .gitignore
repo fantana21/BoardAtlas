@@ -11,3 +11,8 @@ boardatlas.html
 demo-*.html
 *.kicad_prl
 fp-info-cache
+
+# the server's secrets and its local data (docs/server.md)
+.env
+server/.env
+data/

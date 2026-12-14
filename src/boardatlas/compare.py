@@ -18,12 +18,30 @@ from pathlib import Path
 MOVED_MM, ROUTED_MM = 0.01, 0.5  # smaller differences are noise
 
 
+_DATA = re.compile(r'window\.KV_DATA="([A-Za-z0-9+/=]+)"')
+
+
+def page_data(page: str) -> dict | None:
+    """The design data inside the text of an atlas page, or None if it is not one."""
+    m = _DATA.search(page)
+    return json.loads(gzip.decompress(base64.b64decode(m.group(1)))) if m else None
+
+
+def with_data(page: str, data: dict) -> str:
+    """The atlas page with its design data replaced (the drawings and pictures stay)."""
+    m = _DATA.search(page)
+    if not m:
+        raise ValueError("not a BoardAtlas page")
+    packed = base64.b64encode(gzip.compress(json.dumps(data, separators=(",", ":")).encode("utf-8"), 9, mtime=0))
+    return page[:m.start(1)] + packed.decode("ascii") + page[m.end(1):]
+
+
 def read_atlas(path: Path) -> dict:
     """The design data inside an atlas page written by boardatlas."""
-    m = re.search(r'window\.KV_DATA="([A-Za-z0-9+/=]+)"', path.read_text(encoding="utf-8"))
-    if not m:
+    data = page_data(path.read_text(encoding="utf-8"))
+    if data is None:
         sys.exit(f"{path} is not a BoardAtlas page (no design data in it)")
-    return json.loads(gzip.decompress(base64.b64decode(m.group(1))))
+    return data
 
 
 def _auto_name(name: str) -> bool:

@@ -1,5 +1,10 @@
-# The action image needs only the Python package and the entry point.
+# Docker build context: only what the images need.
+# The action image (Dockerfile) takes src and the entry point; the server image
+# (server/Dockerfile) installs the package, so it needs pyproject.toml, README.md and LICENSE too.
 *
 !src
 !action/entrypoint.sh
+!pyproject.toml
+!README.md
+!LICENSE
 **/__pycache__
