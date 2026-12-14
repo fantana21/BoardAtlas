@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1
+
+- **Systems:** several boards joined by their connectors. A small file says which connectors
+  mate (pin to pin, turned around, or pin by pin); `boardatlas-system` suggests the pairs,
+  traces a pin or net across the boards (through connectors, cables and series resistors)
+  and checks the connections: pins used on one side only, crossed differential pairs, a
+  supply meeting a signal. The server has a Systems page for the same, with traces that link
+  into each board's atlas. See `docs/systems.md`.
+
 ## 0.2.0
 
 - **Server** (optional, `pip install "boardatlas[server]"` or the Docker image in `server/`):
