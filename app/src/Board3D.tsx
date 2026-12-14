@@ -445,6 +445,8 @@ export function Board3D({ model, selection, onSelect, handle, dim }: {
       let cam = home();
       let selected = new Set<number>();
       let anim: { from: Camera; to: Camera; t0: number } | null = null;
+      // the wheel's zoom, reached over a few frames: how far, and the board point that stays put
+      let zoomTo: { dist: number; at: V3 | null } | null = null;
 
       const eyeOf = (c: Camera): V3 => [
         c.target[0] + c.dist * Math.sin(c.theta) * Math.cos(c.phi),
@@ -530,6 +532,14 @@ export function Board3D({ model, selection, onSelect, handle, dim }: {
             if (k < 1) draw();
             else anim = null;
           }
+          if (zoomTo) {
+            const step = Math.pow(zoomTo.dist / cam.dist, 0.35), next = Math.abs(step - 1) < 0.003 ? zoomTo.dist : cam.dist * step;
+            const at = zoomTo.at, keep = next / cam.dist;
+            if (at) cam.target = [0, 1, 2].map((i) => at[i] + (cam.target[i] - at[i]) * keep) as V3;
+            cam.dist = next;
+            if (next === zoomTo.dist) zoomTo = null;
+            else draw();
+          }
           gl.bindFramebuffer(gl.FRAMEBUFFER, null);
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -540,6 +550,7 @@ export function Board3D({ model, selection, onSelect, handle, dim }: {
         // the shorter way round
         while (to.theta - cam.theta > Math.PI) to.theta -= 2 * Math.PI;
         while (cam.theta - to.theta > Math.PI) to.theta += 2 * Math.PI;
+        zoomTo = null;
         anim = { from: { ...cam, target: [...cam.target] }, to, t0: performance.now() };
         draw();
       };
@@ -577,6 +588,7 @@ export function Board3D({ model, selection, onSelect, handle, dim }: {
         moved = 0;
         pan = e.button === 2 || e.button === 1 || e.shiftKey;
         anim = null;
+        zoomTo = null;
         if (pointers.size === 2) {
           const [a, c] = [...pointers.values()];
           pinch = Math.hypot(a.x - c.x, a.y - c.y);
@@ -619,21 +631,18 @@ export function Board3D({ model, selection, onSelect, handle, dim }: {
         e.preventDefault();
         anim = null;
         const k = Math.exp(Math.max(-0.5, Math.min(0.5, e.deltaY * (e.deltaMode ? 0.05 : 0.0015))));
-        const next = Math.min(span * 8, Math.max(span * 0.03, cam.dist * k));
-        // keep the board point under the mouse where it is
+        const next = Math.min(span * 8, Math.max(span * 0.03, (zoomTo?.dist ?? cam.dist) * k));
+        // the board point under the mouse stays where it is
         const r = el.getBoundingClientRect(), { f, r: right, u } = basis(cam);
         const t = Math.tan(FOV / 2), nx = ((e.clientX - r.left) / r.width) * 2 - 1, ny = 1 - ((e.clientY - r.top) / r.height) * 2;
         const dir = norm([0, 1, 2].map((i) => f[i] + right[i] * nx * t * (r.width / r.height) + u[i] * ny * t) as V3);
         const eye = eyeOf(cam);
+        let at: V3 | null = null;
         if (Math.abs(dir[1]) > 1e-4) {
           const s = (cam.target[1] - eye[1]) / dir[1];
-          if (s > 0) {
-            const hit = [0, 1, 2].map((i) => eye[i] + dir[i] * s);
-            const keep = next / cam.dist;
-            cam.target = [0, 1, 2].map((i) => hit[i] + (cam.target[i] - hit[i]) * keep) as V3;
-          }
+          if (s > 0) at = [0, 1, 2].map((i) => eye[i] + dir[i] * s) as V3;
         }
-        cam.dist = next;
+        zoomTo = { dist: next, at };
         draw();
       };
       const onDouble = () => fly(home());
