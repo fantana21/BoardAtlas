@@ -29,10 +29,10 @@ jobs:
           npm ci
           npm run build
 
-      - name: The committed template is the built one
+      - name: The committed pages are the built ones
         run: |
-          git diff --exit-code -- src/boardatlas/template/index.html ||
-            { echo "::error::src/boardatlas/template/index.html is out of date: run 'npm run build' in app/ and commit it"; exit 1; }
+          git diff --exit-code -- src/boardatlas/template/index.html src/boardatlas/server/static/portal.html ||
+            { echo "::error::the built pages are out of date: run 'npm run build' in app/ and commit them"; exit 1; }
 
       - name: Versions match
         run: |

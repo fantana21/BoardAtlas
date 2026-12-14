@@ -38,4 +38,4 @@ version = { attr = "boardatlas.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-boardatlas = ["template/index.html"]
+boardatlas = ["template/index.html", "server/static/portal.html"]

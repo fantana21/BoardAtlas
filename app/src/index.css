@@ -1,4 +1,5 @@
-@import "tailwindcss";
+/* only the viewer's own files (app/src): the server pages in app/portal bring their own */
+@import "tailwindcss" source("./");
 
 /* dark mode follows the "dark" class on <html> (default on, toggled in the header) */
 @custom-variant dark (&:where(.dark, .dark *));

@@ -127,7 +127,7 @@ class Poller:
                 except Exception as e:  # one repository's trouble does not stop the others
                     errors.append(f"{repo}: {what.__name__}: {e}")
                     log.warning("%s: %s: %s", repo, what.__name__, e)
-        self.last = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "added": added, "errors": errors}
+        self.last = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "added": added, "errors": errors}
         if added:
             log.info("%d new version(s)", added)
 

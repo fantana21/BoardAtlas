@@ -49,14 +49,21 @@ def test_folder_pages_and_compare(settings: Settings):
     store: Store = client.app.state.store
     assert scan_folder(store, settings) == 2 and scan_folder(store, settings) == 0  # each file once
 
-    assert "Demo board" in client.get("/").text
-    versions = store.versions("demo/board")
-    by_label = {v.label: v for v in versions}
-    project = client.get("/p/demo/board").text
-    assert "v1" in project and "v2" in project and f"/compare?a={by_label['v1'].id}&amp;b={by_label['v2'].id}" in project
+    home = client.get("/")
+    assert home.status_code == 200 and '<div id="root">' in home.text  # the app, which reads the JSON below
+    assert client.get("/p/demo/board").text == home.text
+    projects = client.get("/api/projects").json()
+    assert [(p["project"], p["title"], p["count"], p["newest"]["label"]) for p in projects] == \
+        [("demo/board", "Demo board", 2, "v2")]
+    detail = client.get("/api/projects/demo/board").json()
+    by_label = {v["label"]: store.get(v["id"]) for v in detail["versions"]}
+    assert [v["label"] for v in detail["versions"]] == ["v2", "v1"]  # newest first
+    assert client.get("/api/projects/nope/none").status_code == 404
+    assert client.get(f"/api/render/{by_label['v1'].id}").status_code == 404  # made-up atlases have no picture
+    assert client.post("/api/refresh").json() == {"ok": True}
 
     opened = client.get(f"/v/{by_label['v1'].id}")
-    assert opened.status_code == 200 and "demo/board versions" in opened.text
+    assert opened.status_code == 200 and 'href="/p/demo/board"' in opened.text and "All versions" in opened.text
 
     cmp = client.get(f"/compare?a={by_label['v1'].id}&b={by_label['v2'].id}")
     changes = page_data(cmp.text)["changes"]
@@ -129,7 +136,8 @@ def test_signing_in(tmp_path: Path):
     r = client.get(r.headers["location"])
     assert r.status_code == 307 and r.headers["location"].startswith("https://github.com/login/oauth/authorize?")
     assert "client_id=id" in r.headers["location"] and "read%3Aorg" in r.headers["location"]
-    assert client.post("/refresh").status_code == 401
+    assert client.post("/api/refresh").status_code == 401
+    assert client.get("/api/projects").status_code == 401  # the app's data: no redirect, an error
     assert client.get("/auth/callback?code=c&state=wrong").status_code == 200  # refused, with a message
 
 

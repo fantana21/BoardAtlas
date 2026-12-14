@@ -8,7 +8,7 @@
   "homepage": "https://github.com/fantana21/boardatlas",
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && vite build -c vite.portal.config.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

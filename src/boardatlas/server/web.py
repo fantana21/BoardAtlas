@@ -1,16 +1,19 @@
 """The server's web pages: projects, their versions, an atlas, and two versions compared."""
 from __future__ import annotations
 
+import base64
 import html
+import json
 import os
 import secrets
 from contextlib import asynccontextmanager
+from pathlib import Path
 from urllib.parse import quote, urlencode
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.middleware.sessions import SessionMiddleware
 
 from boardatlas import __version__
@@ -24,22 +27,15 @@ GITHUB_WEB = os.environ.get("GITHUB_WEB", "https://github.com")
 OPEN = {"/healthz", "/login", "/auth/callback"}  # reachable without signing in
 
 CSS = """
-*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;background:#09090b;color:#e4e4e7}
-a{color:#38bdf8;text-decoration:none}a:hover{text-decoration:underline}
-header{display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid #27272a;background:#18181b}
-header .logo{width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,#0ea5e9,#4f46e5)}
-header b{font-size:15px}header .sp{flex:1}header small{color:#71717a}
-main{max-width:1100px;margin:0 auto;padding:20px}
-h1{font-size:18px;margin:4px 0 14px}h2{font-size:14px;margin:22px 0 8px;color:#a1a1aa;text-transform:uppercase;letter-spacing:.06em}
-table{width:100%;border-collapse:collapse}th,td{padding:7px 10px;border-bottom:1px solid #27272a;text-align:left;vertical-align:middle}
-th{font-size:11px;color:#71717a;text-transform:uppercase;letter-spacing:.06em}tr:hover td{background:#18181b}
-.tag{display:inline-block;padding:1px 7px;border-radius:5px;font-size:11px;font-weight:600}
-.release{background:#0c4a6e;color:#bae6fd}.commit{background:#3f3f46;color:#e4e4e7}.file{background:#422006;color:#fde68a}
-.muted{color:#71717a}.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
-.card{border:1px solid #27272a;border-radius:10px;background:#18181b;padding:14px 16px;margin-bottom:10px;display:flex;gap:14px;align-items:center}
-.card .sp{flex:1}button,.btn{background:#0284c7;color:white;border:0;border-radius:6px;padding:6px 12px;font:inherit;cursor:pointer}
-button.ghost{background:transparent;border:1px solid #3f3f46;color:#d4d4d8}
-.warn{border:1px solid #92400e;background:#451a03;color:#fde68a;border-radius:8px;padding:8px 12px;margin:10px 0}
+:root{color-scheme:light dark;--bg:#fafafa;--fg:#18181b;--muted:#71717a;--line:#e4e4e7;--card:#fff}
+@media (prefers-color-scheme:dark){:root{--bg:#09090b;--fg:#f4f4f5;--muted:#a1a1aa;--line:#27272a;--card:#18181b}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);
+font:14px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+.box{width:min(380px,90vw);border:1px solid var(--line);background:var(--card);border-radius:14px;padding:28px}
+.mark{display:flex;align-items:center;gap:10px;font-weight:600;margin-bottom:18px}
+.mark i{width:26px;height:26px;border-radius:7px;background:var(--fg)}
+p{margin:0 0 16px;color:var(--muted)}a.btn{display:inline-block;background:var(--fg);color:var(--bg);text-decoration:none;
+border-radius:8px;padding:8px 14px;font-weight:500}
 """
 
 
@@ -47,16 +43,33 @@ def esc(s: object) -> str:
     return html.escape(str(s), quote=True)
 
 
-def page(title: str, body: str, user: str | None) -> HTMLResponse:
-    who = (f'<small>{esc(user)}</small> <a href="/logout">Sign out</a>' if user else "")
+def page(title: str, message: str, action: tuple[str, str] | None = None) -> HTMLResponse:
+    """A short message page (sign-in problems, signed out); everything else is the app."""
+    button = f'<a class="btn" href="{esc(action[1])}">{esc(action[0])}</a>' if action else ""
     return HTMLResponse(f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)} · BoardAtlas</title>
-<style>{CSS}</style></head><body><header><span class="logo"></span><b><a href="/" style="color:inherit">BoardAtlas</a></b>
-<span class="sp"></span>{who}</header><main>{body}</main></body></html>""")
+<style>{CSS}</style></head><body><div class="box"><div class="mark"><i></i>BoardAtlas</div>
+<p>{message}</p>{button}</div></body></html>""")
 
 
-def when(v: Version) -> str:
-    return v.created.replace("T", " ").replace("Z", "")[:16]
+PORTAL = Path(__file__).resolve().parent / "static" / "portal.html"
+
+
+def version_json(v: Version) -> dict:
+    return {k: getattr(v, k) for k in ("id", "project", "label", "kind", "ref", "sha", "created", "title", "atlas",
+                                       "size")}
+
+
+def render_png(page_text: str) -> bytes | None:
+    """The ray-traced picture of the board's front inside an atlas page, if it has one."""
+    data = page_data(page_text) or {}
+    index = (data.get("board", {}).get("renders") or {}).get("F")
+    start = page_text.find("window.KV_IMGS=")
+    if index is None or start < 0:
+        return None
+    end = page_text.find(";</script>", start)
+    images = json.loads(page_text[start + len("window.KV_IMGS="):end])
+    return base64.b64decode(images[index]) if index < len(images) else None
 
 
 def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
@@ -81,9 +94,9 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
     async def signed_in(request: Request, call_next):
         if s.no_auth or request.url.path in OPEN or request.session.get("user"):
             return await call_next(request)
-        if request.method == "GET":
+        if request.method == "GET" and not request.url.path.startswith("/api/"):
             return RedirectResponse("/login?" + urlencode({"next": str(request.url.path)}))
-        return PlainTextResponse("Sign in first", status_code=401)
+        return JSONResponse({"error": "sign in first"}, status_code=401)
 
     # added last, runs first: the session must be there before signed_in looks at it
     app.add_middleware(GZipMiddleware, minimum_size=1000)
@@ -111,73 +124,90 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
     @app.get("/auth/callback")
     def callback(request: Request, code: str = "", state: str = ""):
         if not code or not state or state != request.session.pop("state", None):
-            return page("Sign in", '<div class="warn">The sign-in could not be checked. '
-                        '<a href="/login">Try again</a>.</div>', None)
+            return page("Sign in", "The sign-in could not be checked.", ("Try again", "/login"))
         with httpx.Client(timeout=30) as http:
             token = http.post(f"{GITHUB_WEB}/login/oauth/access_token", headers={"Accept": "application/json"},
                               data={"client_id": s.client_id, "client_secret": s.client_secret, "code": code,
                                     "redirect_uri": f"{s.public_url}/auth/callback"}).json().get("access_token")
             if not token:
-                return page("Sign in", '<div class="warn">GitHub did not confirm the sign-in. '
-                            '<a href="/login">Try again</a>.</div>', None)
+                return page("Sign in", "GitHub did not confirm the sign-in.", ("Try again", "/login"))
             gh = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
             login_name = http.get(f"{s.github_api}/user", headers=gh).json().get("login", "")
             member = http.get(f"{s.github_api}/user/memberships/orgs/{quote(s.org)}", headers=gh)
         if member.status_code != 200 or member.json().get("state") != "active":
-            return page("Sign in", f'<div class="warn">{esc(login_name)} is not a member of {esc(s.org)} '
-                        '(or did not grant access to it), so this BoardAtlas stays closed.</div>', None)
+            return page("Sign in", f"{esc(login_name)} is not a member of {esc(s.org)} (or did not grant access "
+                        "to it), so this BoardAtlas stays closed.", ("Sign in as someone else", "/login"))
         request.session["user"] = login_name
         return RedirectResponse(request.session.pop("next", "/"))
 
     @app.get("/logout")
     def logout(request: Request):
         request.session.clear()
-        return page("Signed out", '<p>Signed out. <a href="/login">Sign in again</a></p>', None)
+        return page("Signed out", "You are signed out.", ("Sign in again", "/login"))
 
-    # ------------------------------------------------------------- pages
-    @app.get("/", response_class=HTMLResponse)
-    def projects(request: Request):
-        rows = store.projects()
-        cards = "".join(
-            f'<div class="card"><div><b><a href="/p/{esc(name)}">{esc(newest.title or name)}</a></b>'
-            f'<div class="muted mono">{esc(name)}</div></div><span class="sp"></span>'
-            f'<span class="muted">{n} version{"s" if n != 1 else ""} · newest </span>'
-            f'<a href="/v/{newest.id}">{esc(newest.label)}</a><span class="muted">{esc(when(newest))}</span></div>'
-            for name, n, newest in rows)
-        last = poller.last
-        status = (f'<p class="muted">Last fetched {esc(last["at"])}: {last["added"]} new.'
-                  + "".join(f'<div class="warn">{esc(e)}</div>' for e in last["errors"]) + "</p>") if last["at"] else ""
-        refresh = ('<form method="post" action="/refresh" style="display:inline"><button class="ghost">'
-                   'Fetch new versions now</button></form>')
-        empty = "" if rows else '<p class="muted">No atlases yet. They appear as soon as one is fetched.</p>'
-        return page("Projects", f"<h1>Projects</h1>{cards}{empty}<p>{refresh}</p>{status}", user(request))
+    # ------------------------------------------------------------- the app (app/portal.html)
+    def portal() -> Response:
+        if not PORTAL.exists():
+            return PlainTextResponse("The server's pages are not built: run npm run build in app/", status_code=500)
+        return FileResponse(PORTAL, media_type="text/html")
 
-    @app.get("/p/{project:path}", response_class=HTMLResponse)
-    def project(request: Request, project: str):
+    @app.get("/")
+    def home():
+        return portal()
+
+    @app.get("/p/{project:path}")
+    def project_page(project: str):
+        return portal()
+
+    @app.get("/api/me")
+    def api_me(request: Request):
+        return {"user": user(request), "auth": not s.no_auth}
+
+    @app.get("/api/projects")
+    def api_projects():
+        out = []
+        for name, count, newest in store.projects():
+            release = next((v for v in store.versions(name) if v.kind == "release"), None)
+            out.append({"project": name, "title": newest.title or name, "count": count,
+                        "newest": version_json(newest), "release": version_json(release) if release else None})
+        return out
+
+    @app.get("/api/projects/{project:path}")
+    def api_project(project: str):
         versions = store.versions(project)
         if not versions:
             raise HTTPException(404, "No such project")
-        body = [f'<h1>{esc(versions[0].title or project)} <span class="muted mono">{esc(project)}</span></h1>',
-                '<form action="/compare" method="get"><table><tr><th>Version</th><th>Kind</th><th>Built</th>'
-                '<th>Changes</th><th title="older">A</th><th title="newer">B</th></tr>']
-        for i, v in enumerate(versions):
-            older = versions[i + 1] if i + 1 < len(versions) else None
-            changes = (f'<a href="/compare?a={older.id}&amp;b={v.id}">since {esc(older.label)}</a>' if older else
-                       '<span class="muted">first</span>')
-            body.append(
-                f'<tr><td><a href="/v/{v.id}"><b>{esc(v.label)}</b></a></td><td><span class="tag {esc(v.kind)}">'
-                f'{esc(v.kind)}</span></td><td class="mono">{esc(when(v))}</td><td>{changes}</td>'
-                f'<td><input type="radio" name="a" value="{v.id}"{" checked" if i == 1 else ""}></td>'
-                f'<td><input type="radio" name="b" value="{v.id}"{" checked" if i == 0 else ""}></td></tr>')
-        body.append('</table><p><button>Compare A with B</button> <span class="muted">opens B with what changed since A'
-                    '</span></p></form>')
-        return page(project, "".join(body), user(request))
+        return {"project": project, "title": versions[0].title or project,
+                "versions": [version_json(v) for v in versions]}
+
+    @app.get("/api/status")
+    def api_status():
+        return {**poller.last, "sources": len(s.repos) + (1 if s.folder else 0)}
+
+    @app.post("/api/refresh")
+    def api_refresh():
+        poller.poke()
+        return {"ok": True}
+
+    @app.get("/api/render/{vid}")
+    def api_render(vid: int):
+        v = store.get(vid)
+        if not v:
+            raise HTTPException(404, "No such version")
+        cached = s.data / "renders" / f"{vid}.png"
+        if not cached.exists():
+            png = render_png(store.page(v))
+            if png is None:
+                raise HTTPException(404, "No picture in this atlas")
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            cached.write_bytes(png)
+        return FileResponse(cached, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
     def back_link(p: str, project: str, note: str = "") -> str:
         # in the middle of the atlas's footer bar, over its usage hint, not over the views or panels
         bar = (f'<a href="/p/{esc(project)}" style="position:fixed;left:50%;transform:translateX(-50%);bottom:3px;'
-               'z-index:9999;background:#0284c7;color:#fff;font:11px/1.6 system-ui;padding:0 10px;'
-               f'border-radius:999px;text-decoration:none;white-space:nowrap">← {esc(project)} versions{esc(note)}</a>')
+               'z-index:9999;background:#18181b;color:#f4f4f5;border:1px solid #3f3f46;font:500 11px/1.7 system-ui;'
+               f'padding:0 10px;border-radius:999px;text-decoration:none;white-space:nowrap">← All versions{esc(note)}</a>')
         cut = p.rfind("</body>")
         return p[:cut] + bar + p[cut:] if cut >= 0 else p + bar
 
@@ -205,17 +235,10 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             new["changes"] = changes
             cached.write_text(with_data(new_page, new), encoding="utf-8")
         return HTMLResponse(back_link(cached.read_text(encoding="utf-8"), vb.project,
-                                      f" · {vb.label} compared with {va.label}"))
-
-    @app.post("/refresh")
-    def refresh():
-        poller.poke()
-        return RedirectResponse("/", status_code=303)
+                                      f" · {vb.label} since {va.label}"))
 
     @app.get("/api/versions")
     def api_versions():
-        return JSONResponse([{k: getattr(v, k) for k in ("id", "project", "label", "kind", "ref", "sha", "created",
-                                                          "title", "atlas", "size")}
-                             for name, _, _ in store.projects() for v in store.versions(name)])
+        return [version_json(v) for name, _, _ in store.projects() for v in store.versions(name)]
 
     return app

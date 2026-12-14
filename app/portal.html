@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="author" content="Fantana GmbH" />
+    <title>BoardAtlas</title>
+    <script>
+      // the theme before the first paint: the viewer's saved choice, else the system's
+      try {
+        const saved = localStorage.getItem("kv.dark");
+        const dark = saved === null ? matchMedia("(prefers-color-scheme: dark)").matches : JSON.parse(saved);
+        document.documentElement.classList.toggle("dark", dark);
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/portal/main.tsx"></script>
+  </body>
+</html>
