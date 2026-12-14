@@ -47,7 +47,16 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
     location.href = `/login?next=${encodeURIComponent(location.pathname)}`;
     throw new Error("Sign in first");
   }
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  if (!r.ok) {
+    const text = await r.text();
+    let detail = text;
+    try {
+      detail = JSON.parse(text).detail ?? text;
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(String(detail));
+  }
   return (await r.json()) as T;
 }
 
@@ -82,3 +91,116 @@ export function ago(iso: string | null): string {
 /** "14 Dec 2026, 09:48" in the reader's time zone */
 export const when = (iso: string) =>
   new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+
+// ------------------------------------------------------------------ systems: boards joined by connectors
+export type PinMap = "direct" | "reverse" | Record<string, string>;
+
+export interface SystemDefinition {
+  name: string;
+  boards: Record<string, { project?: string; version?: string; atlas?: string }>;
+  connections: { a: string; b: string; pins?: PinMap }[];
+  through: string[];
+}
+
+export interface SystemInfo {
+  slug: string;
+  definition: SystemDefinition;
+  boards: Record<string, { project: string; version: string; resolved: Version | null; connectors: [string, number, string][] }>;
+}
+
+export interface SystemSummary {
+  slug: string;
+  name: string;
+  boards: Record<string, { project?: string; version?: string }>;
+  connections: number;
+}
+
+export interface Suggestion {
+  a: string;
+  b: string;
+  pins: "direct" | "reverse";
+  score: number;
+  compared: number;
+  a_value: string;
+  b_value: string;
+}
+
+export interface Issue {
+  kind: "one-sided" | "pair" | "power" | "missing";
+  connection: string;
+  message: string;
+  pins?: string;
+  a?: string | null;
+  b?: string | null;
+}
+
+export interface Hop {
+  kind: "connector" | "part";
+  label?: string;
+  from?: { board: string; ref: string; pad: string };
+  to?: { board: string; ref: string; pad: string };
+  board?: string;
+  ref?: string;
+  value?: string;
+}
+
+export interface TraceNet {
+  board: string;
+  net: string;
+  power: boolean;
+  pins: { ref: string; pad: string; value: string }[];
+  more: number;
+  from: { net: number; via: Hop } | null;
+}
+
+export interface Trace {
+  start: { board: string; net: string; pin: string | null };
+  nets: TraceNet[];
+  boards: string[];
+  versions: Record<string, number>;
+}
+
+export interface Found {
+  start: string;
+  board: string;
+  label: string;
+  kind: "net" | "pin";
+  net?: string;
+}
+
+const json = (method: string, body: unknown): RequestInit => ({
+  method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+});
+
+export const systemsApi = {
+  list: () => call<SystemSummary[]>("/api/systems"),
+  create: (d: Partial<SystemDefinition>) => call<SystemInfo>("/api/systems", json("POST", d)),
+  get: (slug: string) => call<SystemInfo>(`/api/systems/${slug}`),
+  save: (slug: string, d: SystemDefinition) => call<SystemInfo>(`/api/systems/${slug}`, json("PUT", d)),
+  remove: (slug: string) => call<{ ok: boolean }>(`/api/systems/${slug}`, { method: "DELETE" }),
+  suggest: (slug: string) => call<Suggestion[]>(`/api/systems/${slug}/suggest`),
+  check: (slug: string) => call<Issue[]>(`/api/systems/${slug}/check`),
+  trace: (slug: string, start: string) => call<Trace>(`/api/systems/${slug}/trace?start=${encodeURIComponent(start)}`),
+  find: (slug: string, q: string) => call<Found[]>(`/api/systems/${slug}/find?q=${encodeURIComponent(q)}`),
+};
+
+/** "1, 2, 3, 7, G1" -> "1–3, 7, G1" */
+export function ranges(pins: string[]): string {
+  const out: string[] = [];
+  let run: string[] = [];
+  const flush = () => {
+    if (run.length) out.push(run.length === 1 ? run[0] : `${run[0]}–${run[run.length - 1]}`);
+    run = [];
+  };
+  for (const p of pins) {
+    if (/^\d+$/.test(p) && run.length && Number(p) === Number(run[run.length - 1]) + 1) {
+      run.push(p);
+      continue;
+    }
+    flush();
+    if (/^\d+$/.test(p)) run = [p];
+    else out.push(p);
+  }
+  flush();
+  return out.join(", ");
+}

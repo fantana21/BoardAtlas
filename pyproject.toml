@@ -30,6 +30,7 @@ Homepage = "https://github.com/fantana21/boardatlas"
 [project.scripts]
 boardatlas = "boardatlas.viewer:main"
 boardatlas-server = "boardatlas.server.__main__:main"
+boardatlas-system = "boardatlas.system:main"
 
 [tool.setuptools.dynamic]
 version = { attr = "boardatlas.__version__" }

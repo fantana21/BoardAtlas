@@ -2,43 +2,14 @@ import {
   ArrowLeftRight, ArrowRight, ChevronDown, ChevronRight, CircuitBoard, ExternalLink, FileText, GitBranch, GitCompare,
   History, Layers, LogOut, Moon, RotateCw, Search, Sun, Tag, TriangleAlert,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { SystemPage, SystemsPage } from "./Systems";
+import { Link, Skeleton, usePath } from "./ui";
 import { usePref } from "../src/prefs";
 import {
   ago, api, compareUrl, openUrl, renderUrl, when, type Kind, type Me, type ProjectDetail, type ProjectSummary,
   type Status, type Version,
 } from "./api";
-
-// ------------------------------------------------------------------ routing: "/" and "/p/<owner>/<name>"
-function usePath(): [string, (to: string) => void] {
-  const [path, setPath] = useState(location.pathname);
-  useEffect(() => {
-    const on = () => setPath(location.pathname);
-    addEventListener("popstate", on);
-    return () => removeEventListener("popstate", on);
-  }, []);
-  const go = useCallback((to: string) => {
-    history.pushState(null, "", to);
-    setPath(to);
-    scrollTo({ top: 0 });
-  }, []);
-  return [path, go];
-}
-
-/** A link that stays in the app (plain clicks), or opens a new tab as usual (modifier clicks). */
-function Link({ to, go, className, children, title }: {
-  to: string; go: (to: string) => void; className?: string; children: ReactNode; title?: string;
-}) {
-  return (
-    <a href={to} title={title} className={className} onClick={(e) => {
-      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      e.preventDefault();
-      go(to);
-    }}>
-      {children}
-    </a>
-  );
-}
 
 export function Portal() {
   const [path, go] = usePath();
@@ -77,6 +48,8 @@ export function Portal() {
   };
 
   const project = path.startsWith("/p/") ? decodeURIComponent(path.slice(3)) : null;
+  const system = path.startsWith("/s/") ? decodeURIComponent(path.slice(3)) : null;
+  const inSystems = system !== null || path === "/systems";
   return (
     <div className="min-h-screen bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
       <header className="sticky top-0 z-20 border-b border-zinc-200/80 bg-zinc-50/80 backdrop-blur-md dark:border-zinc-800/80 dark:bg-zinc-950/80">
@@ -87,6 +60,14 @@ export function Portal() {
             </span>
             BoardAtlas
           </Link>
+          <nav className="ml-3 flex items-center gap-0.5 text-sm">
+            {([["/", "Projects", !inSystems], ["/systems", "Systems", inSystems]] as const).map(([to, label, on]) => (
+              <Link key={to} to={to} go={go}
+                    className={`rounded-lg px-2.5 py-1.5 font-medium transition ${on ? "bg-zinc-200/70 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100" : "text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"}`}>
+                {label}
+              </Link>
+            ))}
+          </nav>
           {project && (
             <nav className="flex min-w-0 items-center gap-1 text-sm text-zinc-500">
               {project.split("/").map((part, i, all) => (
@@ -108,7 +89,9 @@ export function Portal() {
       </header>
 
       <main className="mx-auto max-w-6xl px-5 pt-8 pb-16 sm:px-8">
-        {project ? <ProjectPage key={project} name={project} go={go} stamp={stamp} />
+        {system ? <SystemPage key={system} slug={system} go={go} />
+          : path === "/systems" ? <SystemsPage go={go} />
+          : project ? <ProjectPage key={project} name={project} go={go} stamp={stamp} />
           : <ProjectsPage go={go} stamp={stamp} status={status} />}
       </main>
 
@@ -188,10 +171,6 @@ function Render({ id, className = "" }: { id: number; className?: string }) {
     );
   }
   return <img src={renderUrl(id)} alt="" loading="lazy" onError={() => setFailed(true)} className={`object-contain ${className}`} />;
-}
-
-function Skeleton({ className }: { className: string }) {
-  return <div className={`animate-pulse rounded-xl bg-zinc-200/70 dark:bg-zinc-800/60 ${className}`} />;
 }
 
 // ------------------------------------------------------------------ projects

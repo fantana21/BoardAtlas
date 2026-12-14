@@ -128,6 +128,14 @@ Output: `file`, the path of the written HTML file.
 For a private design, keep the atlas as a workflow artifact or a release asset of the
 private repository, not on a public page.
 
+## Systems: several boards
+
+For a product made of several boards, a small file says which connectors mate (BoardAtlas
+suggests them); `boardatlas-system` then traces a signal from one board to the next (through
+connectors, cables and series resistors) and checks the connections: pins used on one side
+only, swapped differential pairs, a supply meeting a signal. The server does the same in the
+browser. See [docs/systems.md](docs/systems.md).
+
 ## Server (optional)
 
 Every version of every project's atlas in one place inside your network: open any version,

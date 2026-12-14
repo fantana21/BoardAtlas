@@ -1,0 +1,457 @@
+"""Several boards as one system: which connectors mate, a signal traced across the boards, and
+checks of the connections. The boards are atlases; how they connect is the one thing no design
+file says, so a system file states it:
+
+    {
+      "name": "Camera stack",
+      "boards": {
+        "MAIN":   {"atlas": "main.html"},                         # an atlas file, or on the
+        "SENSOR": {"project": "owner/sensor", "version": "latest"}  # server: a project's version
+      },
+      "connections": [
+        {"a": "MAIN.J3", "b": "SENSOR.J1"},                         # pin n to pin n
+        {"a": "MAIN.J4", "b": "SENSOR.J2", "pins": "reverse"},      # pin n to pin N+1-n
+        {"a": "MAIN.J5", "b": "SENSOR.P1", "pins": {"1": "3"}}      # pin by pin
+      ],
+      "through": ["R", "FB", "L"]     # two-pad parts a trace goes through (reference prefixes)
+    }
+
+    boardatlas-system SYSTEM.json trace MAIN:U1.A7       # a pin, or MAIN:NET_NAME
+    boardatlas-system SYSTEM.json check
+    boardatlas-system SYSTEM.json suggest
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from boardatlas.compare import _auto_name, read_atlas
+
+DEFAULT_THROUGH = ["R", "FB", "L"]
+CONNECTOR_PREFIXES = {"CON", "CN", "J", "P", "X", "H", "JP"}
+PINS_SHOWN = 40  # pins listed per net in a trace (a ground net has hundreds)
+_POWER = re.compile(r"^(A|D|P|S)?GND|^(VCC|VDD|VEE|VSS|VIN|VBUS|VBAT)|^\+?\d+V\d*|^V_?\+?\d", re.I)
+
+
+def prefix(ref: str) -> str:
+    return re.match(r"[A-Za-z_]*", ref).group(0).upper()
+
+
+def leaf(net: str) -> str:
+    return net.rsplit("/", 1)[-1]
+
+
+def is_power(net: str) -> bool:
+    return bool(_POWER.match(leaf(net)))
+
+
+def tokens(net: str) -> list[str]:
+    return [t for t in re.split(r"[^A-Za-z0-9]+", leaf(net).lower()) if t]
+
+
+def similar(a: str, b: str) -> float:
+    """How alike two net names from different boards are: 0 unless they end in the same word,
+    then the share of the shorter name's words found in the longer (FPGA_SPI.SCK ~ SPI_SCK)."""
+    ta, tb = tokens(a), tokens(b)
+    if not ta or not tb or ta[-1] != tb[-1]:
+        return 0.0
+    short, long_ = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+    pool = list(long_)
+    hits = 0
+    for t in short:
+        if t in pool:
+            pool.remove(t)
+            hits += 1
+    return hits / len(short)
+
+
+def _pair_polarity(net: str) -> tuple[str, str] | None:
+    """("DATA0", "P") for DATA0_P / DATA0+ / DATA0P-like differential pair members."""
+    m = re.match(r"^(.*?)[_.-]?(P|N|\+|-)$", leaf(net), re.I)
+    if not m or not m.group(1):
+        return None
+    return m.group(1), {"+": "P", "-": "N"}.get(m.group(2), m.group(2).upper())
+
+
+# ------------------------------------------------------------------ one board
+class Board:
+    """An atlas's board seen as pins and nets."""
+
+    def __init__(self, name: str, data: dict, source: str = ""):
+        self.name, self.data, self.source = name, data, source
+        self.nets: list[str] = data["board"]["nets"]
+        self.fps = {f["ref"]: f for f in data["board"]["footprints"]}
+        self.net_of: dict[tuple[str, str], int] = {}
+        self.pins_of: dict[int, list[tuple[str, str]]] = defaultdict(list)
+        for f in data["board"]["footprints"]:
+            for p in f["pads"]:
+                if p[0] >= 0:
+                    self.net_of[(f["ref"], p[1])] = p[0]
+                    self.pins_of[p[0]].append((f["ref"], p[1]))
+
+    def value(self, ref: str) -> str:
+        return (self.data["parts"].get(ref) or {}).get("value", "")
+
+    def pads(self, ref: str) -> list[str]:
+        f = self.fps.get(ref)
+        return [p[1] for p in f["pads"]] if f else []
+
+    def connectors(self) -> list[tuple[str, int]]:
+        """(reference, number of numbered pins) of the parts that look like connectors."""
+        out = []
+        for ref, f in self.fps.items():
+            numbered = {p[1] for p in f["pads"] if p[1].isdigit()}
+            if prefix(ref) in CONNECTOR_PREFIXES and len(numbered) >= 2:
+                out.append((ref, len(numbered)))
+        return sorted(out, key=lambda c: _natural(c[0]))
+
+
+def _natural(s: str) -> list:
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", s)]
+
+
+# ------------------------------------------------------------------ the system file
+@dataclass
+class Connection:
+    a: tuple[str, str]  # (board, connector reference)
+    b: tuple[str, str]
+    pins: str | dict[str, str] = "direct"
+
+    @property
+    def label(self) -> str:
+        return f"{self.a[0]}.{self.a[1]} ↔ {self.b[0]}.{self.b[1]}"
+
+
+@dataclass
+class System:
+    name: str
+    boards: dict[str, dict]  # name -> {"atlas": path} or {"project": ..., "version": ...}
+    connections: list[Connection] = field(default_factory=list)
+    through: list[str] = field(default_factory=lambda: list(DEFAULT_THROUGH))
+
+    def to_json(self) -> dict:
+        return {"name": self.name, "boards": self.boards,
+                "connections": [{"a": f"{c.a[0]}.{c.a[1]}", "b": f"{c.b[0]}.{c.b[1]}",
+                                 **({} if c.pins == "direct" else {"pins": c.pins})} for c in self.connections],
+                "through": self.through}
+
+
+def _end(text: object, boards: dict) -> tuple[str, str]:
+    if not isinstance(text, str) or "." not in text:
+        raise ValueError(f"{text!r}: write a connector as BOARD.REFERENCE")
+    board, ref = text.split(".", 1)
+    if board not in boards:
+        raise ValueError(f"{text}: there is no board {board!r}")
+    return board, ref
+
+
+def parse_system(obj: object) -> System:
+    """A system from its JSON; ValueError says what is wrong."""
+    if not isinstance(obj, dict) or not isinstance(obj.get("boards"), dict) or not obj["boards"]:
+        raise ValueError("a system needs \"boards\": {name: {...}, ...}")
+    boards = {}
+    for name, b in obj["boards"].items():
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+            raise ValueError(f"{name!r}: board names may use letters, digits, - and _")
+        if not isinstance(b, dict) or not (b.get("atlas") or b.get("project")):
+            raise ValueError(f"board {name}: give \"atlas\" (a file) or \"project\" (on the server)")
+        boards[name] = {k: v for k, v in b.items() if k in ("atlas", "project", "version")}
+    connections = []
+    for c in obj.get("connections") or []:
+        if not isinstance(c, dict):
+            raise ValueError(f"{c!r}: a connection is {{\"a\": ..., \"b\": ...}}")
+        pins = c.get("pins", "direct")
+        if not (pins in ("direct", "reverse") or (isinstance(pins, dict) and all(
+                isinstance(k, str) and isinstance(v, str) for k, v in pins.items()))):
+            raise ValueError(f"{c.get('a')} ↔ {c.get('b')}: \"pins\" is \"direct\", \"reverse\" or {{pin: pin}}")
+        connections.append(Connection(_end(c.get("a"), boards), _end(c.get("b"), boards), pins))
+    through = obj.get("through", DEFAULT_THROUGH)
+    if not isinstance(through, list) or not all(isinstance(t, str) for t in through):
+        raise ValueError("\"through\" is a list of reference prefixes, e.g. [\"R\", \"FB\"]")
+    return System(str(obj.get("name") or "System"), boards, connections, [t.upper() for t in through])
+
+
+def pin_pairs(c: Connection, a: Board, b: Board) -> list[tuple[str, str]]:
+    """Which pin of connector a meets which pin of connector b."""
+    pa, pb = a.pads(c.a[1]), set(b.pads(c.b[1]))
+    if isinstance(c.pins, dict):
+        return [(x, y) for x, y in c.pins.items()]
+    if c.pins == "reverse":
+        numbered = [int(p) for p in pa if p.isdigit()]
+        top = max(numbered, default=0)
+        return [(str(n), str(top + 1 - n)) for n in sorted(numbered) if str(top + 1 - n) in pb]
+    return [(p, p) for p in pa if p in pb]
+
+
+# ------------------------------------------------------------------ boards, joined
+class Joined:
+    """The boards of a system joined through their connections (and optionally through parts)."""
+
+    def __init__(self, system: System, boards: dict[str, Board]):
+        self.system, self.boards = system, boards
+        self.links: dict[tuple[str, int], list[tuple[tuple[str, int], dict]]] = defaultdict(list)
+        self.problems: list[str] = []
+        for c in system.connections:
+            a, b = boards[c.a[0]], boards[c.b[0]]
+            missing = [f"{c.label}: {board} has no {ref}" for board, ref in (c.a, c.b) if ref not in boards[board].fps]
+            self.problems += missing
+            if missing:
+                continue
+            for pa, pb in pin_pairs(c, a, b):
+                na, nb = a.net_of.get((c.a[1], pa)), b.net_of.get((c.b[1], pb))
+                if na is None or nb is None:
+                    continue
+                via = {"kind": "connector", "label": c.label,
+                       "from": {"board": c.a[0], "ref": c.a[1], "pad": pa}, "to": {"board": c.b[0], "ref": c.b[1], "pad": pb}}
+                self.links[(c.a[0], na)].append(((c.b[0], nb), via))
+                self.links[(c.b[0], nb)].append(((c.a[0], na), {**via, "from": via["to"], "to": via["from"]}))
+        through = set(system.through)
+        for name, board in boards.items():
+            for ref, f in board.fps.items():
+                nets = [p[0] for p in f["pads"] if p[0] >= 0]
+                if prefix(ref) in through and len(f["pads"]) == 2 and len(nets) == 2 and nets[0] != nets[1]:
+                    via = {"kind": "part", "board": name, "ref": ref, "value": board.value(ref)}
+                    self.links[(name, nets[0])].append(((name, nets[1]), via))
+                    self.links[(name, nets[1])].append(((name, nets[0]), via))
+
+    def find(self, spec: str) -> tuple[str, int, str | None]:
+        """BOARD:REF.PAD or BOARD:NET -> (board, net, pin)."""
+        if ":" not in spec:
+            raise ValueError(f"{spec!r}: start from BOARD:REFERENCE.PIN or BOARD:NET")
+        name, what = spec.split(":", 1)
+        board = self.boards.get(name)
+        if board is None:
+            raise ValueError(f"no board {name!r} (boards: {', '.join(self.boards)})")
+        if "." in what:
+            ref, pad = what.rsplit(".", 1)
+            if (ref, pad) in board.net_of:
+                return name, board.net_of[(ref, pad)], f"{ref}.{pad}"
+        for i, net in enumerate(board.nets):
+            if net == what:
+                return name, i, None
+        matches = [i for i, net in enumerate(board.nets) if leaf(net) == leaf(what)]
+        if len(matches) == 1:
+            return name, matches[0], None
+        raise ValueError(f"{name} has no pin or net {what!r}" + (" (several nets end so)" if matches else ""))
+
+    def trace(self, spec: str) -> dict:
+        """Everything a pin or net reaches across the boards: its nets in the order they are
+        reached, each with its pins, and the connectors and parts that join them."""
+        board, net, pin = self.find(spec)
+        start = (board, net)
+        order, came = [start], {start: None}
+        queue = deque([start])
+        while queue:
+            node = queue.popleft()
+            for other, via in self.links.get(node, []):
+                if other not in came:
+                    came[other] = (node, via)
+                    order.append(other)
+                    queue.append(other)
+        index = {node: i for i, node in enumerate(order)}
+        hops: dict[tuple[str, int], set[tuple[str, str]]] = defaultdict(set)  # pins used to go on
+        for node in order:
+            for other, via in self.links.get(node, []):
+                if via["kind"] == "connector":
+                    hops[node].add((via["from"]["ref"], via["from"]["pad"]))
+                else:
+                    hops[node].update((via["ref"], p) for p in self.boards[node[0]].pads(via["ref"]))
+        nets = []
+        for node in order:
+            b = self.boards[node[0]]
+            pins = [{"ref": r, "pad": p, "value": b.value(r)} for r, p in sorted(b.pins_of.get(node[1], []),
+                                                                                key=lambda x: (_natural(x[0]), _natural(x[1])))
+                    if (r, p) not in hops[node]]
+            parent = came[node]
+            nets.append({"board": node[0], "net": b.nets[node[1]], "power": is_power(b.nets[node[1]]),
+                         "pins": pins[:PINS_SHOWN], "more": max(0, len(pins) - PINS_SHOWN),
+                         "from": None if parent is None else {"net": index[parent[0]], "via": parent[1]}})
+        return {"start": {"board": board, "net": self.boards[board].nets[net], "pin": pin}, "nets": nets,
+                "boards": sorted({n["board"] for n in nets})}
+
+    def check(self) -> list[dict]:
+        """Pins of the connections worth a look: connected on one side only, a differential pair
+        whose halves cross over, power meeting a signal."""
+        issues = [{"kind": "missing", "connection": p.split(":")[0], "message": p} for p in self.problems]
+        for c in self.system.connections:
+            a, b = self.boards[c.a[0]], self.boards[c.b[0]]
+            if c.a[1] not in a.fps or c.b[1] not in b.fps:
+                continue
+            for pa, pb in pin_pairs(c, a, b):
+                na, nb = a.net_of.get((c.a[1], pa)), b.net_of.get((c.b[1], pb))
+                where = {"connection": c.label, "pins": f"{pa} ↔ {pb}",
+                         "a": a.nets[na] if na is not None else None, "b": b.nets[nb] if nb is not None else None}
+                if (na is None) != (nb is None):
+                    side = c.a if na is not None else c.b
+                    issues.append({**where, "kind": "one-sided", "message": f"connected on {side[0]}'s side only"})
+                    continue
+                if na is None:
+                    continue
+                pol_a, pol_b = _pair_polarity(a.nets[na]), _pair_polarity(b.nets[nb])
+                if pol_a and pol_b and pol_a[1] != pol_b[1] and similar(pol_a[0], pol_b[0]) > 0:
+                    issues.append({**where, "kind": "pair", "message": "a differential pair's P and N cross over"})
+                named = not _auto_name(a.nets[na]) and not _auto_name(b.nets[nb])  # a made-up name says nothing
+                if named and is_power(a.nets[na]) != is_power(b.nets[nb]):
+                    issues.append({**where, "kind": "power", "message": "a supply or ground meets a signal"})
+        return issues
+
+
+def suggest(boards: dict[str, Board], known: list[Connection] | None = None) -> list[dict]:
+    """Connectors on different boards that look mated: the same number of pins, and signal names
+    that agree pin by pin (straight through, or turned around)."""
+    taken = {(c.a[0], c.a[1]) for c in known or []} | {(c.b[0], c.b[1]) for c in known or []}
+    found = []
+    names = sorted(boards)
+    for i, an in enumerate(names):
+        for bn in names[i + 1:]:
+            a, b = boards[an], boards[bn]
+            for ra, na in a.connectors():
+                for rb, nb in b.connectors():
+                    if na != nb or (an, ra) in taken or (bn, rb) in taken:
+                        continue
+                    for mode in ("direct", "reverse"):
+                        c = Connection((an, ra), (bn, rb), mode)
+                        scores = []
+                        for pa, pb in pin_pairs(c, a, b):
+                            x, y = a.net_of.get((ra, pa)), b.net_of.get((rb, pb))
+                            if x is not None and y is not None and not (is_power(a.nets[x]) and is_power(b.nets[y])):
+                                scores.append(similar(a.nets[x], b.nets[y]))
+                        if len(scores) >= 3:
+                            score = sum(scores) / len(scores)
+                            if score >= 0.5:
+                                found.append({"a": f"{an}.{ra}", "b": f"{bn}.{rb}", "pins": mode, "score": round(score, 2),
+                                              "compared": len(scores), "a_value": a.value(ra), "b_value": b.value(rb)})
+    found.sort(key=lambda s: -s["score"])
+    chosen, used = [], set()
+    for s in found:  # each connector mates once: the best match wins
+        if s["a"] not in used and s["b"] not in used:
+            chosen.append(s)
+            used.update((s["a"], s["b"]))
+    return chosen
+
+
+# ------------------------------------------------------------------ command line
+def load_files(system: System, base: Path) -> dict[str, Board]:
+    boards = {}
+    for name, b in system.boards.items():
+        if not b.get("atlas"):
+            sys.exit(f"board {name}: the command line reads atlas files; give \"atlas\": \"file.html\"")
+        path = (base / b["atlas"]).resolve()
+        boards[name] = Board(name, read_atlas(path), str(path))
+    return boards
+
+
+def _print_trace(t: dict) -> None:
+    """The trace as a tree: each net under the net it was reached from, with the hop between."""
+    nets = t["nets"]
+    children: dict[int, list[int]] = defaultdict(list)
+    for i, n in enumerate(nets):
+        if n["from"]:
+            children[n["from"]["net"]].append(i)
+
+    def pins(n: dict) -> str:
+        listed = ", ".join(f"{p['ref']}.{p['pad']}" for p in n["pins"]) + (f" … +{n['more']} more" if n["more"] else "")
+        return f"   {listed}" if listed else ""
+
+    def hop(v: dict) -> str:
+        if v["kind"] == "connector":
+            f, to = v["from"], v["to"]
+            return f"{f['ref']}.{f['pad']} ⇄ {to['board']} {to['ref']}.{to['pad']}"
+        return f"through {v['ref']} {v['value']}".rstrip()
+
+    def walk(i: int, indent: str) -> None:
+        kids = children.get(i, [])
+        for k, c in enumerate(kids):
+            last = k == len(kids) - 1
+            n = nets[c]
+            print(f"{indent}{'└─' if last else '├─'} {hop(n['from']['via'])}")
+            print(f"{indent}{'   ' if last else '│  '}○ {n['board']}  {n['net']}{pins(n)}")
+            walk(c, indent + ("   " if last else "│  "))
+
+    first = nets[0]
+    print(f"● {first['board']}  {first['net']}{pins(first)}")
+    walk(0, "")
+
+
+def ranges(pins: list[str]) -> str:
+    """"1, 2, 3, 7, B4" -> "1–3, 7, B4"."""
+    out, run = [], []
+    for p in pins:
+        if p.isdigit() and run and int(p) == int(run[-1]) + 1:
+            run.append(p)
+            continue
+        if run:
+            out.append(run[0] if len(run) == 1 else f"{run[0]}–{run[-1]}")
+        run = [p] if p.isdigit() else []
+        if not p.isdigit():
+            out.append(p)
+    if run:
+        out.append(run[0] if len(run) == 1 else f"{run[0]}–{run[-1]}")
+    return ", ".join(out)
+
+
+def _print_issues(issues: list[dict]) -> None:
+    """The findings grouped by connection and kind, with their pins."""
+    groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for i in issues:
+        groups[(i["connection"], i["message"])].append(i)
+    for (conn, message), items in groups.items():
+        pins = [i["pins"].split(" ")[0] for i in items if i.get("pins")]
+        example = next((n for i in items for n in (i.get("a"), i.get("b")) if n), "")
+        print(f"{conn}: {message}" + (f", {len(pins)} pin{'s' if len(pins) != 1 else ''}: {ranges(pins)}"
+                                       f"  (e.g. {example})" if pins else ""))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="boardatlas-system", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("system", type=Path, help="system file (JSON); its atlas paths are relative to it")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    tr = sub.add_parser("trace", help="where a pin or net goes, across the boards")
+    tr.add_argument("start", help="BOARD:REFERENCE.PIN or BOARD:NET")
+    tr.add_argument("--json", action="store_true")
+    ck = sub.add_parser("check", help="pins of the connections worth a look (exit code 1 if any)")
+    ck.add_argument("--json", action="store_true")
+    sg = sub.add_parser("suggest", help="connectors that look mated, not yet in the file")
+    sg.add_argument("--json", action="store_true")
+    args = ap.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8")
+    try:
+        system = parse_system(json.loads(args.system.read_text(encoding="utf-8")))
+    except (ValueError, json.JSONDecodeError) as e:
+        sys.exit(f"{args.system}: {e}")
+    boards = load_files(system, args.system.parent)
+    if args.cmd == "suggest":
+        found = suggest(boards, system.connections)
+        if args.json:
+            print(json.dumps(found, indent=2))
+        for s in [] if args.json else found:
+            print(f"{s['a']:>14} ↔ {s['b']:<14} {s['pins']:8} {s['score']:.0%} of {s['compared']} signal pins agree")
+        return
+    joined = Joined(system, boards)
+    if args.cmd == "trace":
+        try:
+            t = joined.trace(args.start)
+        except ValueError as e:
+            sys.exit(str(e))
+        if args.json:
+            print(json.dumps(t, indent=2, ensure_ascii=False))
+        else:
+            _print_trace(t)
+        return
+    issues = joined.check()
+    if args.json:
+        print(json.dumps(issues, indent=2, ensure_ascii=False))
+    if not args.json:
+        _print_issues(issues)
+        print(f"{len(issues)} pin(s) worth a look" if issues else "the connections look fine")
+    sys.exit(1 if issues else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -12,6 +12,8 @@ the GitHub Action write; nothing about how they are made changes.
 - **Compare** any two versions of a project: the newer one opens with its **Changes** panel
   listing what changed since the older one (parts, connections, routing), as `--compare` does.
 - **Sign in with GitHub:** only members of one GitHub organisation get in.
+- **Systems:** several projects' boards joined by their connectors: trace a pin across the
+  boards and check the connections ([systems.md](systems.md)).
 
 ## How versions get there
 

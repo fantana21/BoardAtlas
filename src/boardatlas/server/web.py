@@ -18,10 +18,12 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from boardatlas import __version__
 from boardatlas.compare import compare, page_data, with_data
+from boardatlas.system import leaf, suggest
 
 from .config import Settings
 from .sources import Poller
 from .store import Store, Version
+from .systems import Systems
 
 GITHUB_WEB = os.environ.get("GITHUB_WEB", "https://github.com")
 OPEN = {"/healthz", "/login", "/auth/callback"}  # reachable without signing in
@@ -79,6 +81,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         raise SystemExit("BoardAtlas server cannot start:\n  " + "\n  ".join(problems))
     store = Store(s.data)
     poller = Poller(store, s)
+    systems = Systems(store)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -159,6 +162,14 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
     def project_page(project: str):
         return portal()
 
+    @app.get("/s/{slug}")
+    def system_page(slug: str):
+        return portal()
+
+    @app.get("/systems")
+    def systems_page():
+        return portal()
+
     @app.get("/api/me")
     def api_me(request: Request):
         return {"user": user(request), "auth": not s.no_auth}
@@ -188,6 +199,103 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
     def api_refresh():
         poller.poke()
         return {"ok": True}
+
+    # ------------------------------------------------------------- systems: boards joined by connectors
+    def _system(slug: str):
+        try:
+            return systems.get(slug)
+        except KeyError:
+            raise HTTPException(404, "No such system")
+
+    def _joined(slug: str):
+        try:
+            return systems.joined(_system(slug))
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+
+    def system_json(slug: str) -> dict:
+        system = _system(slug)
+        boards, versions = systems.resolve(system)
+        return {"slug": slug, "definition": system.to_json(), "boards": {
+            name: {"project": b["project"], "version": b.get("version") or "latest",
+                   "resolved": version_json(versions[name]) if versions.get(name) else None,
+                   "connectors": [[ref, n, boards[name].value(ref)] for ref, n in boards[name].connectors()]
+                   if name in boards else []}
+            for name, b in system.boards.items()}}
+
+    @app.get("/api/systems")
+    def api_systems():
+        return [{"slug": slug, "name": sy.name, "boards": sy.boards, "connections": len(sy.connections)}
+                for slug, sy in systems.list()]
+
+    @app.post("/api/systems")
+    async def api_system_create(request: Request):
+        try:
+            slug = systems.save(None, await request.json())
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        return system_json(slug)
+
+    @app.get("/api/systems/{slug}")
+    def api_system(slug: str):
+        return system_json(slug)
+
+    @app.put("/api/systems/{slug}")
+    async def api_system_save(slug: str, request: Request):
+        _system(slug)
+        try:
+            systems.save(slug, await request.json())
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        return system_json(slug)
+
+    @app.delete("/api/systems/{slug}")
+    def api_system_delete(slug: str):
+        _system(slug)
+        systems.delete(slug)
+        return {"ok": True}
+
+    @app.get("/api/systems/{slug}/suggest")
+    def api_system_suggest(slug: str):
+        system = _system(slug)
+        boards, _ = systems.resolve(system)
+        return suggest(boards, system.connections)
+
+    @app.get("/api/systems/{slug}/check")
+    def api_system_check(slug: str):
+        joined, _ = _joined(slug)
+        return joined.check()
+
+    @app.get("/api/systems/{slug}/trace")
+    def api_system_trace(slug: str, start: str):
+        joined, versions = _joined(slug)
+        try:
+            result = joined.trace(start)
+        except ValueError as e:
+            raise HTTPException(404, str(e))
+        return {**result, "versions": {n: v.id for n, v in versions.items() if v}}
+
+    @app.get("/api/systems/{slug}/find")
+    def api_system_find(slug: str, q: str = ""):
+        """Pins and nets to start a trace from, for the search box."""
+        joined, _ = _joined(slug)
+        q = q.strip()
+        if len(q) < 2:
+            return []
+        low, hits = q.lower(), []
+        for name, board in joined.boards.items():
+            for i, net in enumerate(board.nets):
+                if low in leaf(net).lower():
+                    hits.append({"start": f"{name}:{net}", "board": name, "label": net, "kind": "net",
+                                 "rank": 0 if leaf(net).lower() == low else 1 if leaf(net).lower().startswith(low) else 2})
+            if "." in q:
+                for (ref, pad), n in board.net_of.items():
+                    pin = f"{ref}.{pad}"
+                    if pin.lower().startswith(low):
+                        hits.append({"start": f"{name}:{pin}", "board": name, "label": pin, "kind": "pin",
+                                     "net": board.nets[n], "rank": 0 if pin.lower() == low else 1})
+        hits.sort(key=lambda h: (h["rank"], len(h["label"]), h["board"], h["label"]))
+        return hits[:25]
 
     @app.get("/api/render/{vid}")
     def api_render(vid: int):
