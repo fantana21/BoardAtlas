@@ -4,8 +4,9 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AddProject } from "./AddProject";
+import { BuildsPanel } from "./Builds";
 import { SystemPage, SystemsPage } from "./Systems";
-import { Link, primary, quiet, Skeleton, usePath } from "./ui";
+import { BackLink, Link, primary, quiet, Skeleton, usePath } from "./ui";
 import { usePref } from "../src/prefs";
 import {
   ago, api, compareUrl, openUrl, renderUrl, when, type Kind, type Me, type ProjectDetail, type ProjectSummary,
@@ -237,19 +238,20 @@ function ProjectsPage({ go, stamp, status, onAdded }: {
           <Link key={p.project} to={`/p/${p.project}`} go={go}
                 className="group flex flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white transition duration-200 hover:-translate-y-0.5 hover:border-zinc-300 hover:shadow-[0_12px_32px_-12px_rgb(0_0_0/0.18)] dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700 dark:hover:shadow-[0_12px_32px_-12px_rgb(0_0_0/0.7)]">
             <div className="relative aspect-[16/10] border-b border-zinc-100 bg-gradient-to-b from-zinc-50 to-zinc-100/60 dark:border-zinc-800 dark:from-zinc-900 dark:to-zinc-950">
-              <Render id={p.newest.id} className="absolute inset-0 size-full p-5 transition duration-300 group-hover:scale-[1.03]" />
+              {p.newest ? <Render id={p.newest.id} className="absolute inset-0 size-full p-5 transition duration-300 group-hover:scale-[1.03]" />
+                : <div className="absolute inset-0 grid place-items-center text-zinc-300 dark:text-zinc-700"><CircuitBoard size={36} strokeWidth={1.25} /></div>}
             </div>
             <div className="flex flex-1 flex-col p-4">
               <div className="flex items-start justify-between gap-3">
                 <h2 className="leading-snug font-medium tracking-tight">{p.title}</h2>
-                <VersionBadge v={p.release ?? p.newest} />
+                {(p.release ?? p.newest) && <VersionBadge v={(p.release ?? p.newest)!} />}
               </div>
               <p className="mt-0.5 truncate font-mono text-xs text-zinc-500">{p.project}</p>
               <div className="mt-auto flex items-center gap-1.5 pt-4 text-xs text-zinc-500">
                 <History size={13} />
                 {p.count} version{p.count === 1 ? "" : "s"}
                 <span className="text-zinc-300 dark:text-zinc-700">·</span>
-                <span title={when(p.newest.created)}>updated {ago(p.newest.created)}</span>
+                {p.newest ? <span title={when(p.newest.created)}>updated {ago(p.newest.created)}</span> : <span>watched, nothing fetched or built yet</span>}
               </div>
             </div>
           </Link>
@@ -287,7 +289,8 @@ function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => vo
   }, [name, stamp, bump]);
 
   const remove = async (v: Version) => {
-    if (!confirm(`Remove the uploaded version "${v.label}"? Its file is deleted from the server.`)) return;
+    if (!confirm(v.built ? `Remove the build "${v.label}"? Its atlas is deleted from the server; the commit is not built again by itself (Build now still can).`
+      : `Remove the uploaded version "${v.label}"? Its file is deleted from the server.`)) return;
     await api.removeVersion(v.id);
     if ((detail?.versions.length ?? 0) <= 1) go("/");
     else setBump((n) => n + 1);
@@ -312,9 +315,11 @@ function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => vo
   const latest = versions[0];
   return (
     <>
+      <BackLink to="/" go={go}>All boards</BackLink>
       <div className="flex flex-wrap items-center gap-5">
         <div className="relative size-20 shrink-0 overflow-hidden rounded-2xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-          <Render id={latest.id} className="absolute inset-0 size-full p-2" />
+          {latest ? <Render id={latest.id} className="absolute inset-0 size-full p-2" />
+            : <div className="absolute inset-0 grid place-items-center text-zinc-300 dark:text-zinc-700"><CircuitBoard size={28} strokeWidth={1.25} /></div>}
         </div>
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-2xl font-semibold tracking-tight">{detail.title}</h1>
@@ -329,10 +334,12 @@ function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => vo
           </p>
         </div>
         <button className={quiet} onClick={() => setUploading(!uploading)} title="Upload an atlas file as a new version"><Upload size={14} /> Upload version</button>
-        <a href={openUrl(latest.id)}
-           className="inline-flex h-9 items-center gap-2 rounded-lg bg-zinc-900 px-4 text-sm font-medium text-white shadow-sm transition hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200">
-          Open latest <ExternalLink size={14} />
-        </a>
+        {latest && (
+          <a href={openUrl(latest.id)}
+             className="inline-flex h-9 items-center gap-2 rounded-lg bg-zinc-900 px-4 text-sm font-medium text-white shadow-sm transition hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200">
+            Open latest <ExternalLink size={14} />
+          </a>
+        )}
       </div>
 
       {uploading && <AddProject go={go} project={detail.project} onClose={() => setUploading(false)} onAdded={() => {
@@ -374,8 +381,8 @@ function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => vo
                       <GitCompare size={14} /> Changes since {older.kind === "commit" ? older.sha.slice(0, 7) || older.label : older.label}
                     </a>
                   )}
-                  {v.uploaded && (
-                    <button title="Remove this uploaded version" onClick={() => remove(v)}
+                  {v.removable && (
+                    <button title={v.built ? "Remove this build" : "Remove this uploaded version"} onClick={() => remove(v)}
                             className="grid size-8 place-items-center rounded-lg text-zinc-400 opacity-0 transition group-hover:opacity-100 hover:bg-zinc-100 hover:text-red-600 focus:opacity-100 dark:hover:bg-zinc-800">
                       <Trash2 size={14} />
                     </button>
@@ -390,6 +397,12 @@ function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => vo
           );
         })}
       </ol>
+      {versions.length === 0 && (
+        <p className="rounded-2xl border border-dashed border-zinc-300 p-8 text-center text-sm text-zinc-500 dark:border-zinc-700">
+          No versions yet. They come from releases with a viewer file and from CI builds{detail.watched ? ", or the server builds them (below)" : ""}; or upload one.
+        </p>
+      )}
+      {detail.watched && <BuildsPanel repo={detail.watched.repo} onBuilt={() => setBump((n) => n + 1)} />}
     </>
   );
 }

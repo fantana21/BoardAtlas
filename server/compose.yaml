@@ -5,6 +5,7 @@ services:
     build:
       context: ..
       dockerfile: server/Dockerfile
+      target: ${BOARDATLAS_IMAGE:-server}  # kicad: also builds atlases itself (docs/server.md)
     env_file: .env
     ports:
       - "8000:8000"

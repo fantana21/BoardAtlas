@@ -14,6 +14,7 @@ from pathlib import Path
 
 import httpx
 
+from .builds import Builder, Recipes
 from .config import Settings
 from .store import Store
 
@@ -31,6 +32,36 @@ class GitHub:
         r = self.http.get(path, params=params)
         r.raise_for_status()
         return r.json()
+
+    def head(self, repo: str, branch: str) -> tuple[str, str] | None:
+        """(sha, time) of a branch's newest commit, or None if there is no such branch."""
+        r = self.http.get(f"/repos/{repo}/commits/{branch}")
+        if r.status_code in (404, 409, 422):
+            return None
+        r.raise_for_status()
+        j = r.json()
+        return j["sha"], j["commit"]["committer"]["date"]
+
+    def changed(self, repo: str, base: str, head: str) -> list[str] | None:
+        """The files changed between two commits, or None if GitHub cannot say (all of them)."""
+        r = self.http.get(f"/repos/{repo}/compare/{base}...{head}")
+        if r.status_code != 200:
+            return None
+        files = r.json().get("files") or []
+        return None if len(files) >= 300 else [f["filename"] for f in files]  # GitHub lists 300 at most
+
+    def tarball(self, repo: str, sha: str, dest: Path) -> None:
+        """The repository's files at a commit, as GitHub's source download (.tar.gz)."""
+        with self.http.stream("GET", f"/repos/{repo}/tarball/{sha}") as r:
+            r.raise_for_status()
+            with open(dest, "wb") as f:
+                for chunk in r.iter_bytes(1 << 20):
+                    f.write(chunk)
+
+    def files(self, repo: str, ref: str) -> list[str]:
+        """Every file's path at a branch or commit."""
+        j = self.json(f"/repos/{repo}/git/trees/{ref}", recursive="1")
+        return [t["path"] for t in j.get("tree", []) if t.get("type") == "blob"]
 
     def repo(self, name: str) -> str | None:
         """The repository's name as GitHub spells it, or None if the token cannot see it."""
@@ -171,6 +202,8 @@ class Poller:
         self.store, self.s = store, s
         self.repos = Repos(s, store.dir)
         self.gh = GitHub(s) if s.github_token else None
+        self.recipes = Recipes(store.dir)
+        self.builder = Builder(store, s, self.recipes, lambda: self.gh)
         self.last: dict = {"at": None, "added": 0, "errors": []}
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -178,10 +211,12 @@ class Poller:
 
     def start(self) -> None:
         self._thread.start()
+        self.builder.start()
 
     def stop(self) -> None:
         self._stop.set()
         self._wake.set()
+        self.builder.stop()
 
     def poke(self) -> None:
         """Fetch now instead of at the next interval."""
@@ -196,6 +231,11 @@ class Poller:
                 except Exception as e:  # one repository's trouble does not stop the others
                     errors.append(f"{repo}: {what.__name__}: {e}")
                     log.warning("%s: %s: %s", repo, what.__name__, e)
+            try:  # after the artifacts: a commit CI built already is not built again
+                self.builder.check(repo)
+            except Exception as e:
+                errors.append(f"{repo}: builds: {e}")
+                log.warning("%s: builds: %s", repo, e)
         self.last = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "added": added, "errors": errors}
         if added:
             log.info("%d new version(s)", added)

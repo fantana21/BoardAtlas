@@ -1,13 +1,14 @@
-import { ChevronDown, ChevronRight, GitCompare, X } from "lucide-react";
+import { Blend, ChevronDown, ChevronRight, GitCompare, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { selectBoardNet, selectParts, type Model, type Selection } from "./data";
 import { Chip } from "./ui";
 
 /** What changed since an earlier version of the design (written by boardatlas --compare). */
-export function ChangesPanel({ model, onSelect, onClose }: {
+export function ChangesPanel({ model, onSelect, onClose, onDiff }: {
   model: Model;
   onSelect: (s: Selection) => void;
   onClose: () => void;
+  onDiff?: () => void; // show the picture diff (comparison pages of the server)
 }) {
   const ch = model.data.changes!;
   const p = ch.parts, n = ch.nets;
@@ -44,6 +45,12 @@ export function ChangesPanel({ model, onSelect, onClose }: {
           <X size={16} />
         </button>
       </div>
+      {onDiff && (
+        <button onClick={onDiff}
+                className="mx-3 mt-2 flex items-center justify-center gap-2 rounded-md border border-zinc-300 py-1.5 text-xs font-medium text-zinc-700 hover:border-zinc-400 hover:text-zinc-900 dark:border-zinc-700 dark:text-zinc-300 dark:hover:text-zinc-100">
+          <Blend size={14} /> Picture diff of schematic and board
+        </button>
+      )}
       <div className="min-h-0 flex-1 overflow-auto px-2 py-1.5 text-xs">
         <Section title="Parts added" count={p.added.length}><Wrap>{p.added.map(part)}</Wrap></Section>
         <Section title="Parts removed" count={p.removed.length}><Wrap>{p.removed.map((r) => <span key={r} className="font-mono">{r}</span>)}</Wrap></Section>

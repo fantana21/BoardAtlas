@@ -13,14 +13,16 @@ export interface Version {
   title: string;
   atlas: string;
   size: number;
-  uploaded: boolean; // uploaded on the page (so it can be removed there)
+  uploaded: boolean; // uploaded on the page
+  built: boolean; // built by the server itself
+  removable: boolean; // an upload or a server build: can be removed on the page
 }
 
 export interface ProjectSummary {
   project: string;
   title: string;
   count: number;
-  newest: Version;
+  newest: Version | null; // null: a watched repository with nothing fetched or built yet
   release: Version | null;
 }
 
@@ -40,6 +42,7 @@ export interface ProjectDetail {
 
 export interface Sources {
   github: boolean; // the server has a token, so repositories can be added
+  build: true | string; // the server can build atlases itself, or why not
   branches: string[];
   suffix: string;
   artifact: string;
@@ -92,9 +95,49 @@ export const api = {
       method: "POST", body: file, headers: { "Content-Type": "text/html" },
     }),
   removeVersion: (id: number) => call<{ ok: boolean }>(`/api/versions/${id}`, { method: "DELETE" }),
+  build: (repo: string) => call<BuildInfo>(`/api/repos/${repo}/build`),
+  saveBuild: (repo: string, recipe: Recipe) => call<BuildInfo>(`/api/repos/${repo}/build`, json("PUT", recipe)),
+  buildNow: (repo: string, branch?: string) => call<Build>(`/api/repos/${repo}/build`, json("POST", branch ? { branch } : {})),
+  designs: (repo: string) => call<string[]>(`/api/repos/${repo}/designs`),
+  removeBuild: (id: number) => call<{ ok: boolean }>(`/api/builds/${id}`, { method: "DELETE" }),
 };
 
-export const renderUrl = (id: number) => `/api/render/${id}`;
+// ------------------------------------------------------------------ atlases built on the server
+export interface Recipe {
+  on: boolean;
+  design: string; // .kicad_pro, or an Altium .PrjPcb (converted first)
+  convert: string; // for Altium: a command that writes a KiCad project into $OUT
+  title: string;
+  branches: string[];
+  render: boolean;
+}
+
+export interface Build {
+  id: number;
+  repo: string;
+  branch: string;
+  sha: string;
+  created: string;
+  status: "queued" | "running" | "done" | "failed" | "skipped";
+  note: string;
+  queued: string;
+  started: string;
+  finished: string;
+  version: number | null;
+}
+
+export interface BuildInfo {
+  repo: string;
+  why_not: string; // "" when the server can build
+  recipe: Recipe;
+  branches: string[]; // the server's default branches
+  minutes: number;
+  builds: Build[]; // newest first
+}
+
+export const buildLogUrl = (id: number) => `/api/builds/${id}/log`;
+
+export const renderUrl = (id: number, side: "F" | "B" = "F") => `/api/render/${id}${side === "B" ? "?side=B" : ""}`;
 export const openUrl = (id: number) => `/v/${id}`;
 export const compareUrl = (older: number, newer: number) => `/compare?a=${older}&b=${newer}`;
 
@@ -119,7 +162,17 @@ export const when = (iso: string) =>
   new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 
 // ------------------------------------------------------------------ systems: boards joined by connectors
-export type PinMap = "direct" | "reverse" | Record<string, string>;
+export type Mapping = "direct" | "reverse" | "swap" | "reverse-swap";
+export type PinMap = Mapping | Record<string, string>;
+
+/** How two connectors' pins meet (src/boardatlas/system.py MAPPINGS) */
+export const MAPPINGS: { pins: Mapping; text: string; hint: string }[] = [
+  { pins: "direct", text: "Pin to pin", hint: "1→1" },
+  { pins: "reverse", text: "Turned around", hint: "1→N" },
+  { pins: "swap", text: "Mirrored, rows swap", hint: "1→2" },
+  { pins: "reverse-swap", text: "Mirrored, ends swap", hint: "1→N−1" },
+];
+export const mappingText = (m: string) => MAPPINGS.find((x) => x.pins === m)?.text ?? m;
 
 export interface SystemDefinition {
   name: string;
@@ -148,7 +201,7 @@ export interface SystemSummary {
 export interface Suggestion {
   a: string;
   b: string;
-  pins: "direct" | "reverse";
+  pins: Mapping;
   score: number;
   compared: number;
   a_value: string;
@@ -216,6 +269,37 @@ export interface PinTable {
   versions: Record<string, Version>;
 }
 
+/** A part as it lies on its board (mm): its pads are [number, x, y, w, h, shape, angle, net]. */
+export interface PartView {
+  board: string;
+  ref: string;
+  value: string;
+  side: "F" | "B";
+  x: number;
+  y: number;
+  rot: number;
+  box: [number, number, number, number];
+  bbox: [number, number, number, number] | null;
+  renders: ("F" | "B")[];
+  pads: [string, number, number, number, number, string, number, string | null][];
+}
+
+export interface Fit {
+  pins: Mapping;
+  score: number | null; // share of signal pins whose names agree
+  compared: number;
+  example: string; // "1→40"
+  rows: { a: string; a_net: string | null; b: string; b_net: string | null; agree: number | null }[];
+}
+
+export interface MateInfo {
+  a: PartView;
+  b: PartView;
+  versions: Record<string, number>;
+  fits: Fit[]; // best first
+  saved: string | null; // the mapping the system has for these two
+}
+
 const json = (method: string, body: unknown): RequestInit => ({
   method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 });
@@ -230,6 +314,10 @@ export const systemsApi = {
   check: (slug: string) => call<Issue[]>(`/api/systems/${slug}/check`),
   trace: (slug: string, start: string) => call<Trace>(`/api/systems/${slug}/trace?start=${encodeURIComponent(start)}`),
   find: (slug: string, q: string) => call<Found[]>(`/api/systems/${slug}/find?q=${encodeURIComponent(q)}`),
+  mate: (slug: string, a: string, b: string, at: Record<string, string> = {}) =>
+    call<MateInfo>(`/api/systems/${slug}/mate?` + new URLSearchParams({
+      a, b, at: Object.entries(at).map(([k, v]) => `${k}=${v}`).join(","),
+    })),
   /** at: some boards at other versions, e.g. {SENSOR: "v2"} */
   map: (slug: string, source: string, target: string, at: Record<string, string> = {}) =>
     call<PinTable>(`/api/systems/${slug}/map?` + new URLSearchParams({

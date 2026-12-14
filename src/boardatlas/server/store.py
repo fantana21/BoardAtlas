@@ -27,6 +27,21 @@ create table if not exists versions (
     atlas text not null default ''  -- the version label the atlas carries
 );
 create index if not exists versions_project on versions(project, created);
+create table if not exists builds (     -- atlases the server builds itself (builds.py)
+    id integer primary key,
+    repo text not null,
+    branch text not null,
+    sha text not null,
+    created text not null,      -- the commit's time
+    recipe text not null,       -- which build settings (recipe_key)
+    status text not null,       -- queued, running, done, failed, skipped, removed (kept: not built again)
+    note text not null default '',
+    queued text not null,
+    started text not null default '',
+    finished text not null default '',
+    version integer             -- the version it made
+);
+create index if not exists builds_repo on builds(repo, id);
 """
 
 
@@ -102,6 +117,54 @@ class Store:
             self._db.commit()
             if not self._db.execute("select 1 from versions where file = ?", (row["file"],)).fetchone():
                 (self.dir / row["file"]).unlink(missing_ok=True)
+
+    # ------------------------------------------------------------ builds (builds.py)
+    def _builds(self, sql: str, *args) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._db.execute(sql, args).fetchall()]
+
+    def build_add(self, repo: str, branch: str, sha: str, created: str, recipe: str, status: str = "queued",
+                  note: str = "") -> int:
+        with self._lock:
+            cur = self._db.execute(
+                "insert into builds (repo, branch, sha, created, recipe, status, note, queued) values (?,?,?,?,?,?,?,?)",
+                (repo, branch, sha, created or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), recipe, status, note,
+                 time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
+            self._db.commit()
+            return cur.lastrowid
+
+    def build_set(self, bid: int, **fields) -> None:
+        with self._lock:
+            self._db.execute(f"update builds set {', '.join(f'{k} = ?' for k in fields)} where id = ?",
+                             (*fields.values(), bid))
+            self._db.commit()
+
+    def build_get(self, bid: int) -> dict | None:
+        rows = self._builds("select * from builds where id = ?", bid)
+        return rows[0] if rows else None
+
+    def builds(self, repo: str | None = None, status: str | None = None, limit: int = 30) -> list[dict]:
+        """Newest first; without a status, those removed on the page are left out."""
+        where = [w for w, v in (("repo = ? collate nocase", repo), ("status = ?", status)) if v is not None]
+        args = [v for v in (repo, status) if v is not None]
+        if status is None:
+            where.append("status != 'removed'")
+        return self._builds("select * from builds" + (" where " + " and ".join(where) if where else "")
+                            + " order by id desc limit ?", *args, limit)
+
+    def build_next(self) -> dict | None:
+        rows = self._builds("select * from builds where status = 'queued' order by id limit 1")
+        return rows[0] if rows else None
+
+    def build_seen(self, repo: str, sha: str, recipe: str) -> bool:
+        """Built, building, waiting, failed or skipped already with these settings."""
+        return bool(self._builds("select id from builds where repo = ? collate nocase and sha = ? and recipe = ? limit 1",
+                                 repo, sha, recipe))
+
+    def build_last(self, repo: str, branch: str) -> dict | None:
+        rows = self._builds("select * from builds where repo = ? collate nocase and branch = ? and status = 'done'"
+                            " order by id desc limit 1", repo, branch)
+        return rows[0] if rows else None
 
     def projects(self) -> list[tuple[str, int, Version]]:
         """(project, number of versions, newest version), by project name."""

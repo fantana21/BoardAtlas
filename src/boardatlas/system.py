@@ -11,6 +11,7 @@ file says, so a system file states it:
       "connections": [
         {"a": "MAIN.J3", "b": "SENSOR.J1"},                         # pin n to pin n
         {"a": "MAIN.J4", "b": "SENSOR.J2", "pins": "reverse"},      # pin n to pin N+1-n
+        {"a": "MAIN.J6", "b": "SENSOR.J4", "pins": "swap"},         # rows swapped: 1-2, 3-4
         {"a": "MAIN.J5", "b": "SENSOR.P1", "pins": {"1": "3"}}      # pin by pin
       ],
       "through": ["R", "FB", "L"]     # two-pad parts a trace goes through (reference prefixes)
@@ -19,6 +20,9 @@ file says, so a system file states it:
     boardatlas-system SYSTEM.json trace MAIN:U1.A7       # a pin, or MAIN:NET_NAME
     boardatlas-system SYSTEM.json check
     boardatlas-system SYSTEM.json suggest
+    boardatlas-system SYSTEM.json mate MAIN.J3 SENSOR.J1  # which mapping fits, pin by pin
+    boardatlas-system SYSTEM.json pins > pins.csv          # every connection, pin by pin
+    boardatlas-system SYSTEM.json map SENSOR:U1 MAIN:U5
 """
 from __future__ import annotations
 
@@ -166,9 +170,9 @@ def parse_system(obj: object) -> System:
         if not isinstance(c, dict):
             raise ValueError(f"{c!r}: a connection is {{\"a\": ..., \"b\": ...}}")
         pins = c.get("pins", "direct")
-        if not (pins in ("direct", "reverse") or (isinstance(pins, dict) and all(
+        if not (pins in MAPPINGS or (isinstance(pins, dict) and all(
                 isinstance(k, str) and isinstance(v, str) for k, v in pins.items()))):
-            raise ValueError(f"{c.get('a')} ↔ {c.get('b')}: \"pins\" is \"direct\", \"reverse\" or {{pin: pin}}")
+            raise ValueError(f"{c.get('a')} ↔ {c.get('b')}: \"pins\" is one of {', '.join(MAPPINGS)} or {{pin: pin}}")
         connections.append(Connection(_end(c.get("a"), boards), _end(c.get("b"), boards), pins))
     through = obj.get("through", DEFAULT_THROUGH)
     if not isinstance(through, list) or not all(isinstance(t, str) for t in through):
@@ -176,16 +180,92 @@ def parse_system(obj: object) -> System:
     return System(str(obj.get("name") or "System"), boards, connections, [t.upper() for t in through])
 
 
+# How two connectors' pins meet. For a connector with two rows (pins 1, 3, 5, ... in one, 2, 4,
+# 6, ... in the other) these are the four ways a rectangle can lie on another: as it is, turned
+# half around, mirrored across its length (the rows swap) and mirrored across its width. For a
+# cable: straight, or turned around.
+MAPPINGS = ("direct", "reverse", "swap", "reverse-swap")
+
+
+def mapped(mode: str, n: int, top: int) -> int:
+    """Pin n of N=top, met by the other connector's pin under a mapping."""
+    if mode in ("reverse", "reverse-swap"):
+        n = top + 1 - n  # 1 -> N
+    if mode in ("swap", "reverse-swap"):
+        n = n + 1 if n % 2 else n - 1  # 1 <-> 2, 3 <-> 4
+    return n
+
+
 def pin_pairs(c: Connection, a: Board, b: Board) -> list[tuple[str, str]]:
     """Which pin of connector a meets which pin of connector b."""
-    pa, pb = a.pads(c.a[1]), set(b.pads(c.b[1]))
+    pa, pb = list(dict.fromkeys(a.pads(c.a[1]))), set(b.pads(c.b[1]))
     if isinstance(c.pins, dict):
         return [(x, y) for x, y in c.pins.items()]
-    if c.pins == "reverse":
-        numbered = [int(p) for p in pa if p.isdigit()]
-        top = max(numbered, default=0)
-        return [(str(n), str(top + 1 - n)) for n in sorted(numbered) if str(top + 1 - n) in pb]
-    return [(p, p) for p in pa if p in pb]
+    if c.pins == "direct":
+        return [(p, p) for p in pa if p and p in pb]  # unnumbered pads (mounting, shield) meet nothing
+    numbered = sorted({int(p) for p in pa if p.isdigit()})
+    top = max(numbered, default=0)
+    return [(str(n), str(mapped(c.pins, n, top))) for n in numbered if str(mapped(c.pins, n, top)) in pb]
+
+
+def mate(a: Board, ra: str, b: Board, rb: str) -> list[dict]:
+    """How well each mapping fits two connectors, best first: for each, the pins that meet and
+    whether their net names agree (1 the same, 0 nothing alike), and the share of signal pins
+    that agree (supplies and grounds are listed, not counted)."""
+    out = []
+    for mode in MAPPINGS:
+        rows, scores = [], []
+        for pa, pb in pin_pairs(Connection((a.name, ra), (b.name, rb), mode), a, b):
+            x, y = a.net_of.get((ra, pa)), b.net_of.get((rb, pb))
+            na, nb = (a.nets[x] if x is not None else None), (b.nets[y] if y is not None else None)
+            agree = None
+            if na and nb:
+                power = is_power(na) and is_power(nb)
+                agree = round(1.0 if power and leaf(na).upper() == leaf(nb).upper() else similar(na, nb), 2)
+                if not power:
+                    scores.append(agree)
+            rows.append({"a": pa, "a_net": na, "b": pb, "b_net": nb, "agree": agree})
+        one = next((r["b"] for r in rows if r["a"] == "1"), None)
+        out.append({"pins": mode, "score": round(sum(scores) / len(scores), 2) if scores else None,
+                    "compared": len(scores), "example": f"1→{one}" if one else "", "rows": rows})
+    return sorted(out, key=lambda m: (-(m["score"] or 0), MAPPINGS.index(m["pins"])))
+
+
+PIN_COLUMNS = ["connection", "mapping", "board A", "connector A", "pin A", "net A",
+               "board B", "connector B", "pin B", "net B", "names agree"]
+
+
+def connection_pins(system: System, boards: dict[str, Board]) -> list[list[str]]:
+    """Every connection's pins, as table rows (PIN_COLUMNS): which pin meets which, the nets on
+    both sides, and whether their names agree (yes, no, or empty for supplies and open pins)."""
+    out = []
+    for c in system.connections:
+        if c.a[0] not in boards or c.b[0] not in boards:
+            continue
+        a, b = boards[c.a[0]], boards[c.b[0]]
+        if c.a[1] not in a.fps or c.b[1] not in b.fps:
+            continue
+        mapping = c.pins if isinstance(c.pins, str) else "pin list"
+        for pa, pb in pin_pairs(c, a, b):
+            x, y = a.net_of.get((c.a[1], pa)), b.net_of.get((c.b[1], pb))
+            na, nb = (a.nets[x] if x is not None else ""), (b.nets[y] if y is not None else "")
+            agree = ""
+            if na and nb and not (is_power(na) and is_power(nb)):
+                agree = "yes" if similar(na, nb) >= 0.5 else "no"
+            elif na and nb:
+                agree = "yes" if leaf(na).upper() == leaf(nb).upper() else "no"
+            out.append([c.label, mapping, c.a[0], c.a[1], pa, na, c.b[0], c.b[1], pb, nb, agree])
+    return out
+
+
+def footprint_view(board: Board, ref: str) -> dict:
+    """A part as drawn on its board, for a picture of it: where it is, its pads with their nets."""
+    f = board.fps[ref]
+    return {"board": board.name, "ref": ref, "value": board.value(ref), "side": f["side"], "x": f["x"], "y": f["y"],
+            "rot": f["rot"], "box": f["box"], "bbox": board.data["board"].get("bbox"),
+            "renders": sorted((board.data["board"].get("renders") or {}).keys()),
+            # number, x, y, w, h, shape, angle, net (board mm)
+            "pads": [[p[1], p[3], p[4], p[5], p[6], p[2], p[7], board.nets[p[0]] if p[0] >= 0 else None] for p in f["pads"]]}
 
 
 # ------------------------------------------------------------------ boards, joined
@@ -370,7 +450,7 @@ class Joined:
 
 def suggest(boards: dict[str, Board], known: list[Connection] | None = None) -> list[dict]:
     """Connectors on different boards that look mated: the same number of pins, and signal names
-    that agree pin by pin (straight through, or turned around)."""
+    that agree pin by pin (under the mapping that fits best, see MAPPINGS)."""
     taken = {(c.a[0], c.a[1]) for c in known or []} | {(c.b[0], c.b[1]) for c in known or []}
     found = []
     names = sorted(boards)
@@ -381,7 +461,7 @@ def suggest(boards: dict[str, Board], known: list[Connection] | None = None) -> 
                 for rb, nb in b.connectors():
                     if na != nb or (an, ra) in taken or (bn, rb) in taken:
                         continue
-                    for mode in ("direct", "reverse"):
+                    for mode in MAPPINGS:
                         c = Connection((an, ra), (bn, rb), mode)
                         scores = []
                         for pa, pb in pin_pairs(c, a, b):
@@ -393,7 +473,7 @@ def suggest(boards: dict[str, Board], known: list[Connection] | None = None) -> 
                             if score >= 0.5:
                                 found.append({"a": f"{an}.{ra}", "b": f"{bn}.{rb}", "pins": mode, "score": round(score, 2),
                                               "compared": len(scores), "a_value": a.value(ra), "b_value": b.value(rb)})
-    found.sort(key=lambda s: -s["score"])
+    found.sort(key=lambda s: (-s["score"], MAPPINGS.index(s["pins"])))  # a tie: the plainer mapping
     chosen, used = [], set()
     for s in found:  # each connector mates once: the best match wins
         if s["a"] not in used and s["b"] not in used:
@@ -489,6 +569,11 @@ def main() -> None:
     mp.add_argument("target", help="BOARD:REFERENCE, e.g. MAIN:U5")
     mp.add_argument("--all", action="store_true", help="also supplies and pins that end elsewhere")
     mp.add_argument("--csv", action="store_true", help="as CSV")
+    pn = sub.add_parser("pins", help="every connection's pins as CSV: which pin meets which, the nets on both sides")
+    mt = sub.add_parser("mate", help="how two connectors' pins meet under each mapping, and which fits best")
+    mt.add_argument("a", help="BOARD.REFERENCE, e.g. MAIN.J3")
+    mt.add_argument("b", help="BOARD.REFERENCE, e.g. SENSOR.J1")
+    mt.add_argument("--pins", choices=MAPPINGS, help="list the pins under this mapping (default: the best)")
     sg = sub.add_parser("suggest", help="connectors that look mated, not yet in the file")
     sg.add_argument("--json", action="store_true")
     args = ap.parse_args()
@@ -506,6 +591,29 @@ def main() -> None:
             print(f"{s['a']:>14} ↔ {s['b']:<14} {s['pins']:8} {s['score']:.0%} of {s['compared']} signal pins agree")
         return
     joined = Joined(system, boards)
+    if args.cmd == "pins":
+        import csv
+        w = csv.writer(sys.stdout)
+        w.writerow(PIN_COLUMNS)
+        w.writerows(connection_pins(system, boards))
+        return
+    if args.cmd == "mate":
+        ends = []
+        for spec in (args.a, args.b):
+            name, _, ref = spec.partition(".")
+            if name not in boards or ref not in boards[name].fps:
+                sys.exit(f"{spec}: no such part (BOARD.REFERENCE)")
+            ends.append((boards[name], ref))
+        fits = mate(ends[0][0], ends[0][1], ends[1][0], ends[1][1])
+        for m in fits:
+            score = f"{m['score']:.0%} of {m['compared']} signals agree" if m["score"] is not None else "no signals to compare"
+            print(f"{m['pins']:<13} {m['example']:<8} {score}")
+        shown = next((m for m in fits if m["pins"] == args.pins), fits[0])
+        print(f"\n{args.a} ⇄ {args.b}, {shown['pins']}:")
+        for r in shown["rows"]:
+            mark = "  " if r["agree"] is None else "✓ " if r["agree"] >= 0.5 else "✗ "
+            print(f"  {mark}{r['a']:>4} {r['a_net'] or '-':<30} ⇄ {r['b']:>4} {r['b_net'] or '-'}")
+        return
     if args.cmd == "map":
         try:
             table = joined.pin_table(args.source, args.target)

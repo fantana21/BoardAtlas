@@ -36,6 +36,36 @@ def with_data(page: str, data: dict) -> str:
     return page[:m.start(1)] + packed.decode("ascii") + page[m.end(1):]
 
 
+TEMPLATE = Path(__file__).resolve().parent / "template" / "index.html"
+PLACEHOLDER = "<!--KV_DATA-->"
+
+
+def _payload(page: str) -> str:
+    """The script of an atlas page that carries its data, drawings and pictures."""
+    start = page.find("<script>window.KV_DATA=")
+    end = page.find("</script>", start)
+    if start < 0 or end < 0:
+        raise ValueError("not a BoardAtlas page")
+    return page[start:end + len("</script>")]
+
+
+def diff_page(new_page: str, old_page: str, data: dict, old_label: str, new_label: str = "") -> str:
+    """A comparison as one page, on this package's viewer (whatever viewer the atlases carry): the
+    newer atlas with `data` (its design data, with "changes"), plus the older atlas's drawings, so
+    the viewer can overlay the two versions' schematic sheets and board sides (window.KV_OLD)."""
+    old = page_data(old_page) or {}
+    m = re.search(r"window\.KV_SVGS=(\[.*?\]);window\.KV_IMGS=", old_page, re.S)
+    sheets = [{k: s.get(k) for k in ("name", "file", "path", "page", "w", "h", "svg", "symbols")}
+              for s in old.get("schematic", {}).get("sheets", [])]
+    board = old.get("board", {})
+    old_part = {"label": old_label, "newer": new_label or data.get("version", ""), "sheets": sheets, "board": {"bbox": board.get("bbox"), "sides": board.get("sides")},
+                "footprints": [[f["ref"], f["side"], f["box"]] for f in board.get("footprints", [])]}
+    script = ("<script>window.KV_OLD=" + json.dumps(old_part, separators=(",", ":")).replace("</", "<\\/")[:-1]
+              + ',"svgs":' + (m.group(1) if m else "[]") + "};</script>")
+    page = TEMPLATE.read_text(encoding="utf-8").replace(PLACEHOLDER, _payload(new_page) + script, 1)
+    return with_data(page, data)
+
+
 def read_atlas(path: Path) -> dict:
     """The design data inside an atlas page written by boardatlas."""
     data = page_data(path.read_text(encoding="utf-8"))

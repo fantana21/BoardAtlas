@@ -1,3 +1,4 @@
+import { ArrowLeft } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 // ------------------------------------------------------------------ routing: "/" and "/p/<owner>/<name>"
@@ -28,6 +29,15 @@ export function Link({ to, go, className, children, title }: {
     }}>
       {children}
     </a>
+  );
+}
+
+/** Back to the list a page belongs to. */
+export function BackLink({ to, go, children }: { to: string; go: (to: string) => void; children: ReactNode }) {
+  return (
+    <Link to={to} go={go} className="mb-5 inline-flex items-center gap-1.5 rounded-md text-sm text-zinc-500 transition hover:text-zinc-900 dark:hover:text-zinc-100">
+      <ArrowLeft size={15} /> {children}
+    </Link>
   );
 }
 

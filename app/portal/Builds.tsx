@@ -1,0 +1,205 @@
+import { CheckCircle2, ChevronDown, CircleDashed, FileText, Hammer, Loader2, Play, Settings2, SkipForward, Trash2, XCircle } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ago, api, buildLogUrl, openUrl, when, type Build, type BuildInfo, type Recipe } from "./api";
+import { card, field, primary, quiet } from "./ui";
+
+const message = (e: unknown) => String(e instanceof Error ? e.message : e);
+const isAltium = (design: string) => /\.prjpcb$/i.test(design);
+
+const STATUS: Record<Build["status"], { icon: ReactNode; text: string; cls: string }> = {
+  queued: { icon: <CircleDashed size={14} />, text: "waiting", cls: "text-zinc-500" },
+  running: { icon: <Loader2 size={14} className="animate-spin" />, text: "building", cls: "text-sky-600 dark:text-sky-400" },
+  done: { icon: <CheckCircle2 size={14} />, text: "built", cls: "text-emerald-600 dark:text-emerald-400" },
+  failed: { icon: <XCircle size={14} />, text: "failed", cls: "text-red-600 dark:text-red-400" },
+  skipped: { icon: <SkipForward size={14} />, text: "skipped", cls: "text-zinc-400" },
+};
+
+function took(b: Build): string {
+  if (!b.started) return "";
+  const end = b.finished ? Date.parse(b.finished) : Date.now();
+  const s = Math.max(0, Math.round((end - Date.parse(b.started)) / 1000));
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+
+/** A watched repository's atlases built by the server itself: the settings and the latest builds.
+ *  onBuilt: a build finished, so the versions above may have a new one. */
+export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => void }) {
+  const [info, setInfo] = useState<BuildInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const busy = useRef<Set<number>>(new Set());
+
+  const load = () => api.build(repo).then((i) => {
+    // a build that was waiting or running before and is done now: there is a new version
+    const finished = i.builds.some((b) => busy.current.has(b.id) && b.status === "done");
+    busy.current = new Set(i.builds.filter((b) => b.status === "queued" || b.status === "running").map((b) => b.id));
+    if (finished) onBuilt();
+    setInfo(i);
+  }, (e) => setError(message(e)));
+  useEffect(() => {
+    load();
+  }, [repo]); // eslint-disable-line react-hooks/exhaustive-deps
+  const active = info?.builds.some((b) => b.status === "queued" || b.status === "running");
+  useEffect(() => {
+    if (!active) return;
+    const t = setInterval(load, 4000);
+    return () => clearInterval(t);
+  }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!info) return error ? <p className="mt-10 text-sm text-red-600">{error}</p> : null;
+  const r = info.recipe;
+  const ready = !!r.design;
+  const save = async (next: Recipe) => {
+    setError(null);
+    try {
+      setInfo(await api.saveBuild(repo, next));
+      setEditing(false);
+    } catch (e) {
+      setError(message(e));
+    }
+  };
+  const remove = async (b: Build) => {
+    if (b.version && !confirm(`Remove the build of ${b.branch} ${b.sha.slice(0, 7)} and the version it made? It is not built again by itself.`)) return;
+    setError(null);
+    try {
+      await api.removeBuild(b.id);
+      await load();
+      if (b.version) onBuilt();
+    } catch (e) {
+      setError(message(e));
+    }
+  };
+  const now = async () => {
+    setError(null);
+    try {
+      await api.buildNow(repo);
+      await load();
+    } catch (e) {
+      setError(message(e));
+    }
+  };
+
+  return (
+    <section className="mt-10">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <Hammer size={15} className="text-zinc-400" />
+        <h2 className="text-sm font-semibold">Built on this server</h2>
+        <span className="text-xs text-zinc-500">
+          {r.on ? `each new commit on ${(r.branches.length ? r.branches : info.branches).join(", ")} that changes the design` : "off"}
+        </span>
+        <div className="ml-auto flex items-center gap-2">
+          {ready && !info.why_not && (
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={r.on} onChange={(e) => save({ ...r, on: e.target.checked })} className="size-4 accent-zinc-900" />
+              Build new commits
+            </label>
+          )}
+          {ready && <button className={quiet} onClick={() => setEditing(!editing)}><Settings2 size={14} /> Settings</button>}
+          <button className={primary} disabled={!ready || !!info.why_not} onClick={now} title="Build the newest commit now"><Play size={14} /> Build now</button>
+        </div>
+      </div>
+      {info.why_not && <p className="mb-3 rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">{info.why_not}</p>}
+      {error && <p className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
+      {(editing || !ready) && <RecipeForm repo={repo} recipe={r} defaults={info.branches} minutes={info.minutes}
+                                          onSave={save} onCancel={ready ? () => setEditing(false) : undefined} />}
+      {info.builds.length > 0 && (
+        <ul className={`${card} divide-y divide-zinc-100 dark:divide-zinc-800`}>
+          {info.builds.map((b) => {
+            const st = STATUS[b.status];
+            return (
+              <li key={b.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm">
+                <span className={`flex w-24 items-center gap-1.5 font-medium ${st.cls}`}>{st.icon}{st.text}</span>
+                <span className="font-mono text-[13px]">{b.branch} <span className="text-zinc-500">{b.sha.slice(0, 7)}</span></span>
+                {b.note && <span className={`min-w-0 truncate text-xs ${b.status === "failed" ? "text-red-600 dark:text-red-400" : "text-zinc-500"}`} title={b.note}>{b.note}</span>}
+                <span className="ml-auto flex items-center gap-3 text-xs text-zinc-500">
+                  {took(b) && <span>{took(b)}</span>}
+                  <span title={when(b.queued)}>{ago(b.queued)}</span>
+                  {b.status !== "skipped" && (
+                    <a href={buildLogUrl(b.id)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:text-zinc-900 dark:hover:text-zinc-100"><FileText size={12} /> Log</a>
+                  )}
+                  {b.version && <a href={openUrl(b.version)} className="font-medium text-zinc-900 hover:underline dark:text-zinc-100">Open</a>}
+                  {b.status !== "running" && (
+                    <button title={b.status === "queued" ? "Call this build off" : b.version ? "Remove this build and the version it made" : "Remove from the list"}
+                            onClick={() => remove(b)} className="grid size-6 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:bg-zinc-800">
+                      <Trash2 size={13} />
+                    </button>
+                  )}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {ready && info.builds.length === 0 && !info.why_not && (
+        <p className="text-sm text-zinc-500">No builds yet. <b className="font-medium">Build now</b> builds the newest commit; with <b className="font-medium">Build new commits</b> on, each new one is built by itself.</p>
+      )}
+    </section>
+  );
+}
+
+function RecipeForm({ repo, recipe, defaults, minutes, onSave, onCancel }: {
+  repo: string; recipe: Recipe; defaults: string[]; minutes: number; onSave: (r: Recipe) => void; onCancel?: () => void;
+}) {
+  const [r, setR] = useState<Recipe>(recipe);
+  const [designs, setDesigns] = useState<string[] | null>(null);
+  const [looked, setLooked] = useState<string | null>(null);
+  useEffect(() => {
+    api.designs(repo).then((d) => {
+      setDesigns(d);
+      if (!recipe.design && d.length) setR((x) => ({ ...x, design: d.find((f) => f.endsWith(".kicad_pro")) ?? d[0] }));
+    }, (e) => {
+      setDesigns([]);
+      setLooked(message(e));
+    });
+  }, [repo, recipe.design]);
+  const altium = isAltium(r.design);
+  const label = (text: string, help: ReactNode, child: ReactNode) => (
+    <label className="grid gap-1.5 sm:grid-cols-[10rem_1fr] sm:items-start">
+      <span className="pt-2 text-sm font-medium">{text}</span>
+      <span className="min-w-0">{child}{help && <span className="mt-1 block text-xs text-zinc-500">{help}</span>}</span>
+    </label>
+  );
+
+  return (
+    <div className={`${card} mb-3 grid gap-4 p-5`}>
+      {!recipe.design && (
+        <p className="text-sm text-zinc-500">
+          The server can build this repository's atlases itself, from its commits: no release and no GitHub Actions needed.
+          Say which design to build.
+        </p>
+      )}
+      {label("Design", looked ?? (designs && designs.length === 0 ? "No .kicad_pro or .PrjPcb found on the default branch." : "A KiCad project, or an Altium project that a command of the repository converts first."),
+        designs && designs.length > 0 ? (
+          <span className="relative block">
+            <select value={r.design} onChange={(e) => setR({ ...r, design: e.target.value })} className={`${field} w-full appearance-none pr-8 font-mono`}>
+              {!designs.includes(r.design) && r.design && <option value={r.design}>{r.design}</option>}
+              {designs.map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
+            <ChevronDown size={14} className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-zinc-400" />
+          </span>
+        ) : (
+          <input value={r.design} onChange={(e) => setR({ ...r, design: e.target.value })} placeholder={designs ? "path/to/board.kicad_pro" : "Looking…"}
+                 className={`${field} w-full font-mono`} />
+        ))}
+      {altium && label("Convert with",
+        <>Runs in the repository's folder, in bash, with a virtual display for KiCad's schematic importer. <code>$DESIGN</code> is the Altium project; write the KiCad project into <code>$OUT</code>.</>,
+        <input value={r.convert} onChange={(e) => setR({ ...r, convert: e.target.value })}
+               placeholder='python3 scripts/convert.py "$DESIGN" --out "$OUT"' className={`${field} w-full font-mono`} />)}
+      {label("Title", "Shown in the atlas; empty: the title of the versions before.",
+        <input value={r.title} onChange={(e) => setR({ ...r, title: e.target.value })} placeholder="e.g. Sensor board" className={`${field} w-full`} />)}
+      {label("Branches", `Whose newest commits are built; empty: ${defaults.join(", ")}.`,
+        <input value={r.branches.join(", ")} onChange={(e) => setR({ ...r, branches: e.target.value.split(",").map((b) => b.trim()).filter(Boolean) })}
+               placeholder={defaults.join(", ")} className={`${field} w-full font-mono`} />)}
+      {label("Pictures", `KiCad's ray-traced pictures of both sides take a few minutes per build (at most ${minutes} minutes per build).`,
+        <span className="flex h-9 items-center gap-2 text-sm">
+          <input type="checkbox" checked={r.render} onChange={(e) => setR({ ...r, render: e.target.checked })} className="size-4 accent-zinc-900" /> Include them
+        </span>)}
+      <div className="flex justify-end gap-2">
+        {onCancel && <button className={quiet} onClick={onCancel}>Cancel</button>}
+        <button className={primary} disabled={!r.design || (altium && !r.convert.trim())} onClick={() => onSave({ ...r, on: recipe.design ? r.on : true })}>
+          {recipe.design ? "Save" : "Save and build new commits"}
+        </button>
+      </div>
+    </div>
+  );
+}

@@ -1,10 +1,11 @@
-import { Check, Columns2, CircuitBoard, GitCompare, Link, ListChecks, Loader2, Moon, Rows2, ScanSearch, ShieldAlert, Sun, Tag } from "lucide-react";
+import { Blend, Check, Columns2, CircuitBoard, GitCompare, Link, ListChecks, Loader2, Moon, Rows2, ScanSearch, ShieldAlert, Sun, Tag } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePref } from "./prefs";
 import { BoardPane, type BoardLook, type BoardMode } from "./BoardPane";
 import { BomPanel } from "./BomPanel";
 import { ChangesPanel } from "./ChangesPanel";
 import { ChecksPanel } from "./ChecksPanel";
+import { canDiff, DiffView } from "./DiffView";
 import { linkHash, loadModel, parseLink, type Marker, type Model, type Selection } from "./data";
 import { Inspector } from "./Inspector";
 import { SchematicPane } from "./SchematicPane";
@@ -34,6 +35,7 @@ export function App() {
   const [copied, setCopied] = useState(false);
   const [dock, setDock] = useState<"checks" | "changes" | null>(null); // the panel beside the views
   const [marker, setMarker] = useState<Marker | null>(null); // a check's finding being shown
+  const [diff, setDiff] = useState(false); // the picture diff of a comparison, over the views
 
   useEffect(() => {
     if (typeof DecompressionStream === "undefined") {
@@ -163,6 +165,11 @@ export function App() {
               <GitCompare size={15} />
             </IconButton>
           )}
+          {d.changes && canDiff() && (
+            <IconButton title={`Picture diff: the schematic and board of ${window.KV_OLD!.label} and this version overlaid`} active={diff} onClick={() => setDiff(!diff)}>
+              <Blend size={15} />
+            </IconButton>
+          )}
           <IconButton title="Bill of materials" active={bom} onClick={() => {
             setBom(!bom);
             setDock(null);
@@ -189,6 +196,7 @@ export function App() {
                                 autoZoom={autoZoom} rotation={rotation} onRotate={() => setRotation((rotation + 90) % 360)}
                                 vector={pcbVector} onToggleVector={() => setPcbVector(!pcbVector)}
                                 look={boardLook} onLook={setBoardLook} />} />
+          {diff && <DiffView model={model} dark={dark} onClose={() => setDiff(false)} />}
           {bom && (
             <div className="absolute inset-y-0 right-0 z-30">
               <BomPanel model={model} selection={selection} onSelect={select} onClose={() => setBom(false)} />
@@ -202,7 +210,10 @@ export function App() {
             setMarker(null);
           }} />
         )}
-        {dock === "changes" && d.changes && <ChangesPanel model={model} onSelect={select} onClose={() => setDock(null)} />}
+        {dock === "changes" && d.changes && <ChangesPanel model={model} onSelect={(s) => {
+          setDiff(false);
+          select(s);
+        }} onClose={() => setDock(null)} onDiff={canDiff() ? () => setDiff(true) : undefined} />}
       </main>
 
       <footer className="flex h-7 shrink-0 items-center gap-4 border-t border-zinc-200 bg-white px-4 text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">

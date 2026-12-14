@@ -133,16 +133,20 @@ private repository, not on a public page.
 For a product made of several boards, a small file says which connectors mate (BoardAtlas
 suggests them); `boardatlas-system` then traces a signal from one board to the next (through
 connectors, cables and series resistors) and checks the connections: pins used on one side
-only, swapped differential pairs, a supply meeting a signal. The server does the same in the
+only, swapped differential pairs, a supply meeting a signal. It finds which pin mapping fits a pair of
+connectors (straight, turned around, mirrored) and lists every sensor pin with the FPGA ball it
+lands on. The server does the same in the
 browser. See [docs/systems.md](docs/systems.md).
 
 ## Server (optional)
 
 Every version of every project's atlas in one place inside your network: open any version,
-compare any two (the newer one opens with its changes listed), sign in with GitHub
-(members of one organisation). It fetches new versions from GitHub release files and CI
-artifacts itself, so it needs no inbound access. Runs in Docker; the atlas files stay
-exactly as above. Setup in [docs/server.md](docs/server.md).
+compare any two (the changes listed, and the schematic and board of both overlaid as a
+picture diff), sign in with GitHub (members of one organisation). It fetches new versions
+from GitHub release files and CI artifacts itself, so it needs no inbound access; in its
+image with KiCad it can also build them from each new commit, without releases or GitHub
+Actions. Projects can be added and atlases uploaded on the page. Runs in Docker; the atlas
+files stay exactly as above. Setup in [docs/server.md](docs/server.md).
 
 ## How it works
 

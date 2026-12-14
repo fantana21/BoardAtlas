@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import base64
+import csv
 import hashlib
+import io
 import html
 import json
 import os
@@ -19,10 +21,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from starlette.middleware.sessions import SessionMiddleware
 
 from boardatlas import __version__
-from boardatlas.compare import compare, page_data, with_data
-from boardatlas.system import leaf, suggest
+from boardatlas.compare import compare, diff_page, page_data
+from boardatlas.system import PIN_COLUMNS, connection_pins, footprint_view, leaf, mate, suggest
 
 from .config import Settings
+from .builds import DESIGNS
 from .sources import Poller, repo_name
 from .store import Store, Version
 from .systems import Systems
@@ -61,7 +64,9 @@ PORTAL = Path(__file__).resolve().parent / "static" / "portal.html"
 
 def version_json(v: Version) -> dict:
     return {**{k: getattr(v, k) for k in ("id", "project", "label", "kind", "ref", "sha", "created", "title", "atlas",
-                                          "size")}, "uploaded": v.source.startswith("upload:")}
+                                          "size")}, "uploaded": v.source.startswith("upload:"),
+            "built": v.source.startswith("build:"),  # built by this server
+            "removable": v.source.startswith(("upload:", "build:"))}  # can be removed on the page
 
 
 PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,79}(/[A-Za-z0-9._ -]{1,80}){0,2}")
@@ -73,10 +78,11 @@ OPEN_CHANGES = ("<script>(function(){var n=0,t=setInterval(function(){"
                 "if(b||++n>150){clearInterval(t);if(b)b.click();}},100);})();</script>")
 
 
-def render_png(page_text: str) -> bytes | None:
-    """The ray-traced picture of the board's front inside an atlas page, if it has one."""
+def render_png(page_text: str, side: str = "F") -> bytes | None:
+    """The ray-traced picture of a board side inside an atlas page, if it has one (the back as
+    seen from below)."""
     data = page_data(page_text) or {}
-    index = (data.get("board", {}).get("renders") or {}).get("F")
+    index = (data.get("board", {}).get("renders") or {}).get(side)
     start = page_text.find("window.KV_IMGS=")
     if index is None or start < 0:
         return None
@@ -192,15 +198,20 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             release = next((v for v in store.versions(name) if v.kind == "release"), None)
             out.append({"project": name, "title": newest.title or name, "count": count,
                         "newest": version_json(newest), "release": version_json(release) if release else None})
+        have = {p["project"].lower() for p in out}
+        for r in poller.repos.all():  # watched, nothing fetched or built yet
+            if r["repo"].lower() not in have:
+                out.append({"project": r["repo"], "title": r["repo"], "count": 0, "newest": None, "release": None})
         return out
 
     @app.get("/api/projects/{project:path}")
     def api_project(project: str):
-        versions = store.versions(project)
-        if not versions:
+        versions, watched = store.versions(project), poller.repos.find(project)
+        if not versions and not watched:
             raise HTTPException(404, "No such project")
-        return {"project": project, "title": versions[0].title or project,
-                "versions": [version_json(v) for v in versions], "watched": poller.repos.find(project)}
+        name = project if versions else watched["repo"]
+        return {"project": name, "title": versions[0].title if versions and versions[0].title else name,
+                "versions": [version_json(v) for v in versions], "watched": watched}
 
     @app.get("/api/status")
     def api_status():
@@ -210,6 +221,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
     @app.get("/api/sources")
     def api_sources():
         return {"github": poller.gh is not None, "branches": s.branches, "suffix": s.asset_suffix,
+                "build": poller.builder.why_not() or True,
                 "artifact": s.artifact, "folder": bool(s.folder), "repos": poller.repos.all()}
 
     @app.post("/api/sources")
@@ -247,6 +259,72 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         poller.repos.remove(entry["repo"])
         return {"ok": True}
 
+    # ------------------------------------------------------------- atlases built on the server (builds.py)
+    builder, recipes = poller.builder, poller.recipes
+
+    def watched_repo(repo: str) -> str:
+        entry = poller.repos.find(repo)
+        if entry is None:
+            raise HTTPException(404, "Not a watched repository")
+        return entry["repo"]
+
+    def first_branch(name: str) -> str:
+        return (recipes.get(name)["branches"] or s.branches or ["main"])[0]
+
+    @app.get("/api/repos/{repo:path}/build")
+    def api_build(repo: str):
+        name = watched_repo(repo)
+        return {"repo": name, "why_not": builder.why_not(), "recipe": recipes.get(name), "branches": s.branches,
+                "minutes": s.build_minutes, "builds": store.builds(name, limit=20)}
+
+    @app.put("/api/repos/{repo:path}/build")
+    async def api_build_save(repo: str, request: Request):
+        name = watched_repo(repo)
+        try:
+            recipe = recipes.set(name, await request.json())
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        if recipe["on"]:
+            poller.poke()  # look for commits to build now
+        return api_build(name)
+
+    @app.post("/api/repos/{repo:path}/build")
+    async def api_build_now(repo: str, request: Request):
+        """Build a branch's newest commit now, whether its design changed or not."""
+        name = watched_repo(repo)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        branch = str((body or {}).get("branch") or first_branch(name)) if isinstance(body, dict) else first_branch(name)
+        try:
+            bid = builder.request(name, branch)
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"GitHub did not answer: {e}")
+        return store.build_get(bid)
+
+    @app.get("/api/repos/{repo:path}/designs")
+    def api_designs(repo: str):
+        """The design files in a repository (KiCad and Altium projects), to pick the one to build."""
+        name = watched_repo(repo)
+        if poller.gh is None:
+            raise HTTPException(409, "This server has no GitHub token")
+        try:
+            files = poller.gh.files(name, first_branch(name))
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"GitHub did not answer: {e}")
+        return sorted((f for f in files if f.lower().endswith(DESIGNS)), key=lambda f: (f.count("/"), f.lower()))
+
+    @app.get("/api/builds/{bid}/log")
+    def api_build_log(bid: int):
+        if not store.build_get(bid):
+            raise HTTPException(404, "No such build")
+        f = builder.dir / f"{bid}.log"
+        text = f.read_text(encoding="utf-8", errors="replace") if f.exists() else "(no log yet)"
+        return PlainTextResponse(text[-2_000_000:])
+
     @app.post("/api/upload")
     async def api_upload(request: Request, project: str, label: str = ""):
         """An atlas file uploaded on the page, as a version of a project (a new one or not)."""
@@ -265,15 +343,37 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             raise HTTPException(422, "This is not a BoardAtlas page (a viewer HTML file made by boardatlas)")
         return version_json(v)
 
+    def forget_version(vid: int) -> None:
+        store.remove(vid)
+        for b in store.builds(limit=1000):
+            if b["version"] == vid:
+                store.build_set(b["id"], version=None, note="Its version was removed")
+
     @app.delete("/api/versions/{vid}")
     def api_version_delete(vid: int):
-        """Remove an uploaded version (versions from GitHub or the folder would come back)."""
+        """Remove an uploaded version, or one this server built (versions from GitHub or the
+        folder would come back). A removed build is not built again by itself."""
         v = store.get(vid)
         if v is None:
             raise HTTPException(404, "No such version")
-        if not v.source.startswith("upload:"):
-            raise HTTPException(409, "Only uploaded versions can be removed here")
-        store.remove(vid)
+        if not v.source.startswith(("upload:", "build:")):
+            raise HTTPException(409, "Only uploaded versions and the server's own builds can be removed here")
+        forget_version(vid)
+        return {"ok": True}
+
+    @app.delete("/api/builds/{bid}")
+    def api_build_delete(bid: int):
+        """Remove a build from the list, with the version it made and its log; a waiting build
+        is called off."""
+        b = store.build_get(bid)
+        if b is None:
+            raise HTTPException(404, "No such build")
+        if b["status"] == "running":
+            raise HTTPException(409, "This build is running; remove it when it has ended")
+        if b["version"] and store.get(b["version"]):
+            forget_version(b["version"])
+        store.build_set(bid, status="removed", version=None)  # kept, so the commit is not built again by itself
+        (builder.dir / f"{bid}.log").unlink(missing_ok=True)
         return {"ok": True}
 
     @app.post("/api/refresh")
@@ -374,6 +474,35 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             raise HTTPException(404, str(e))
         return {**table, "versions": {n: version_json(v) for n, v in versions.items() if v}}
 
+    @app.get("/api/systems/{slug}/pins.csv")
+    def api_system_pins(slug: str, at: str = ""):
+        """Every connection's pins: which pin meets which, the nets on both sides (a spreadsheet)."""
+        joined, _ = _joined(slug, at)
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(PIN_COLUMNS)
+        w.writerows(connection_pins(joined.system, joined.boards))
+        return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",  # the mark: Excel reads UTF-8
+                        headers={"Content-Disposition": f'attachment; filename="{slug}-pins.csv"'})
+
+    @app.get("/api/systems/{slug}/mate")
+    def api_system_mate(slug: str, a: str, b: str, at: str = ""):
+        """Two connectors side by side: where each is on its board, its pads and their nets, and how
+        well each pin mapping fits (to check a connection by eye)."""
+        joined, versions = _joined(slug, at)
+        ends = []
+        for spec in (a, b):
+            name, _, ref = spec.partition(".")
+            if name not in joined.boards or ref not in joined.boards[name].fps:
+                raise HTTPException(404, f"{spec}: no such part")
+            ends.append((joined.boards[name], ref))
+        saved = next((c.pins for c in joined.system.connections
+                      if {c.a, c.b} == {(ends[0][0].name, ends[0][1]), (ends[1][0].name, ends[1][1])}), None)
+        return {"a": footprint_view(*ends[0]), "b": footprint_view(*ends[1]),
+                "versions": {n: v.id for n, v in versions.items() if v},
+                "fits": mate(ends[0][0], ends[0][1], ends[1][0], ends[1][1]),
+                "saved": saved if isinstance(saved, str) else ("pin list" if saved else None)}
+
     @app.get("/api/systems/{slug}/find")
     def api_system_find(slug: str, q: str = "", at: str = ""):
         """Pins and nets to start a trace from, for the search box."""
@@ -397,13 +526,13 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         return hits[:25]
 
     @app.get("/api/render/{vid}")
-    def api_render(vid: int):
+    def api_render(vid: int, side: str = "F"):
         v = store.get(vid)
-        if not v:
+        if not v or side not in ("F", "B"):
             raise HTTPException(404, "No such version")
-        cached = s.data / "renders" / f"{vid}.png"
+        cached = s.data / "renders" / (f"{vid}.png" if side == "F" else f"{vid}-B.png")
         if not cached.exists():
-            png = render_png(store.page(v))
+            png = render_png(store.page(v), side)
             if png is None:
                 raise HTTPException(404, "No picture in this atlas")
             cached.parent.mkdir(parents=True, exist_ok=True)
@@ -433,15 +562,15 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             raise HTTPException(404, "No such version")
         if va.project != vb.project:
             raise HTTPException(400, "Both versions must be of the same project")
-        cached = s.data / "compared" / f"{a}-{b}.html"
+        cached = s.data / "compared" / f"{a}-{b}.v{__version__}.html"  # pages of this server's viewer
         if not cached.exists():
-            new_page = store.page(vb)
-            new, old = page_data(new_page), page_data(store.page(va))
+            new_page, old_page = store.page(vb), store.page(va)
+            new, old = page_data(new_page), page_data(old_page)
             new.pop("changes", None)
             changes = compare(old, new)
             changes["since"] = va.label  # the server's names for the two, not what the files carry
             new["changes"] = changes
-            cached.write_text(with_data(new_page, new), encoding="utf-8")
+            cached.write_text(diff_page(new_page, old_page, new, va.label, vb.label), encoding="utf-8")
         return HTMLResponse(back_link(cached.read_text(encoding="utf-8"), vb.project,
                                       f" · {vb.label} since {va.label}", OPEN_CHANGES))
 

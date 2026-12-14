@@ -23,6 +23,9 @@ class Settings:
     poll_minutes: float = field(default_factory=lambda: float(os.environ.get("BOARDATLAS_POLL_MINUTES", "5")))
     github_token: str = field(default_factory=lambda: os.environ.get("GITHUB_TOKEN", ""))
     github_api: str = field(default_factory=lambda: os.environ.get("GITHUB_API", "https://api.github.com"))
+    # building atlases on the server (needs KiCad: the server image with KiCad)
+    builds: bool = field(default_factory=lambda: os.environ.get("BOARDATLAS_BUILDS", "1") != "0")
+    build_minutes: float = field(default_factory=lambda: float(os.environ.get("BOARDATLAS_BUILD_MINUTES", "60")))
     # who may open it: members of a GitHub organisation, signed in through a GitHub OAuth app
     org: str = field(default_factory=lambda: os.environ.get("BOARDATLAS_ORG", ""))
     client_id: str = field(default_factory=lambda: os.environ.get("GITHUB_CLIENT_ID", ""))

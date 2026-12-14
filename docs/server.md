@@ -10,7 +10,12 @@ the GitHub Action write; nothing about how they are made changes.
   while; the server keeps its copy.
 - **Open** any version: the atlas as it is, with a link back to the versions.
 - **Compare** any two versions of a project: the newer one opens with its **Changes** panel
-  listing what changed since the older one (parts, connections, routing), as `--compare` does.
+  listing what changed since the older one (parts, connections, routing), as `--compare` does,
+  and a **picture diff**: both versions' schematic sheets and board sides overlaid, what both
+  have in grey, what only the older has in red, what only the newer has in green, the changed
+  parts framed. Comparison pages use the server's own viewer, whatever viewer the atlases carry.
+- **Builds:** the server can build atlases itself from a repository's commits, without releases
+  or GitHub Actions (below).
 - **Sign in with GitHub:** only members of one GitHub organisation get in.
 - **Systems:** several projects' boards joined by their connectors: trace a pin across the
   boards and check the connections ([systems.md](systems.md)).
@@ -36,6 +41,32 @@ new or existing project; uploaded versions can be removed on the project's page.
 
 It looks every few minutes (`BOARDATLAS_POLL_MINUTES`); the projects page has a button to look
 at once.
+
+## Builds on the server
+
+With the server image that has KiCad (`BOARDATLAS_IMAGE=kicad`, a few GB), the server can build
+the atlases itself: set it up on a watched repository's page under **Built on this server**.
+
+- **Design:** the `.kicad_pro` to build, or an Altium `.PrjPcb`. The page lists the ones in the
+  repository.
+- **Convert with** (Altium only): a command of the repository's own that converts the design to
+  a KiCad project. It runs in bash in the repository's folder, with `$DESIGN` (the Altium
+  project) and `$OUT` (where to write the KiCad project), on a virtual display for KiCad's
+  schematic importer. For example
+  `python3 tools/altium_to_kicad.py "$DESIGN" --out "$OUT"`.
+- **Title**, **branches** (default `BOARDATLAS_BRANCHES`), **pictures** (KiCad's ray-traced
+  pictures, a few minutes per build).
+
+With **Build new commits** on, the server builds each branch's newest commit when it finds one,
+unless nothing changed in the design's folder since the last build, or CI built that commit
+already. **Build now** builds the newest commit anyway. Builds run one at a time, at most
+`BOARDATLAS_BUILD_MINUTES` each; each is listed with its log. A built version, or a build with
+its version, can be removed on the page; it is not built again by itself.
+
+**What a build may do:** it runs the repository's own commands on the server, as the server's
+user (not root, and without the server's secrets in its environment or reach of its memory). It
+can still read and change the server's data folder. Watch and build only repositories whose
+writers you trust.
 
 ## Setting it up (Linux with Docker)
 
@@ -71,6 +102,9 @@ reach it: only on your own computer.
 | `BOARDATLAS_ARTIFACT` | the artifact's name (default `kicad-release-viewer`) |
 | `BOARDATLAS_ASSET_SUFFIX` | release files to take (default `_viewer.html`) |
 | `BOARDATLAS_FOLDER` | a folder of atlases to take as well |
+| `BOARDATLAS_IMAGE` | `server` (default) or `kicad`: the image with KiCad, which also builds atlases (compose) |
+| `BOARDATLAS_BUILDS` | `0`: no builds, even in the image with KiCad |
+| `BOARDATLAS_BUILD_MINUTES` | at most this long per build (default 60) |
 | `BOARDATLAS_POLL_MINUTES` | minutes between fetches (default 5) |
 | `BOARDATLAS_URL` | the address people open (for the sign-in) |
 | `BOARDATLAS_ORG` | GitHub organisation whose members may sign in |

@@ -1,14 +1,15 @@
 import {
-  ArrowLeftRight, ArrowRight, Cable, CheckCircle2, ChevronDown, CircuitBoard, Download, ExternalLink, FileDown, Network,
+  ArrowLeftRight, ArrowRight, Cable, CheckCircle2, Eye, ChevronDown, CircuitBoard, Download, ExternalLink, FileDown, Network,
   Plus, Search, Sparkles, Table, Trash2, TriangleAlert, Upload, X, Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  api, openUrl, ranges, systemsApi, type Found, type Issue, type PinMap, type PinRow, type PinTable, type ProjectSummary,
+  api, MAPPINGS, mappingText, openUrl, ranges, systemsApi, type Found, type Mapping, type Issue, type PinMap, type PinRow, type PinTable, type ProjectSummary,
   type Suggestion,
   type SystemDefinition, type SystemInfo, type SystemSummary, type Trace, type TraceNet, type Version,
 } from "./api";
-import { card, field, Link, primary, quiet, Skeleton } from "./ui";
+import { MateView } from "./Mate";
+import { BackLink, card, field, Link, primary, quiet, Skeleton } from "./ui";
 
 // a colour per board, the same everywhere on the page
 const TONES = [
@@ -230,6 +231,7 @@ export function SystemPage({ slug, go }: { slug: string; go: (to: string) => voi
 
   return (
     <>
+      <BackLink to="/systems" go={go}>All systems</BackLink>
       <div className="flex flex-wrap items-center gap-4">
         <div className="grid size-12 place-items-center rounded-2xl border border-zinc-200 bg-white text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
           <Network size={20} />
@@ -446,6 +448,13 @@ function NetCard({ n, version, order, first }: { n: TraceNet; version?: number; 
   );
 }
 
+/** A project's version labels by kind, for a version choice: releases, builds, files. */
+function versionGroups(all: Version[]): [string, string[]][] {
+  const group = (kind: string) => [...new Set(all.filter((v) => v.kind === kind).map((v) => v.label))];
+  return ([["Releases", group("release")], ["Builds", group("commit")], ["Files and uploads", group("file")]] as [string, string[]][])
+    .filter(([, labels]) => labels.length > 0);
+}
+
 // ------------------------------------------------------------------ pin map: one part's pins on another
 const message = (e: unknown) => String(e instanceof Error ? e.message : e);
 const KIND_TEXT: Record<PinRow["kind"], string> = {
@@ -464,8 +473,10 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
   const largest = useMemo(() => [...parts].sort((a, b) => b.n - a.n)[0], [parts]);
   const [source, setSource] = useState(remembered.source ?? "");
   const [target, setTarget] = useState(remembered.target ?? largest?.id ?? "");
-  const [compare, setCompare] = useState(""); // "BOARD=label"
-  const [labels, setLabels] = useState<Record<string, string[]>>({});
+  const [at, setAt] = useState<Record<string, string>>({}); // the versions to compare with: board -> label
+  const compared = Object.entries(at).filter(([, l]) => l);
+  const compare = compared.map(([b, l]) => `${b} ${l}`).join(", "); // "SENSOR v2, MAIN v3"
+  const [labels, setLabels] = useState<Record<string, Version[]>>({});
   const [table, setTable] = useState<PinTable | null>(null);
   const [other, setOther] = useState<PinTable | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -475,7 +486,7 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
 
   useEffect(() => {
     for (const b of order) {
-      api.project(info.boards[b].project).then((p) => setLabels((l) => ({ ...l, [b]: [...new Set(p.versions.map((v) => v.label))] })), () => {});
+      api.project(info.boards[b].project).then((p) => setLabels((l) => ({ ...l, [b]: p.versions })), () => {});
     }
   }, [info, order]);
   useEffect(() => {
@@ -489,9 +500,8 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
   useEffect(() => {
     setOther(null);
     if (!compare || !source || !target) return;
-    const [b, v] = compare.split("=");
-    systemsApi.map(slug, source, target, { [b]: v }).then(setOther, (e) => setError(`At ${b} ${v}: ${message(e)}`));
-  }, [slug, source, target, compare, info]);
+    systemsApi.map(slug, source, target, Object.fromEntries(compared)).then(setOther, (e) => setError(`At ${compare}: ${message(e)}`));
+  }, [slug, source, target, compare, info]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const otherOf = useMemo(() => new Map((other?.rows ?? []).map((r) => [r.pin, r])), [other]);
   const differs = (r: PinRow) => {
@@ -527,7 +537,7 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
     if (!table) return;
     const cell = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
     const src = `${table.source.board} ${table.source.ref}`, dst = `${table.target.board} ${table.target.ref}`;
-    const head = [`${src} pin`, "net", `${dst} pins`, "net there", ...(other ? [`${dst} pins at ${compare.replace("=", " ")}`] : []), "way", "kind"];
+    const head = [`${src} pin`, "net", `${dst} pins`, "net there", ...(other ? [`${dst} pins at ${compare}`] : []), "way", "kind"];
     const lines = rows.map((r) => [r.pin, r.net ?? "", r.to.join(" "), r.to_net ?? "", ...(other ? [otherOf.get(r.pin)?.to.join(" ") ?? ""] : []),
       r.hops.join(" | "), r.kind].map(cell).join(","));
     const a = document.createElement("a");
@@ -548,18 +558,20 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
           <span className="flex items-center gap-1.5 text-zinc-500"><ArrowLeftRight size={14} /> Compare with</span>
-          <Select value={compare} onChange={setCompare} className="w-56">
-            <option value="">no other version</option>
-            {order.map((b) => {
-              const now = info.boards[b].resolved?.label;
-              const others = (labels[b] ?? []).filter((l) => l !== now);
-              return others.length ? (
-                <optgroup key={b} label={b}>
-                  {others.map((l) => <option key={l} value={`${b}=${l}`}>{b} at {l}</option>)}
-                </optgroup>
-              ) : null;
-            })}
-          </Select>
+          {order.map((b) => {
+            const now = info.boards[b].resolved?.label;
+            return (
+              <span key={b} className="flex items-center gap-1.5">
+                <BoardChip name={b} order={order} />
+                <Select value={at[b] ?? ""} onChange={(l) => setAt((x) => ({ ...x, [b]: l }))} className="w-40">
+                  <option value="">{now ? `as now (${now})` : "as now"}</option>
+                  {versionGroups(labels[b] ?? []).map(([title, ls]) => (
+                    <optgroup key={title} label={title}>{ls.filter((l) => l !== now).map((l) => <option key={l} value={l}>{l}</option>)}</optgroup>
+                  ))}
+                </Select>
+              </span>
+            );
+          })}
           <div className="ml-auto flex items-center gap-2">
             <label className="flex h-9 items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 focus-within:border-zinc-400 dark:border-zinc-700 dark:bg-zinc-950">
               <Search size={14} className="text-zinc-400" />
@@ -580,7 +592,7 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
               <span className="text-zinc-500"> · {c.supply ?? 0} supply · {c.elsewhere ?? 0} end elsewhere · {c.unconnected ?? 0} not connected</span>
             </p>
             {other && <p className={changed ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-400"}>
-              {changed ? `${changed} pin${changed === 1 ? "" : "s"} land differently at ${compare.replace("=", " ")}` : `Same at ${compare.replace("=", " ")}`}
+              {changed ? `${changed} pin${changed === 1 ? "" : "s"} land differently at ${compare}` : `Same at ${compare}`}
             </p>}
             <div className="ml-auto flex items-center gap-4 text-xs text-zinc-500">
               {other && <label className="flex items-center gap-1.5"><input type="checkbox" checked={onlyChanged} onChange={(e) => setOnlyChanged(e.target.checked)} className="accent-zinc-900" /> Only differences</label>}
@@ -595,7 +607,7 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
                   <th>Net</th>
                   <th className="w-24"><BoardChip name={table.target.board} order={order} /> {table.target.ref}</th>
                   <th>Net there</th>
-                  {other && <th className="w-28">at {compare.split("=")[1]}</th>}
+                  {other && <th className="w-28" title={compare}>at {compared.map(([, l]) => l).join(", ")}</th>}
                   <th>Way</th>
                 </tr>
               </thead>
@@ -652,7 +664,8 @@ function BoardsPanel({ info, order, busy, onSave }: {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {order.map((name) => {
           const b = info.boards[name];
-          const labels = [...new Set((versions[b.project] ?? []).filter((v) => v.kind === "release").map((v) => v.label))];
+          const all = versions[b.project] ?? [];
+          const groups = versionGroups(all);
           return (
             <div key={name} className={`${card} p-4`}>
               <div className="flex items-center gap-2">
@@ -664,7 +677,10 @@ function BoardsPanel({ info, order, busy, onSave }: {
                 <Select value={b.version} onChange={(v) => setVersion(name, v)} className="flex-1">
                   <option value="latest">Latest of any kind</option>
                   <option value="release">Latest release</option>
-                  {labels.map((l) => <option key={l} value={l}>{l}</option>)}
+                  {groups.map(([title, labels]) => (
+                    <optgroup key={title} label={title}>{labels.map((l) => <option key={l} value={l}>{l}</option>)}</optgroup>
+                  ))}
+                  {b.version !== "latest" && b.version !== "release" && !all.some((v) => v.label === b.version) && <option value={b.version}>{b.version} (gone)</option>}
                 </Select>
               </div>
               <p className={`mt-2 text-xs ${b.resolved ? "text-zinc-500" : "text-red-600"}`}>
@@ -687,6 +703,7 @@ function ConnectionsPanel({ slug, info, order, busy, onSave }: {
   const [suggested, setSuggested] = useState<Suggestion[] | null>(null);
   const [looking, setLooking] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [open, setOpen] = useState<string | null>(null); // "A.J1|B.J2": the connection being checked
   const pinsOf = (end: string) => {
     const [board, ref] = end.split(".");
     return info.boards[board]?.connectors.find((c) => c[0] === ref);
@@ -707,6 +724,11 @@ function ConnectionsPanel({ slug, info, order, busy, onSave }: {
   return (
     <Section title="Connections" icon={<Cable size={15} />} aside={
       <>
+        {d.connections.length > 0 && (
+          <a className={quiet} href={`/api/systems/${slug}/pins.csv`} download title="Every connection's pins as a spreadsheet (CSV): which pin meets which, the nets on both sides">
+            <FileDown size={14} /> Pins CSV
+          </a>
+        )}
         <button className={quiet} onClick={look} disabled={looking}><Sparkles size={14} /> {looking ? "Looking…" : "Suggest"}</button>
         <button className={quiet} onClick={() => setAdding(!adding)}><Plus size={14} /> Add</button>
       </>
@@ -724,8 +746,15 @@ function ConnectionsPanel({ slug, info, order, busy, onSave }: {
               <End end={s.a} order={order} value={s.a_value} />
               <span className="text-zinc-400">⇄</span>
               <End end={s.b} order={order} value={s.b_value} />
-              <span className="text-xs text-zinc-500">{s.pins === "direct" ? "pin to pin" : "turned around"} · {Math.round(s.score * 100)}% of {s.compared} signals agree</span>
-              <button className="ml-auto text-xs font-medium text-sky-700 underline-offset-4 hover:underline dark:text-sky-300" onClick={() => take([s])}>Add</button>
+              <span className="text-xs text-zinc-500">{mappingText(s.pins).toLowerCase()} · {Math.round(s.score * 100)}% of {s.compared} signals agree</span>
+              <button className="ml-auto text-xs font-medium text-sky-700 underline-offset-4 hover:underline dark:text-sky-300" onClick={() => setOpen(open === `${s.a}|${s.b}` ? null : `${s.a}|${s.b}`)}>Check</button>
+              <button className="text-xs font-medium text-sky-700 underline-offset-4 hover:underline dark:text-sky-300" onClick={() => take([s])}>Add</button>
+              {open === `${s.a}|${s.b}` && (
+                <div className="w-full">
+                  <MateView slug={slug} a={s.a} b={s.b} order={order} chip={(b) => <BoardChip name={b} order={order} />}
+                            onUse={(pins) => take([{ ...s, pins }])} onClose={() => setOpen(null)} />
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -749,17 +778,29 @@ function ConnectionsPanel({ slug, info, order, busy, onSave }: {
               {pa && <span className="text-xs text-zinc-500">{pa[1]} pins</span>}
               <div className="ml-auto flex items-center gap-2">
                 {mapping === "custom" ? <span className="text-xs text-zinc-500">pin list</span> : (
-                  <Select value={mapping} className="w-36" onChange={(m) => setConnections(d.connections.map((x, j) =>
+                  <Select value={mapping} className="w-56" onChange={(m) => setConnections(d.connections.map((x, j) =>
                     j === i ? { a: x.a, b: x.b, ...(m === "direct" ? {} : { pins: m as PinMap }) } : x))}>
-                    <option value="direct">Pin to pin</option>
-                    <option value="reverse">Turned around</option>
+                    {MAPPINGS.map((m) => <option key={m.pins} value={m.pins}>{m.text} · {m.hint}</option>)}
                   </Select>
                 )}
+                <button title="Check this connection: pictures of both connectors, and how each mapping fits"
+                        onClick={() => setOpen(open === `${c.a}|${c.b}` ? null : `${c.a}|${c.b}`)}
+                        className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium ${open === `${c.a}|${c.b}` ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900" : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"}`}>
+                  <Eye size={14} /> Check
+                </button>
                 <button disabled={busy} title="Remove" onClick={() => setConnections(d.connections.filter((_, j) => j !== i))}
                         className="grid size-8 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:bg-zinc-800">
                   <Trash2 size={14} />
                 </button>
               </div>
+              {open === `${c.a}|${c.b}` && (
+                <div className="w-full">
+                  <MateView key={`${c.a}|${c.b}|${mapping}`} slug={slug} a={c.a} b={c.b} order={order} chip={(b) => <BoardChip name={b} order={order} />}
+                            onUse={(pins: Mapping) => setConnections(d.connections.map((x, j) =>
+                              j === i ? { a: x.a, b: x.b, ...(pins === "direct" ? {} : { pins }) } : x))}
+                            onClose={() => setOpen(null)} />
+                </div>
+              )}
             </div>
           );
         })}
@@ -798,8 +839,7 @@ function AddConnection({ info, order, onAdd }: {
       <Select value={bb} onChange={(v) => { setBb(v); setCb(""); }} className="w-28">{order.map((b) => <option key={b}>{b}</option>)}</Select>
       <Select value={cb} onChange={setCb} className="w-56"><option value="">Connector…</option>{options(bb)}</Select>
       <Select value={pins} onChange={setPins} className="w-36">
-        <option value="direct">Pin to pin</option>
-        <option value="reverse">Turned around</option>
+        {MAPPINGS.map((m) => <option key={m.pins} value={m.pins}>{m.text} · {m.hint}</option>)}
       </Select>
       <button className={`${primary} ml-auto`} disabled={!ca || !cb || ba === bb}
               onClick={() => onAdd({ a: `${ba}.${ca}`, b: `${bb}.${cb}`, ...(pins === "direct" ? {} : { pins: pins as PinMap }) })}>

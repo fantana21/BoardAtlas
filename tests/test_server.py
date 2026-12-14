@@ -69,6 +69,9 @@ def test_folder_pages_and_compare(settings: Settings):
     changes = page_data(cmp.text)["changes"]
     assert changes["since"] == "v1"
     assert 'title^="Changes since"' in cmp.text and 'title^="Changes since"' not in opened.text  # opens the list
+    older = json.loads(cmp.text.split("window.KV_OLD=", 1)[1].split(";</script>", 1)[0])  # the older drawings, for the picture diff
+    assert older["label"] == "v1" and [f[0] for f in older["footprints"]] == ["R1"] and older["svgs"] == []
+    assert '<div id="root">' in cmp.text and "<!--KV_DATA-->" not in cmp.text  # on this package's viewer
     assert changes["parts"]["added"] == ["R2"]
     assert changes["parts"]["changed"]["R1"] == [["value", "10k", "4k7"]]
     assert client.get(f"/compare?a={by_label['v1'].id}&b={by_label['v2'].id}").text == cmp.text  # cached
@@ -186,7 +189,9 @@ def test_add_projects_on_the_page(settings: Settings):
     assert client.post("/api/upload", params={"project": "../etc"}, content=page).status_code == 422
     detail = client.get("/api/projects/lab/sensor").json()
     assert [v["label"] for v in detail["versions"]] == ["v3 bench"] and detail["watched"] is None
-    assert client.get("/api/projects/fixed/one").status_code == 404  # watched, but nothing fetched yet
+    watched = client.get("/api/projects/fixed/one").json()  # watched, nothing fetched yet: there, without versions
+    assert watched["versions"] == [] and watched["watched"]["fixed"] is True
+    assert {"project": "fixed/one", "title": "fixed/one", "count": 0, "newest": None, "release": None} in client.get("/api/projects").json()
     vid = detail["versions"][0]["id"]
     file = settings.data / client.app.state.store.get(vid).file
     assert client.delete(f"/api/versions/{vid}").json() == {"ok": True} and not file.exists()
