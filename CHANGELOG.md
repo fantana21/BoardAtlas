@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.5
+
+- Changes since an earlier version: footprints without a reference of their own (an
+  empty or "?" reference, as logos and test pads may have, or one used twice) were
+  matched by that reference, so the same parts in another order showed up as moved and
+  their pads could look rewired. They are now compared as a group, by place.
+
 ## 0.1.4
 
 - Pages are named after their schematic file (the name in the title block), not the
