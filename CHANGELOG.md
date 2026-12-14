@@ -5,7 +5,8 @@
 - **Builds on the server:** in the server image with KiCad (`BOARDATLAS_IMAGE=kicad`), the
   server builds atlases itself from a watched repository's newest commits, without releases
   or GitHub Actions. An Altium design is converted first by a command of the repository's
-  own. Set up per repository on its page; builds have logs and can be removed.
+  own. Set up per repository on its page; new commits are built by themselves only once that
+  is switched on, else on request. Builds have logs and can be removed.
 - **Picture diff:** comparison pages overlay the two versions' schematic sheets and board
   sides (in both: grey, only in the older: red, only in the newer: green) and frame the
   changed parts. They use the server's own viewer, whatever viewer the atlases carry, and
@@ -15,9 +16,10 @@
   each mapping fits, and the pins. `boardatlas-system mate` and `pins`; a pins CSV of every
   connection on the server.
 - **Pin map:** every pin of one part and where it lands on another across the boards (e.g. a
-  sensor on an FPGA), compared with other versions of any board. `boardatlas-system map`.
+  sensor on an FPGA). `boardatlas-system map`.
 - **Projects on the page:** watch a GitHub repository or upload an atlas file; uploads can be
-  removed. A system's boards can use any version the server has.
+  removed. A system's boards can use any version the server has, chosen in one place at the
+  top of its page.
 
 ## 0.2.1
 

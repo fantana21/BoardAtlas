@@ -83,15 +83,15 @@ The server's **Systems** page does the same in the browser: create a system from
 let it suggest the connections, change the pin mapping, and trace from a search box that finds
 pins and nets on every board. Each net and pin in a trace links into that board's atlas.
 
-- **Boards:** each board's version is the newest of any kind, the newest release, or any version
-  the server has (releases, builds, uploads), picked by hand.
+- **Boards**, at the top: each board's version is the newest of any kind, the newest release, or
+  any version the server has (releases, builds, uploads), picked by hand. This is the one place
+  versions are chosen: traces, the pin map, the connection checks and the checks all use them.
 - **Check** on a connection (or a suggestion) shows both connectors cut out of their boards'
   ray-traced pictures, the bottom side as seen from below, with pin 1 ringed and the pads
   coloured by whether their nets agree; how well each mapping fits; and the pins under the one
   picked, which **Use** makes the connection's. **Pins CSV** downloads every connection's pins.
-- **Pin map** shows the map above as a table you can filter and download; **Compare with** reads
-  any boards at other versions (e.g. an older sensor board) and marks the pins that land
-  differently.
+- **Pin map** shows the map above as a table you can filter and download. To see it for other
+  versions (e.g. an older sensor board), pick them under **Boards**.
 - The checks are listed under the connections. Export and import the system as the same JSON
   file, for review or to keep it in a repository.
 

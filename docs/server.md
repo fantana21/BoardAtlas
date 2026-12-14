@@ -57,9 +57,10 @@ the atlases itself: set it up on a watched repository's page under **Built on th
 - **Title**, **branches** (default `BOARDATLAS_BRANCHES`), **pictures** (KiCad's ray-traced
   pictures, a few minutes per build).
 
-With **Build new commits** on, the server builds each branch's newest commit when it finds one,
+Saving the settings builds nothing yet: **Build now** builds the newest commit, and with
+**Build new commits** switched on (it starts off) the server builds each branch's newest commit when it finds one,
 unless nothing changed in the design's folder since the last build, or CI built that commit
-already. **Build now** builds the newest commit anyway. Builds run one at a time, at most
+already; **Build now** builds it anyway. Builds run one at a time, at most
 `BOARDATLAS_BUILD_MINUTES` each; each is listed with its log. A built version, or a build with
 its version, can be removed on the page; it is not built again by itself.
 

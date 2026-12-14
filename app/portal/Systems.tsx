@@ -1,5 +1,5 @@
 import {
-  ArrowLeftRight, ArrowRight, Cable, CheckCircle2, Eye, ChevronDown, CircuitBoard, Download, ExternalLink, FileDown, Network,
+  ArrowRight, Cable, CheckCircle2, Eye, ChevronDown, CircuitBoard, Download, ExternalLink, FileDown, Network,
   Plus, Search, Sparkles, Table, Trash2, TriangleAlert, Upload, X, Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -255,7 +255,8 @@ export function SystemPage({ slug, go }: { slug: string; go: (to: string) => voi
       </div>
       {error && <p className="mt-4 rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-700 dark:text-red-300">{error}</p>}
 
-      <div className="mt-8 flex w-fit items-center gap-1 rounded-xl bg-zinc-200/60 p-1 dark:bg-zinc-800/70">
+      <BoardsPanel info={info} order={order} busy={busy} onSave={save} />
+      <div className="mt-10 flex w-fit items-center gap-1 rounded-xl bg-zinc-200/60 p-1 dark:bg-zinc-800/70">
         {([["trace", "Trace a signal", <Search size={14} />], ["map", "Pin map", <Table size={14} />]] as const).map(([m, label, icon]) => (
           <button key={m} onClick={() => setMode(m)}
                   className={`inline-flex h-8 items-center gap-2 rounded-lg px-3 text-sm font-medium transition ${mode === m
@@ -266,7 +267,6 @@ export function SystemPage({ slug, go }: { slug: string; go: (to: string) => voi
       </div>
       {mode === "trace" ? <TracePanel slug={slug} order={order} connected={d.connections.length > 0} />
         : <MapPanel slug={slug} info={info} order={order} />}
-      <BoardsPanel info={info} order={order} busy={busy} onSave={save} />
       <ConnectionsPanel slug={slug} info={info} order={order} busy={busy} onSave={save} />
       <ChecksPanel issues={issues} order={order} />
     </>
@@ -473,22 +473,11 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
   const largest = useMemo(() => [...parts].sort((a, b) => b.n - a.n)[0], [parts]);
   const [source, setSource] = useState(remembered.source ?? "");
   const [target, setTarget] = useState(remembered.target ?? largest?.id ?? "");
-  const [at, setAt] = useState<Record<string, string>>({}); // the versions to compare with: board -> label
-  const compared = Object.entries(at).filter(([, l]) => l);
-  const compare = compared.map(([b, l]) => `${b} ${l}`).join(", "); // "SENSOR v2, MAIN v3"
-  const [labels, setLabels] = useState<Record<string, Version[]>>({});
   const [table, setTable] = useState<PinTable | null>(null);
-  const [other, setOther] = useState<PinTable | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [all, setAll] = useState(false);
-  const [onlyChanged, setOnlyChanged] = useState(false);
   const [q, setQ] = useState("");
 
-  useEffect(() => {
-    for (const b of order) {
-      api.project(info.boards[b].project).then((p) => setLabels((l) => ({ ...l, [b]: p.versions })), () => {});
-    }
-  }, [info, order]);
   useEffect(() => {
     localStorage.setItem(`kv.map.${slug}`, JSON.stringify({ source, target }));
   }, [slug, source, target]);
@@ -497,27 +486,14 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
     setError(null);
     if (source && target) systemsApi.map(slug, source, target).then(setTable, (e) => setError(message(e)));
   }, [slug, source, target, info]);
-  useEffect(() => {
-    setOther(null);
-    if (!compare || !source || !target) return;
-    systemsApi.map(slug, source, target, Object.fromEntries(compared)).then(setOther, (e) => setError(`At ${compare}: ${message(e)}`));
-  }, [slug, source, target, compare, info]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const otherOf = useMemo(() => new Map((other?.rows ?? []).map((r) => [r.pin, r])), [other]);
-  const differs = (r: PinRow) => {
-    const o = otherOf.get(r.pin);
-    return !!other && (!o || o.to.join() !== r.to.join() || o.kind !== r.kind);
-  };
   const rows = useMemo(() => {
     const low = q.trim().toLowerCase();
     return (table?.rows ?? []).filter((r) => {
-      if (!all && r.kind !== "signal" && otherOf.get(r.pin)?.kind !== "signal") return false;
-      if (onlyChanged && !differs(r)) return false;
+      if (!all && r.kind !== "signal") return false;
       if (!low) return true;
       return [r.pin, r.net, r.to_net, ...r.to].some((x) => x && x.toLowerCase().includes(low));
     });
-  }, [table, other, all, onlyChanged, q]); // eslint-disable-line react-hooks/exhaustive-deps
-  const changed = other ? (table?.rows ?? []).filter(differs).length : 0;
+  }, [table, all, q]);
 
   const choices = (wanted: string, set: (v: string) => void, placeholder: string) => (
     <Select value={wanted} onChange={set} className="min-w-0 flex-1">
@@ -537,9 +513,8 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
     if (!table) return;
     const cell = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
     const src = `${table.source.board} ${table.source.ref}`, dst = `${table.target.board} ${table.target.ref}`;
-    const head = [`${src} pin`, "net", `${dst} pins`, "net there", ...(other ? [`${dst} pins at ${compare}`] : []), "way", "kind"];
-    const lines = rows.map((r) => [r.pin, r.net ?? "", r.to.join(" "), r.to_net ?? "", ...(other ? [otherOf.get(r.pin)?.to.join(" ") ?? ""] : []),
-      r.hops.join(" | "), r.kind].map(cell).join(","));
+    const head = [`${src} pin`, "net", `${dst} pins`, "net there", "way", "kind"];
+    const lines = rows.map((r) => [r.pin, r.net ?? "", r.to.join(" "), r.to_net ?? "", r.hops.join(" | "), r.kind].map(cell).join(","));
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([[head.join(","), ...lines].join("\n")], { type: "text/csv" }));
     a.download = `${table.source.board}-${table.source.ref}_to_${table.target.board}-${table.target.ref}.csv`;
@@ -557,21 +532,9 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
           {choices(target, setTarget, "…to the pins of")}
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-          <span className="flex items-center gap-1.5 text-zinc-500"><ArrowLeftRight size={14} /> Compare with</span>
-          {order.map((b) => {
-            const now = info.boards[b].resolved?.label;
-            return (
-              <span key={b} className="flex items-center gap-1.5">
-                <BoardChip name={b} order={order} />
-                <Select value={at[b] ?? ""} onChange={(l) => setAt((x) => ({ ...x, [b]: l }))} className="w-40">
-                  <option value="">{now ? `as now (${now})` : "as now"}</option>
-                  {versionGroups(labels[b] ?? []).map(([title, ls]) => (
-                    <optgroup key={title} label={title}>{ls.filter((l) => l !== now).map((l) => <option key={l} value={l}>{l}</option>)}</optgroup>
-                  ))}
-                </Select>
-              </span>
-            );
-          })}
+          <span className="text-xs text-zinc-500">
+            At the boards' versions above: {order.map((b) => `${b} ${info.boards[b].resolved?.label ?? "?"}`).join(", ")}
+          </span>
           <div className="ml-auto flex items-center gap-2">
             <label className="flex h-9 items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 focus-within:border-zinc-400 dark:border-zinc-700 dark:bg-zinc-950">
               <Search size={14} className="text-zinc-400" />
@@ -591,11 +554,7 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
               <b className="font-semibold">{c.signal ?? 0}</b> of {table.source.ref}'s pins reach {table.target.ref}
               <span className="text-zinc-500"> · {c.supply ?? 0} supply · {c.elsewhere ?? 0} end elsewhere · {c.unconnected ?? 0} not connected</span>
             </p>
-            {other && <p className={changed ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-400"}>
-              {changed ? `${changed} pin${changed === 1 ? "" : "s"} land differently at ${compare}` : `Same at ${compare}`}
-            </p>}
             <div className="ml-auto flex items-center gap-4 text-xs text-zinc-500">
-              {other && <label className="flex items-center gap-1.5"><input type="checkbox" checked={onlyChanged} onChange={(e) => setOnlyChanged(e.target.checked)} className="accent-zinc-900" /> Only differences</label>}
               <label className="flex items-center gap-1.5"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} className="accent-zinc-900" /> All pins</label>
             </div>
           </div>
@@ -607,16 +566,13 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
                   <th>Net</th>
                   <th className="w-24"><BoardChip name={table.target.board} order={order} /> {table.target.ref}</th>
                   <th>Net there</th>
-                  {other && <th className="w-28" title={compare}>at {compared.map(([, l]) => l).join(", ")}</th>}
                   <th>Way</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
                 {rows.map((r) => {
-                  const o = otherOf.get(r.pin);
-                  const diff = differs(r);
                   return (
-                    <tr key={r.pin} className={`align-top [&>td]:px-3 [&>td]:py-2 ${diff ? "bg-amber-500/[0.07]" : ""}`}>
+                    <tr key={r.pin} className="align-top [&>td]:px-3 [&>td]:py-2">
                       <td className="font-mono text-[13px] font-medium">{r.pin}</td>
                       <td className="font-mono text-[13px]">
                         {r.net ? <a href={atlas(table.source.board, `net=${encodeURIComponent(r.net)}`)} target="_blank" rel="noreferrer" className="hover:underline underline-offset-4">{r.net}</a> : <span className="text-zinc-400">–</span>}
@@ -627,18 +583,13 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
                       <td className="font-mono text-[13px]">
                         {r.to_net ? <a href={atlas(table.target.board, `net=${encodeURIComponent(r.to_net)}`)} target="_blank" rel="noreferrer" className="hover:underline underline-offset-4">{r.to_net}</a> : null}
                       </td>
-                      {other && (
-                        <td className={`font-mono text-[13px] ${diff ? "font-semibold text-amber-700 dark:text-amber-300" : "text-zinc-500"}`}>
-                          {o?.to.length ? o.to.join(" ") : <span className="font-sans text-xs font-normal">{o ? KIND_TEXT[o.kind] : "no such pin"}</span>}
-                        </td>
-                      )}
                       <td className="max-w-md text-xs text-zinc-500">{r.hops.join(" → ")}</td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
-            {rows.length === 0 && <p className="p-6 text-center text-sm text-zinc-500">No pins to show{onlyChanged ? ": nothing differs" : ""}.</p>}
+            {rows.length === 0 && <p className="p-6 text-center text-sm text-zinc-500">No pins to show.</p>}
           </div>
         </>
       )}

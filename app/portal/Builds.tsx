@@ -85,7 +85,8 @@ export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => vo
         <Hammer size={15} className="text-zinc-400" />
         <h2 className="text-sm font-semibold">Built on this server</h2>
         <span className="text-xs text-zinc-500">
-          {r.on ? `each new commit on ${(r.branches.length ? r.branches : info.branches).join(", ")} that changes the design` : "off"}
+          {r.on ? `each new commit on ${(r.branches.length ? r.branches : info.branches).join(", ")} that changes the design`
+            : ready ? "only on request (Build now)" : "not set up"}
         </span>
         <div className="ml-auto flex items-center gap-2">
           {ready && !info.why_not && (
@@ -196,9 +197,7 @@ function RecipeForm({ repo, recipe, defaults, minutes, onSave, onCancel }: {
         </span>)}
       <div className="flex justify-end gap-2">
         {onCancel && <button className={quiet} onClick={onCancel}>Cancel</button>}
-        <button className={primary} disabled={!r.design || (altium && !r.convert.trim())} onClick={() => onSave({ ...r, on: recipe.design ? r.on : true })}>
-          {recipe.design ? "Save" : "Save and build new commits"}
-        </button>
+        <button className={primary} disabled={!r.design || (altium && !r.convert.trim())} onClick={() => onSave(r)}>Save</button>
       </div>
     </div>
   );
