@@ -98,6 +98,11 @@ settings, on a watched repository's page under **Generated on this server**, cha
 - **Title**, **branches** (default `BOARDATLAS_BRANCHES`), **pictures** (KiCad's ray-traced
   pictures, a few minutes per build).
 
+Every atlas has the board in 3D. KiCad's standard 3D models that a board names are fetched
+from KiCad's public library the first time they are needed (only their file names are sent)
+and kept in the data folder (`3dmodels`) for all later builds; `BOARDATLAS_MODEL_DOWNLOAD=0`
+switches that off, and parts then show stand-in bodies.
+
 Nothing is made by itself at first. **Generate** on a commit (in the project's commit list)
 makes that commit's atlas; **Generate newest** the branch's newest. With **Each new commit** switched on (it starts off) the server makes each branch's newest commit when it
 finds one, unless nothing changed in the design's folder since the last one, or CI built that

@@ -525,7 +525,33 @@ def load_board(pcb: Path) -> dict:
         edge = [(f["box"][0], f["box"][1]) for f in footprints] + [(f["box"][2], f["box"][3]) for f in footprints]
     bbox = [r3(min(p[0] for p in edge)), r3(min(p[1] for p in edge)), r3(max(p[0] for p in edge)), r3(max(p[1] for p in edge))]
     return {"nets": list(nets), "footprints": footprints, "tracks": tracks, "vias": vias, "zones": zones,
-            "bbox": bbox, "pad_net": pad_net, "outline": outline, "copper": copper}
+            "bbox": bbox, "pad_net": pad_net, "outline": outline, "copper": copper, "look": board_look(b)}
+
+
+def board_look(b: list) -> dict:
+    """How the board looks, from its stackup: solder mask and silkscreen colours per side (KiCad's
+    names, as "Green", or "#RRGGBBAA"), the copper finish and the thickness in mm."""
+    look: dict = {"mask": {}, "silk": {}, "finish": "", "thickness": 1.6}
+    general = child(b, "general")
+    thickness = child(general, "thickness") if general else None
+    if thickness and len(thickness) > 1:
+        look["thickness"] = float(thickness[1])
+    setup = child(b, "setup")
+    stackup = child(setup, "stackup") if setup else None
+    if stackup:
+        for layer in children(stackup, "layer"):
+            kind = str((child(layer, "type") or ["", ""])[1])
+            colour = str((child(layer, "color") or ["", ""])[1])
+            side = "F" if kind.startswith("Top") else "B" if kind.startswith("Bottom") else ""
+            if side and colour:
+                if "Solder Mask" in kind:
+                    look["mask"][side] = colour
+                elif "Silk Screen" in kind:
+                    look["silk"][side] = colour
+        finish = child(stackup, "copper_finish")
+        if finish and len(finish) > 1:
+            look["finish"] = str(finish[1])
+    return look
 
 
 def board_outline(b: list) -> list[list[tuple[float, float]]]:
@@ -780,19 +806,24 @@ def model_dirs() -> list[Path]:
     return [d for d in out if d.is_dir()]
 
 
-# KiCad's 3D model library: its mirror on GitHub (generous limits), then the original on gitlab.com
+OLD_ALIAS = re.compile(r'\(model ":(KICAD\d*_3DMODEL_DIR):')  # an old way of writing ${KICAD6_3DMODEL_DIR}/
+
+# KiCad's 3D model library: its old mirror on GitHub (generous limits; models up to 2021), then
+# the library itself on gitlab.com (all models; few requests allowed without an account)
 MODEL_SOURCES = ("https://raw.githubusercontent.com/KiCad/kicad-packages3D/master/{path}",
                  "https://gitlab.com/kicad/libraries/kicad-packages3D/-/raw/{major}.0/{path}",
                  "https://gitlab.com/kicad/libraries/kicad-packages3D/-/raw/master/{path}")
 
 
-def fetch_models(pcb: Path, kicad_version: str = "") -> int:
+def fetch_models(pcb: Path, kicad_version: str = "", budget: float = 90) -> int:
     """KiCad's standard 3D models the board names, when KiCad's model library is not installed
     here (as in the server image): each STEP model fetched once from KiCad's public library into
     a cache, and KiCad's path variables pointed at the cache (a model named as .wrl is drawn from
-    its STEP, see populated_board). Only the models' file names are sent. Off with
-    BOARDATLAS_MODEL_DOWNLOAD=0. Returns how many of the board's models are there now."""
+    its STEP, see populated_board). Only the models' file names are sent. When gitlab.com says
+    too many requests, it is not asked again until it allows; what is missing then comes with a
+    later build. Off with BOARDATLAS_MODEL_DOWNLOAD=0. Returns how many of the models are here."""
     import os
+    import threading
     import time as _time
     import urllib.error
     import urllib.parse
@@ -800,7 +831,7 @@ def fetch_models(pcb: Path, kicad_version: str = "") -> int:
     from concurrent.futures import ThreadPoolExecutor
     if os.environ.get("BOARDATLAS_MODEL_DOWNLOAD", "1") == "0" or model_dirs():
         return 0
-    text = pcb.read_text(encoding="utf-8", errors="replace")
+    text = OLD_ALIAS.sub(r'(model "${\1}/', pcb.read_text(encoding="utf-8", errors="replace"))
     wanted, variables = set(), set()
     for var, rel in re.findall(r'\(model "\$\{(KICAD\d*_3DMODEL_DIR)\}/([^"]+)"', text):
         if not re.fullmatch(r"[\w .+,()\-]+\.3dshapes/[\w .+,()\-]+\.(?:step|stp|wrl)", rel, re.I):
@@ -813,25 +844,31 @@ def fetch_models(pcb: Path, kicad_version: str = "") -> int:
     cache.mkdir(parents=True, exist_ok=True)
     gone_list = cache / "not-in-the-library.txt"  # asked for before and not there: not asked for again
     gone = set(gone_list.read_text(encoding="utf-8").splitlines()) if gone_list.exists() else set()
+    wait_file = cache / "gitlab-asks-again-after.txt"  # when gitlab.com said too many: from when it allows
+    try:
+        gitlab_from = float(wait_file.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        gitlab_from = 0.0
     major = (re.match(r"(\d+)\.", kicad_version) or re.match("()", "")).group(1) or "10"
-    stop = []  # set when the library cannot be reached at all
+    deadline = _time.time() + budget
+    state = {"gitlab_ok": _time.time() >= gitlab_from, "offline": False}
+    one_at_a_time = threading.Lock()  # gitlab.com: one request at a time
 
-    def get(url: str) -> bytes | int:  # the file, or the HTTP status that said no
-        for attempt in range(3):
-            try:
-                with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "boardatlas"}), timeout=60) as r:
-                    return r.read(80_000_000)
-            except urllib.error.HTTPError as e:
-                if e.code == 429 and attempt < 2:  # too many at once: wait as asked, then again
-                    _time.sleep(min(30, int(e.headers.get("Retry-After") or 5)))
-                    continue
-                return e.code
-            except (urllib.error.URLError, OSError):
-                stop.append(url)
-                return 0
-        return 429
+    def get(url: str) -> bytes | int:  # the file, or the HTTP status that said no (0: no answer)
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "boardatlas"}), timeout=60) as r:
+                return r.read(80_000_000)
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and "gitlab.com" in url:
+                state["gitlab_ok"] = False
+                wait = min(int(e.headers.get("Retry-After") or 3600), 6 * 3600)
+                wait_file.write_text(str(_time.time() + wait), encoding="utf-8")
+            return e.code
+        except (urllib.error.URLError, OSError):
+            state["offline"] = True
+            return 0
 
-    def fetch(rel: str) -> bool | None:  # True: here; False: not in the library; None: no answer
+    def fetch(rel: str) -> bool | None:  # True: here; False: not in the library; None: not known
         target = cache / rel
         if target.is_file():
             return True
@@ -839,9 +876,16 @@ def fetch_models(pcb: Path, kicad_version: str = "") -> int:
             return False
         answers = []
         for source in MODEL_SOURCES:
-            if stop:
+            if state["offline"] or _time.time() > deadline:
                 return None
-            got = get(source.format(major=major, path=urllib.parse.quote(rel)))
+            url = source.format(major=major, path=urllib.parse.quote(rel))
+            if "gitlab.com" in url:
+                if not state["gitlab_ok"]:
+                    return None
+                with one_at_a_time:
+                    got = get(url) if state["gitlab_ok"] else 429
+            else:
+                got = get(url)
             if isinstance(got, bytes):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 part = target.with_name(target.name + ".part")
@@ -856,12 +900,13 @@ def fetch_models(pcb: Path, kicad_version: str = "") -> int:
     new_gone = {rel for rel, ok in results.items() if ok is False}
     if new_gone - gone:
         gone_list.write_text("\n".join(sorted(gone | new_gone)), encoding="utf-8")
-    if stop:
-        log("KiCad's model library could not be reached: parts without a model get stand-ins")
     for var in variables:
         os.environ[var] = str(cache)
     here = sum(1 for ok in results.values() if ok)
-    log(f"KiCad's 3D models: {here} of {len(results)} here (from KiCad's library, kept in {cache})")
+    later = sum(1 for ok in results.values() if ok is None)
+    log(f"KiCad's 3D models: {here} of {len(results)} here (from KiCad's library, kept in {cache})"
+        + (f"; {later} could not be fetched now ({'no connection' if state['offline'] else 'gitlab.com allows few requests'}),"
+           " they come with a later build" if later else ""))
     return here
 
 
@@ -871,6 +916,7 @@ def model_found(path: str, pcb: Path, libs: list[Path], exact: bool = False) -> 
     import os
     if path.startswith("kicad-embed://"):  # stored in the board file itself
         return True
+    path = re.sub(r"^:(KICAD\d*_3DMODEL_DIR):", r"${\1}/", path)
     def var(m: re.Match) -> str:
         name = m.group(1)
         if name == "KIPRJMOD":
@@ -892,9 +938,11 @@ def model_found(path: str, pcb: Path, libs: list[Path], exact: bool = False) -> 
     return False
 
 
-def populated_board(pcb: Path, tmp: Path) -> tuple[Path, int]:
+def populated_board(pcb: Path, tmp: Path, standins: list | None = None) -> tuple[Path, int]:
     """A copy of the board in which every part without a 3D model (none named, or none KiCad can
-    find, as when its model library is not installed) gets a stand-in model."""
+    find, as when its model library is not installed) gets a stand-in model. Each stand-in is also
+    listed in standins, for the 3D view: [ref, x, y (board mm, its centre), length, width, height,
+    angle (degrees, KiCad's), side, colour]."""
     text = pcb.read_text(encoding="utf-8")
     tree = parse_sexpr(text)
     # each stand-in goes right after its footprint's name: KiCad reads a footprint's items in any
@@ -908,6 +956,7 @@ def populated_board(pcb: Path, tmp: Path) -> tuple[Path, int]:
     files: dict[str, Path] = {}
     pieces, last, added = [], 0, 0
     libs = model_dirs()
+    text = OLD_ALIAS.sub(r'(model "${\1}/', text)
     for path in sorted(set(re.findall(r'\(model "([^"]+\.wrl)"', text, re.I))):  # VRML named, only STEP there
         if not model_found(path, pcb, libs, exact=True) and model_found(path[:-4] + ".step", pcb, libs, exact=True):
             text = text.replace(f'(model "{path}"', f'(model "{path[:-4]}.step"')
@@ -917,6 +966,9 @@ def populated_board(pcb: Path, tmp: Path) -> tuple[Path, int]:
         shown = [m for m in children(fp, "model") if len(m) > 1 and not any(isinstance(x, list) and x[:2] == ["hide", "yes"] for x in m)]
         if any(model_found(str(m[1]), pcb, libs) for m in shown):
             continue
+        attrs = set((child(fp, "attr") or [])[1:])
+        if attrs & {"board_only", "exclude_from_pos_files", "dnp"}:
+            continue  # not a part that is placed: stitching vias, test points, holes, logos, not fitted
         spec = body_spec(fp)
         if not spec:
             continue
@@ -926,6 +978,16 @@ def populated_board(pcb: Path, tmp: Path) -> tuple[Path, int]:
             files[key].write_text(vrml_model(spec), encoding="utf-8")
         # model offsets have y pointing up; a bottom part's model is also flipped, which undoes that
         oy = spec["cy"] if child(fp, "layer")[1] == "B.Cu" else -spec["cy"]
+        if standins is not None:
+            at = child(fp, "at")
+            angle = float(at[3]) if len(at) > 3 else 0.0
+            c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+            x, y = float(at[1]) + spec["cx"] * c + spec["cy"] * s, float(at[2]) - spec["cx"] * s + spec["cy"] * c
+            rgb = RGB.get(spec["family"], RGB["IC"])[0]
+            standins.append([prop(fp, "Reference") or "?", round(x, 3), round(y, 3), round(spec["lx"], 3),
+                             round(spec["ly"], 3), round(spec["h"], 3), angle,
+                             "B" if child(fp, "layer")[1] == "B.Cu" else "F",
+                             "#%02x%02x%02x" % tuple(round(v * 255) for v in rgb)])
         pieces += [text[last:end], f'\n\t\t(model "{files[key].as_posix()}"\n\t\t\t(offset\n\t\t\t\t(xyz {spec["cx"]:.4f} {oy:.4f} 0)\n'
                    f'\t\t\t)\n\t\t\t(scale\n\t\t\t\t(xyz 1 1 1)\n\t\t\t)\n\t\t\t(rotate\n\t\t\t\t(xyz 0 0 0)\n\t\t\t)\n\t\t)']
         last = end
@@ -942,6 +1004,18 @@ def board_render(cli: KiCadCli, pcb: Path, side: str, size: int, tmp: Path) -> b
     cli("pcb", "render", "--side", "top" if side == "F" else "bottom", "--quality", "basic", "-w", str(size),
         "-h", str(size), "--background", "transparent", "-o", str(out), str(pcb), quiet=True)
     return out.read_bytes()
+
+
+def board_glb(cli: KiCadCli, pcb: Path, tmp: Path) -> bytes | None:
+    """The board in 3D for the viewer: KiCad's glTF export of the board body and the parts' 3D
+    models (STEP; stand-ins are drawn by the viewer). None if KiCad could not make it."""
+    out = tmp / "board.glb"
+    try:
+        cli("pcb", "export", "glb", "--subst-models", "-f", "-o", str(out), str(pcb), quiet=True)
+    except SystemExit as e:
+        log(f"no 3D view: KiCad's 3D export failed ({e})")
+        return None
+    return out.read_bytes() if out.is_file() and out.stat().st_size else None
 
 
 def git_version(where: Path) -> str:
@@ -1031,6 +1105,7 @@ def main() -> None:
     ap.add_argument("--version-label", default=None,
                     help="shown next to the title (default: the git tag, from git describe --tags)")
     ap.add_argument("--no-render", action="store_true", help="skip the ray-traced board pictures (faster)")
+    ap.add_argument("--no-3d", action="store_true", help="leave out the 3D view of the board (smaller page)")
     ap.add_argument("--no-model-download", action="store_true",
                     help="do not fetch KiCad's standard 3D models from its public library when they are not installed")
     ap.add_argument("--no-standins", action="store_true",
@@ -1122,20 +1197,21 @@ def main() -> None:
             for key, text in layers:
                 sides[side]["layers"].append([key, len(svgs)])
                 svgs.append(gz64(text))
-        if not args.no_render:
-            shown = pcb
+        shown, standins, glb = pcb, [], None
+        if not (args.no_render and args.no_3d):
             if not args.no_model_download:
-                import os
-                if not os.environ.get("BOARDATLAS_MODEL_DOWNLOAD"):
-                    os.environ["BOARDATLAS_MODEL_DOWNLOAD"] = "1"
                 fetch_models(pcb, cli("version", quiet=True))
             if not args.no_standins:
-                shown, added = populated_board(pcb, tmp)
+                shown, added = populated_board(pcb, tmp, standins)
                 log(f"stand-in 3D bodies for {added} parts without a model")
+        if not args.no_render:
             log("ray-tracing the board (front and back)")
             for side in ("F", "B"):
                 renders[side] = len(images)
                 images.append(base64.b64encode(board_render(cli, shown, side, args.render_size, tmp)).decode("ascii"))
+        if not args.no_3d:
+            log("the board in 3D")
+            glb = board_glb(cli, shown, tmp)
 
     for fp in board["footprints"]:
         parts.setdefault(fp["ref"], {"value": "", "footprint": ""})["side"] = fp["side"]
@@ -1146,7 +1222,8 @@ def main() -> None:
         "schematic": {"nets": list(nets), "sheets": sch_sheets, "busAliases": aliases},
         "board": {"nets": board["nets"], "bbox": board["bbox"], "sides": sides, "renders": renders,
                   "footprints": board["footprints"], "tracks": board["tracks"], "vias": board["vias"],
-                  "zones": board["zones"], "copper": {str(k): c for k, c in sorted(board["copper"].items())}},
+                  "zones": board["zones"], "copper": {str(k): c for k, c in sorted(board["copper"].items())},
+                  "look": board["look"], **({"standins": standins} if glb else {})},
         "netMap": {"schToBoard": sch_to_board, "boardToSch": board_to_sch},
         **({"checks": checks} if checks else {}),
     }
@@ -1159,7 +1236,8 @@ def main() -> None:
         if args.changes:
             args.changes.write_text(changes_markdown(changes), encoding="utf-8")
     payload = ("<script>window.KV_DATA=\"" + gz64(json.dumps(data, separators=(",", ":"))) + "\";"
-               "window.KV_SVGS=" + json.dumps(svgs) + ";window.KV_IMGS=" + json.dumps(images) + ";</script>")
+               "window.KV_SVGS=" + json.dumps(svgs) + ";window.KV_IMGS=" + json.dumps(images) + ";"
+               + ("window.KV_GLB=\"" + gz64(glb) + "\";" if glb else "") + "</script>")
     page = TEMPLATE.read_text(encoding="utf-8")
     if PLACEHOLDER not in page:
         sys.exit(f"{TEMPLATE} has no {PLACEHOLDER} placeholder")

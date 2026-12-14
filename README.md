@@ -36,13 +36,20 @@ sides, and the inspector lists its pages and pads.*
   board or the page.
 - **Changes** since an earlier version (with `--compare`): parts added, removed, changed
   and moved, nets that connect differently, and nets routed to another length.
-- **Board front and back**, rotatable in 90° steps, in two looks:
+- **Board front and back**, rotatable in 90° steps and mirrored if you like, in three looks:
   - **CAD:** KiCad's layer colours. **Layers** picks what is drawn: copper, solder
     mask, fabrication, silkscreen, courtyard and board edge (fabrication, courtyard and
     mask start hidden).
-  - **Rendered:** KiCad's ray-traced picture of each side. Parts without a 3D model get a
-    simple stand-in body, sized from their IPC footprint name (`CAPC1005X06N` =
-    1.0 × 0.5 × 0.6 mm) or their fabrication outline.
+  - **Rendered:** KiCad's ray-traced picture of each side.
+  - **3D:** the board to turn, move and zoom: the parts' 3D models on the board, its
+    surface in the board's own solder mask, silkscreen and finish colours. A click on a
+    part selects it everywhere; a part selected elsewhere is turned to.
+
+  When KiCad's library of 3D models is not installed (as on a server), the standard models
+  a board names are fetched from KiCad's public library and kept for the next time; only
+  the models' file names are sent. Parts without any 3D model get a simple stand-in body,
+  sized from their IPC footprint name (`CAPC1005X06N` = 1.0 × 0.5 × 0.6 mm) or their
+  fabrication outline; stitching vias, test points, holes and logos get none.
 - **Lock** front and back: same zoom, and panning one side moves the other, mirrored,
   as if looking through the board.
 - **Dim** the board except what is highlighted.
@@ -77,7 +84,9 @@ as Markdown, without KiCad.
 | `--title TEXT` | title in the page (default: the project name) |
 | `--version-label TEXT` | shown next to the title (default: `git describe --tags` of the project folder) |
 | `--no-render` | leave out the ray-traced pictures (faster, smaller file) |
-| `--no-standins` | ray-trace only the 3D models the footprints have |
+| `--no-standins` | show only the 3D models the footprints have (no stand-in bodies) |
+| `--no-3d` | leave out the 3D view (smaller file) |
+| `--no-model-download` | do not fetch KiCad's standard 3D models when they are not installed (also `BOARDATLAS_MODEL_DOWNLOAD=0`) |
 | `--render-size PX` | size of the ray-traced pictures (default 2400) |
 | `--no-checks` | leave out KiCad's DRC and ERC |
 | `--compare OLD.html` | an atlas of an earlier version: the page lists what changed since |
@@ -119,6 +128,7 @@ first time in each job.
 | `version-label` | `git describe --tags` | shown next to the title |
 | `render` | `true` | include the ray-traced pictures |
 | `standins` | `true` | stand-in bodies for parts without a 3D model |
+| `view-3d` | `true` | include the board in 3D |
 | `checks` | `true` | include KiCad's DRC and ERC findings |
 | `compare` | | an atlas of an earlier version, to list what changed since |
 | `changes` | | with `compare`: a Markdown file to write the changes to |
@@ -173,7 +183,7 @@ It runs the published image `ghcr.io/fantana21/boardatlas-server` (`latest`, or
 ## How it works
 
 `kicad-cli` exports every schematic sheet and both board sides as SVG, the netlist, and
-optionally the ray-traced pictures. BoardAtlas reads the `.kicad_sch` and `.kicad_pcb`
+optionally the ray-traced pictures and the board in 3D (glTF). BoardAtlas reads the `.kicad_sch` and `.kicad_pcb`
 files for the geometry it needs to highlight and hit-test (symbols, pins, wires, labels,
 footprints, pads, tracks, vias, poured copper). Parts match by reference. Nets match
 through the pins they connect, because schematic and board name them differently

@@ -1,0 +1,707 @@
+// The board in 3D: KiCad's glTF export of the board body and the parts' models (window.KV_GLB,
+// gzipped), the board's surface painted from the CAD layers in the board's own colours, and boxes
+// for parts without a model. Plain WebGL2, drawn only when something changes; a click picks a part
+// from an ID picture drawn just for that click.
+import { useEffect, useImperativeHandle, useRef, useState, type RefObject } from "react";
+import { gunzipBytes, selectParts, svgUrl, type Model, type Selection, type Side } from "./data";
+
+export interface Board3DHandle {
+  view: (v: "above" | "below" | "fit") => void;
+}
+
+declare global {
+  interface Window {
+    KV_GLB?: string;
+  }
+}
+
+export const has3D = () => typeof window.KV_GLB === "string" && window.KV_GLB.length > 0;
+
+// ---------------------------------------------------------------------------- small matrix maths
+type M4 = Float32Array;
+const ident = (): M4 => new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+function mul(a: M4, b: M4): M4 {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++)
+    for (let r = 0; r < 4; r++)
+      o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+  return o;
+}
+function trs(t?: number[], q?: number[], s?: number[]): M4 {
+  const [x, y, z, w] = q ?? [0, 0, 0, 1], [sx, sy, sz] = s ?? [1, 1, 1];
+  const m = new Float32Array([
+    (1 - 2 * (y * y + z * z)) * sx, 2 * (x * y + z * w) * sx, 2 * (x * z - y * w) * sx, 0,
+    2 * (x * y - z * w) * sy, (1 - 2 * (x * x + z * z)) * sy, 2 * (y * z + x * w) * sy, 0,
+    2 * (x * z + y * w) * sz, 2 * (y * z - x * w) * sz, (1 - 2 * (x * x + y * y)) * sz, 0,
+    t?.[0] ?? 0, t?.[1] ?? 0, t?.[2] ?? 0, 1,
+  ]);
+  return m;
+}
+function perspective(fovy: number, aspect: number, near: number, far: number): M4 {
+  const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+  return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0]);
+}
+type V3 = [number, number, number];
+const sub3 = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a: V3): V3 => {
+  const l = Math.hypot(...a) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+};
+const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+// ---------------------------------------------------------------------------- the board's colours
+// KiCad's stackup colour names (sRGB) and the copper finishes
+const MASK: Record<string, string> = {
+  Green: "#14532d", "Light Green": "#5ba80c", "Saturated Green": "#0d680b", Red: "#b51315", "Light Red": "#d2280e",
+  "Red/Orange": "#ef3529", Blue: "#023ba2", "Light Blue 1": "#364f74", "Light Blue 2": "#3d5582", "Green/Blue": "#154650",
+  Black: "#161616", White: "#ececec", Purple: "#3b0f6b", "Light Purple": "#771f5b", Yellow: "#c2c300",
+};
+const SILK: Record<string, string> = { White: "#f2f2f2", Black: "#151515", Yellow: "#d8d200", Red: "#c8201e", Blue: "#1d4fd0", Green: "#1f8a3a" };
+function stackColour(name: string | undefined, table: Record<string, string>, fallback: string): string {
+  if (!name) return fallback;
+  if (/^#[0-9a-f]{6}/i.test(name)) return name.slice(0, 7);
+  return table[name] ?? fallback;
+}
+function finishColour(finish: string): string {
+  const f = finish.toLowerCase();
+  if (/hal|hasl|tin|silver|lead/.test(f)) return "#c9cbcf";
+  if (/osp|bare|copper/.test(f)) return "#c27a4a";
+  return "#d4ad4f"; // ENIG, gold, or not given
+}
+function mix(a: string, b: string, t: number): string {
+  const p = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const [x, y] = [p(a), p(b)];
+  return "#" + x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, "0")).join("");
+}
+
+/** One side's surface: solder mask over the substrate, lighter over copper, silkscreen, and the
+ * pads (the mask's openings) in the finish's colour; in board mm over the given box. */
+async function surface(model: Model, side: Side, box: number[], px: number): Promise<HTMLCanvasElement> {
+  const b = model.data.board, look = b.look;
+  const mask = stackColour(look?.mask?.[side], MASK, MASK.Green);
+  const silk = stackColour(look?.silk?.[side], SILK, SILK.White);
+  const W = Math.round((box[2] - box[0]) * px), H = Math.round((box[3] - box[1]) * px);
+  const out = document.createElement("canvas");
+  out.width = W;
+  out.height = H;
+  const ctx = out.getContext("2d")!;
+  ctx.fillStyle = mix(mask, "#000000", 0.18);
+  ctx.fillRect(0, 0, W, H);
+  const tmp = document.createElement("canvas");
+  tmp.width = W;
+  tmp.height = H;
+  const t = tmp.getContext("2d")!;
+  const layers = new Map(b.sides[side].layers);
+  const { w, h } = b.sides[side];
+  const paint = async (key: string, colour: string) => {
+    const i = layers.get(key);
+    if (i === undefined) return;
+    const img = new Image();
+    img.src = await svgUrl(i);
+    await img.decode();
+    t.globalCompositeOperation = "source-over";
+    t.clearRect(0, 0, W, H);
+    t.drawImage(img, -box[0] * px, -box[1] * px, w * px, h * px);
+    t.globalCompositeOperation = "source-in";
+    t.fillStyle = colour;
+    t.fillRect(0, 0, W, H);
+    ctx.drawImage(tmp, 0, 0);
+  };
+  await paint("cu", mix(mask, "#ffffff", 0.16));
+  await paint("silk", silk);
+  await paint("mask", finishColour(look?.finish ?? ""));
+  return out;
+}
+
+// ---------------------------------------------------------------------------- glTF
+interface Gltf {
+  nodes: { name?: string; mesh?: number; children?: number[]; matrix?: number[]; translation?: number[]; rotation?: number[]; scale?: number[] }[];
+  meshes: { primitives: { attributes: Record<string, number>; indices?: number; material?: number; mode?: number }[] }[];
+  accessors: { bufferView?: number; byteOffset?: number; componentType: number; count: number; type: string; min?: number[]; max?: number[] }[];
+  bufferViews: { byteOffset?: number; byteLength: number; byteStride?: number }[];
+  materials?: { pbrMetallicRoughness?: { baseColorFactor?: number[]; metallicFactor?: number } }[];
+  scenes: { nodes: number[] }[];
+  scene?: number;
+}
+function parseGlb(buf: ArrayBuffer): { json: Gltf; bin: Uint8Array } {
+  const dv = new DataView(buf);
+  if (dv.getUint32(0, true) !== 0x46546c67) throw new Error("not a glTF file");
+  let off = 12, json: Gltf | null = null, bin: Uint8Array | null = null;
+  while (off + 8 <= buf.byteLength) {
+    const len = dv.getUint32(off, true), type = dv.getUint32(off + 4, true);
+    if (type === 0x4e4f534a) json = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, off + 8, len)));
+    else if (type === 0x004e4942) bin = new Uint8Array(buf, off + 8, len);
+    off += 8 + len;
+  }
+  if (!json || !bin) throw new Error("incomplete glTF file");
+  return { json, bin };
+}
+
+interface Item {
+  vao: WebGLVertexArrayObject;
+  count: number;
+  type: number; // index type, or 0: not indexed
+  offset: number; // of the indices
+  world: M4;
+  colour: [number, number, number, number];
+  part: number; // footprint index + 1, 0: the board or not a part
+  board: boolean;
+}
+
+// ---------------------------------------------------------------------------- shaders
+const VS = `#version 300 es
+in vec3 aPos; in vec3 aNormal;
+uniform mat4 uModel, uView, uProj;
+out vec3 vN; out vec3 vWN; out vec3 vWorld; out vec3 vView;
+void main() {
+  vec4 w = uModel * vec4(aPos, 1.0);
+  vWorld = w.xyz;
+  vec4 v = uView * w;
+  vView = v.xyz;
+  vWN = mat3(uModel) * aNormal;
+  vN = mat3(uView) * vWN;
+  gl_Position = uProj * v;
+}`;
+const FS = `#version 300 es
+precision highp float;
+in vec3 vN; in vec3 vWN; in vec3 vWorld; in vec3 vView;
+uniform vec4 uColour; uniform int uBoard; uniform sampler2D uTexF, uTexB; uniform vec4 uTexBox;
+uniform vec3 uSky; uniform vec3 uTint; uniform float uTintAmount; uniform float uFade;
+out vec4 o;
+void main() {
+  vec3 n = normalize(vN), wn = normalize(vWN);
+  if (!gl_FrontFacing) { n = -n; wn = -wn; }
+  vec3 base = uColour.rgb;
+  float spec = 0.18, shine = 40.0;
+  if (uBoard == 1 && abs(wn.y) > 0.9) {
+    vec2 uv = (vWorld.xz - uTexBox.xy) / (uTexBox.zw - uTexBox.xy);
+    base = wn.y > 0.0 ? texture(uTexF, uv).rgb : texture(uTexB, uv).rgb;
+    spec = 0.12; shine = 24.0;
+  } else if (max(base.r, max(base.g, base.b)) > 0.45 && abs(base.r - base.b) < 0.35) {
+    spec = 0.45; shine = 64.0; // light metal: pins, leads, shields
+  }
+  base = mix(base, uTint, uTintAmount);
+  vec3 v = normalize(-vView);
+  vec3 key = normalize(vec3(-0.35, 0.75, 0.55)), fill = normalize(vec3(0.55, -0.15, 0.6));
+  float hemi = dot(n, uSky) * 0.5 + 0.5;
+  vec3 c = base * (0.28 + 0.32 * hemi)
+         + base * (0.72 * max(dot(n, key), 0.0) + 0.22 * max(dot(n, fill), 0.0))
+         + vec3(spec) * pow(max(dot(n, normalize(key + v)), 0.0), shine);
+  c = mix(c, vec3(0.03, 0.035, 0.045), uFade);
+  o = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
+}`;
+const PICK_FS = `#version 300 es
+precision highp float;
+uniform vec4 uId;
+out vec4 o;
+void main() { o = uId; }`;
+
+function program(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram {
+  const p = gl.createProgram()!;
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]] as const) {
+    const s = gl.createShader(type)!;
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) ?? "shader");
+    gl.attachShader(p, s);
+  }
+  gl.bindAttribLocation(p, 0, "aPos");
+  gl.bindAttribLocation(p, 1, "aNormal");
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? "program");
+  return p;
+}
+
+const SIZES: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
+
+/** Everything to draw: the glTF's meshes (in mm, y up, x and z as the board's x and y), plus the
+ * stand-in boxes. Returns the items and the board's top and bottom height. */
+function buildScene(gl: WebGL2RenderingContext, model: Model, json: Gltf, bin: Uint8Array) {
+  const b = model.data.board;
+  const refIndex = new Map(b.footprints.map((f, i) => [f.ref, i]));
+  const bboxArea = Math.max((b.bbox[2] - b.bbox[0]) * (b.bbox[3] - b.bbox[1]), 1);
+  // buffers: index data and vertex data must not share a WebGL buffer
+  const indexViews = new Set<number>();
+  for (const m of json.meshes) for (const p of m.primitives) if (p.indices !== undefined) indexViews.add(json.accessors[p.indices].bufferView ?? -1);
+  const glBuffers = new Map<number, WebGLBuffer>();
+  const bufferOf = (view: number): WebGLBuffer => {
+    let buf = glBuffers.get(view);
+    if (!buf) {
+      const bv = json.bufferViews[view];
+      const target = indexViews.has(view) ? gl.ELEMENT_ARRAY_BUFFER : gl.ARRAY_BUFFER;
+      buf = gl.createBuffer()!;
+      const current = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+      gl.bindVertexArray(null); // an index buffer bound now would become the open vertex array's
+      gl.bindBuffer(target, buf);
+      gl.bufferData(target, bin.subarray(bv.byteOffset ?? 0, (bv.byteOffset ?? 0) + bv.byteLength), gl.STATIC_DRAW);
+      gl.bindVertexArray(current);
+      glBuffers.set(view, buf);
+    }
+    return buf;
+  };
+  const vaos = new Map<string, { vao: WebGLVertexArrayObject; count: number; type: number; offset: number }>();
+  const vaoOf = (mi: number, pi: number) => {
+    const key = `${mi}:${pi}`;
+    let v = vaos.get(key);
+    if (v) return v;
+    const p = json.meshes[mi].primitives[pi];
+    const vao = gl.createVertexArray()!;
+    gl.bindVertexArray(vao);
+    for (const [name, loc] of [["POSITION", 0], ["NORMAL", 1]] as const) {
+      const ai = p.attributes[name];
+      if (ai === undefined) {
+        gl.disableVertexAttribArray(loc);
+        gl.vertexAttrib3f(loc, 0, 1, 0);
+        continue;
+      }
+      const a = json.accessors[ai];
+      gl.bindBuffer(gl.ARRAY_BUFFER, bufferOf(a.bufferView!));
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, SIZES[a.type], a.componentType, false, json.bufferViews[a.bufferView!].byteStride ?? 0, a.byteOffset ?? 0);
+    }
+    let count = json.accessors[p.attributes.POSITION].count, type = 0, offset = 0;
+    if (p.indices !== undefined) {
+      const a = json.accessors[p.indices];
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bufferOf(a.bufferView!));
+      count = a.count;
+      type = a.componentType;
+      offset = a.byteOffset ?? 0;
+    }
+    gl.bindVertexArray(null);
+    v = { vao, count, type, offset };
+    vaos.set(key, v);
+    return v;
+  };
+
+  const items: Item[] = [];
+  let boardTop = -Infinity, boardBottom = Infinity;
+  const toMm = trs(undefined, undefined, [1000, 1000, 1000]);
+  const walk = (ni: number, parent: M4, part: number, board: boolean) => {
+    const n = json.nodes[ni];
+    const local = n.matrix ? new Float32Array(n.matrix) : trs(n.translation, n.rotation, n.scale);
+    const world = mul(parent, local);
+    if (n.mesh !== undefined) {
+      json.meshes[n.mesh].primitives.forEach((p, pi) => {
+        if ((p.mode ?? 4) !== 4 || p.attributes.POSITION === undefined) return;
+        const f = json.materials?.[p.material ?? -1]?.pbrMetallicRoughness?.baseColorFactor ?? [0.6, 0.6, 0.6, 1];
+        items.push({ ...vaoOf(n.mesh!, pi), world, colour: [f[0], f[1], f[2], f[3] ?? 1], part, board });
+        if (board) {
+          const a = json.accessors[p.attributes.POSITION];
+          if (a.min && a.max)
+            for (const yv of [a.min[1], a.max[1]]) {
+              const y = world[1] * a.min[0] + world[5] * yv + world[9] * a.min[2] + world[13];
+              boardTop = Math.max(boardTop, y);
+              boardBottom = Math.min(boardBottom, y);
+            }
+        }
+      });
+    }
+    for (const c of n.children ?? []) walk(c, world, part, board);
+  };
+  // the scene's top nodes are the parts (named by reference) and the board; a node without a
+  // reference is a part if it sits where a footprint is, else the board when it is board-sized
+  const fpAt = new Map(b.footprints.map((f, i) => [`${f.x.toFixed(2)},${f.y.toFixed(2)}`, i]));
+  const extent = (ni: number): number => {
+    let area = 0;
+    const visit = (k: number) => {
+      const n = json.nodes[k];
+      if (n.mesh !== undefined)
+        for (const p of json.meshes[n.mesh].primitives) {
+          const a = json.accessors[p.attributes.POSITION];
+          if (a.min && a.max) area = Math.max(area, (a.max[0] - a.min[0]) * (a.max[2] - a.min[2]) * 1e6);
+        }
+      (n.children ?? []).forEach(visit);
+    };
+    visit(ni);
+    return area;
+  };
+  const tops = json.scenes[json.scene ?? 0].nodes.flatMap((r) => (json.nodes[r].mesh === undefined && !refIndex.has(json.nodes[r].name ?? "") ? json.nodes[r].children ?? [] : [r]));
+  const rootMatrix = (() => {
+    const r = json.nodes[json.scenes[json.scene ?? 0].nodes[0]];
+    return r.mesh === undefined && !refIndex.has(r.name ?? "") ? (r.matrix ? new Float32Array(r.matrix) : trs(r.translation, r.rotation, r.scale)) : ident();
+  })();
+  const base = mul(toMm, rootMatrix);
+  for (const ni of tops) {
+    const n = json.nodes[ni];
+    let fp = refIndex.get(n.name ?? "");
+    if (fp === undefined && n.translation) fp = fpAt.get(`${(n.translation[0] * 1000).toFixed(2)},${(n.translation[2] * 1000).toFixed(2)}`);
+    const board = fp === undefined && extent(ni) > bboxArea * 0.4;
+    walk(ni, base, fp === undefined ? 0 : fp + 1, board);
+  }
+  if (!isFinite(boardTop)) {
+    boardTop = b.look?.thickness ?? 1.6;
+    boardBottom = 0;
+  }
+  // stand-ins: a unit box, placed and sized per part
+  if (b.standins?.length) {
+    const P: number[] = [], N: number[] = [], I: number[] = [];
+    const faces: [V3, V3, V3][] = [[[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 1, 0], [0, 0, -1]], [[0, 1, 0], [0, 0, 1], [1, 0, 0]],
+      [[0, -1, 0], [0, 0, -1], [1, 0, 0]], [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [-1, 0, 0], [0, 1, 0]]];
+    for (const [n, u, v] of faces) {
+      const k = P.length / 3;
+      for (const [su, sv] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        P.push(...[0, 1, 2].map((i) => 0.5 * (n[i] + su * u[i] + sv * v[i])));
+        N.push(...n);
+      }
+      I.push(k, k + 1, k + 2, k, k + 2, k + 3);
+    }
+    const vao = gl.createVertexArray()!;
+    gl.bindVertexArray(vao);
+    for (const [data, loc] of [[P, 0], [N, 1]] as const) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
+    }
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(I), gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    for (const [ref, x, y, lx, ly, h, angle, side, colour] of b.standins) {
+      const a = (angle * Math.PI) / 180, yc = side === "B" ? boardBottom - h / 2 : boardTop + h / 2;
+      const q = [0, Math.sin(a / 2), 0, Math.cos(a / 2)];
+      const rgb = [1, 3, 5].map((i) => Math.pow(parseInt(colour.slice(i, i + 2), 16) / 255, 2.2));
+      items.push({ vao, count: 36, type: gl.UNSIGNED_SHORT, offset: 0, world: trs([x, yc, y], q, [lx, h, ly]), colour: [rgb[0], rgb[1], rgb[2], 1],
+                   part: (refIndex.get(ref) ?? -1) + 1, board: false });
+    }
+  }
+  return { items, boardTop, boardBottom };
+}
+
+// ---------------------------------------------------------------------------- the view
+interface Camera {
+  target: V3;
+  dist: number;
+  theta: number; // around the vertical; 0: looking from the board's lower edge
+  phi: number; // above the board (positive) or below
+}
+const FOV = (32 * Math.PI) / 180;
+
+export function Board3D({ model, selection, onSelect, handle, dim }: {
+  model: Model;
+  selection: Selection | null;
+  onSelect: (s: Selection) => void;
+  handle: RefObject<Board3DHandle | null>;
+  dim: boolean; // fade what is not selected
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [status, setStatus] = useState<string>("Loading the 3D model…");
+  const api = useRef<{ draw: () => void; setView: (v: "above" | "below" | "fit") => void; setSelected: (refs: Set<string>, jump: boolean) => void } | null>(null);
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+  const dimRef = useRef(dim);
+  dimRef.current = dim;
+  useImperativeHandle(handle, () => ({ view: (v) => api.current?.setView(v) }), []);
+
+  useEffect(() => {
+    const el = canvas.current!;
+    const gl = el.getContext("webgl2", { antialias: true, alpha: true, premultipliedAlpha: true });
+    if (!gl) {
+      setStatus("This browser cannot show 3D (no WebGL 2).");
+      return;
+    }
+    let alive = true, frame = 0;
+    const cleanups: (() => void)[] = [];
+    (async () => {
+      const { json, bin } = parseGlb(await gunzipBytes(window.KV_GLB!));
+      if (!alive) return;
+      const prog = program(gl, VS, FS), pick = program(gl, VS, PICK_FS);
+      const U = (p: WebGLProgram, n: string) => gl.getUniformLocation(p, n);
+      const { items, boardTop, boardBottom } = buildScene(gl, model, json, bin);
+      const b = model.data.board;
+      const box = [b.bbox[0] - 1, b.bbox[1] - 1, b.bbox[2] + 1, b.bbox[3] + 1];
+      const span = Math.max(box[2] - box[0], box[3] - box[1]);
+      // the board's surfaces, as sharp as the GPU allows within reason
+      const px = Math.min(40, Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), 3072) / span);
+      const textures: WebGLTexture[] = [];
+      for (const side of ["F", "B"] as Side[]) {
+        const c = await surface(model, side, box, px);
+        if (!alive) return;
+        const tex = gl.createTexture()!;
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, gl.RGBA, gl.UNSIGNED_BYTE, c);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
+        if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+        textures.push(tex);
+      }
+      setStatus("");
+
+      const centre: V3 = [(b.bbox[0] + b.bbox[2]) / 2, (boardTop + boardBottom) / 2, (b.bbox[1] + b.bbox[3]) / 2];
+      // far enough to see the whole board (and its parts) in this pane, looked at from this height
+      const fitDist = (phi: number) => {
+        const t = Math.tan(FOV / 2), aspect = Math.max(el.clientWidth, 1) / Math.max(el.clientHeight, 1);
+        const bw = b.bbox[2] - b.bbox[0], bh = b.bbox[3] - b.bbox[1];
+        const tall = bh * Math.abs(Math.sin(phi)) + 12 * Math.abs(Math.cos(phi));
+        return Math.max(bw / (2 * t * aspect), tall / (2 * t)) * 1.15 + 6;
+      };
+      const home = (phi = (50 * Math.PI) / 180): Camera => ({ target: [...centre], dist: fitDist(phi), theta: 0, phi });
+      let cam = home();
+      let selected = new Set<number>();
+      let anim: { from: Camera; to: Camera; t0: number } | null = null;
+
+      const eyeOf = (c: Camera): V3 => [
+        c.target[0] + c.dist * Math.sin(c.theta) * Math.cos(c.phi),
+        c.target[1] + c.dist * Math.sin(c.phi),
+        c.target[2] + c.dist * Math.cos(c.theta) * Math.cos(c.phi),
+      ];
+      const basis = (c: Camera) => {
+        const f = norm(sub3(c.target, eyeOf(c)));
+        const r = norm(cross(f, [0, 1, 0]));
+        return { f, r, u: cross(r, f) };
+      };
+      const viewMatrix = (c: Camera): M4 => {
+        const e = eyeOf(c), { f, r, u } = basis(c);
+        return new Float32Array([r[0], u[0], -f[0], 0, r[1], u[1], -f[1], 0, r[2], u[2], -f[2], 0, -dot(r, e), -dot(u, e), dot(f, e), 1]);
+      };
+
+      const size = () => {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(1, Math.round(el.clientWidth * dpr)), h = Math.max(1, Math.round(el.clientHeight * dpr));
+        if (el.width !== w || el.height !== h) {
+          el.width = w;
+          el.height = h;
+        }
+        return { w, h };
+      };
+      const matrices = () => {
+        const { w, h } = size();
+        const near = Math.max(cam.dist * 0.02, 0.05), far = cam.dist + span * 4;
+        return { w, h, view: viewMatrix(cam), proj: perspective(FOV, w / h, near, far) };
+      };
+      // colour: the picture; ids: each part in its own colour, for picking; depth: only the board
+      const drawItems = (p: WebGLProgram, mode: "colour" | "ids" | "depth") => {
+        const picking = mode !== "colour";
+        const { w, h, view, proj } = matrices();
+        gl.viewport(0, 0, w, h);
+        gl.enable(gl.DEPTH_TEST);
+        gl.disable(gl.CULL_FACE);
+        gl.useProgram(p);
+        gl.uniformMatrix4fv(U(p, "uView"), false, view);
+        gl.uniformMatrix4fv(U(p, "uProj"), false, proj);
+        if (!picking) {
+          gl.uniform3fv(U(p, "uSky"), [view[4], view[5], view[6]]); // world up, in view space
+          gl.uniform4fv(U(p, "uTexBox"), [box[0], box[1], box[2], box[3]]);
+          gl.uniform1i(U(p, "uTexF"), 0);
+          gl.uniform1i(U(p, "uTexB"), 1);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, textures[0]);
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, textures[1]);
+          gl.uniform3fv(U(p, "uTint"), [1.0, 0.55, 0.08]);
+        }
+        const uModel = U(p, "uModel"), uColour = U(p, "uColour"), uBoard = U(p, "uBoard"), uTintAmount = U(p, "uTintAmount"),
+          uFade = U(p, "uFade"), uId = U(p, "uId");
+        const dimOthers = dimRef.current && selected.size > 0;
+        for (const it of items) {
+          if (mode === "ids" ? !it.part : mode === "depth" ? !it.board : false) continue;
+          gl.uniformMatrix4fv(uModel, false, it.world);
+          if (mode === "ids") gl.uniform4fv(uId, [(it.part & 255) / 255, ((it.part >> 8) & 255) / 255, ((it.part >> 16) & 255) / 255, 1]);
+          else {
+            const on = it.part > 0 && selected.has(it.part - 1);
+            gl.uniform4fv(uColour, it.colour);
+            gl.uniform1i(uBoard, it.board ? 1 : 0);
+            gl.uniform1f(uTintAmount, on ? 0.55 : 0);
+            gl.uniform1f(uFade, dimOthers && !on ? (it.board ? 0.25 : 0.45) : 0);
+          }
+          gl.bindVertexArray(it.vao);
+          if (it.type) gl.drawElements(gl.TRIANGLES, it.count, it.type, it.offset);
+          else gl.drawArrays(gl.TRIANGLES, 0, it.count);
+        }
+        gl.bindVertexArray(null);
+      };
+      const draw = () => {
+        if (frame) return;
+        frame = requestAnimationFrame((now) => {
+          frame = 0;
+          if (anim) {
+            const k = Math.min(1, (now - anim.t0) / 350), e = k * k * (3 - 2 * k);
+            const L = (a: number, z: number) => a + (z - a) * e;
+            cam = {
+              target: [0, 1, 2].map((i) => L(anim!.from.target[i], anim!.to.target[i])) as V3,
+              dist: L(anim.from.dist, anim.to.dist), theta: L(anim.from.theta, anim.to.theta), phi: L(anim.from.phi, anim.to.phi),
+            };
+            if (k < 1) draw();
+            else anim = null;
+          }
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+          drawItems(prog, "colour");
+        });
+      };
+      const fly = (to: Camera) => {
+        // the shorter way round
+        while (to.theta - cam.theta > Math.PI) to.theta -= 2 * Math.PI;
+        while (cam.theta - to.theta > Math.PI) to.theta += 2 * Math.PI;
+        anim = { from: { ...cam, target: [...cam.target] }, to, t0: performance.now() };
+        draw();
+      };
+
+      // the part under a point, from an ID picture drawn for this one click
+      const fbo = gl.createFramebuffer()!, rbColour = gl.createRenderbuffer()!, rbDepth = gl.createRenderbuffer()!;
+      const partAt = (x: number, y: number): number => {
+        const { w, h } = size();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, rbColour);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, w, h);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, rbDepth);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rbColour);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rbDepth);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        // the board hides what is behind it: drawn into depth only
+        gl.colorMask(false, false, false, false);
+        drawItems(pick, "depth");
+        gl.colorMask(true, true, true, true);
+        drawItems(pick, "ids");
+        const px = new Uint8Array(4), dpr = w / el.clientWidth;
+        gl.readPixels(Math.round(x * dpr), Math.round(h - y * dpr), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return px[0] + (px[1] << 8) + (px[2] << 16);
+      };
+
+      // pointer: drag turns, right-drag or shift-drag moves, wheel or pinch zooms, click selects
+      const pointers = new Map<number, { x: number; y: number }>();
+      let moved = 0, pan = false, pinch = 0;
+      const onDown = (e: PointerEvent) => {
+        el.setPointerCapture(e.pointerId);
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        moved = 0;
+        pan = e.button === 2 || e.button === 1 || e.shiftKey;
+        anim = null;
+        if (pointers.size === 2) {
+          const [a, c] = [...pointers.values()];
+          pinch = Math.hypot(a.x - c.x, a.y - c.y);
+        }
+      };
+      const panBy = (dx: number, dy: number) => {
+        const { r, u } = basis(cam), k = (2 * cam.dist * Math.tan(FOV / 2)) / el.clientHeight;
+        cam.target = [0, 1, 2].map((i) => cam.target[i] - r[i] * dx * k + u[i] * dy * k) as V3;
+      };
+      const onMove = (e: PointerEvent) => {
+        const last = pointers.get(e.pointerId);
+        if (!last) return;
+        const dx = e.clientX - last.x, dy = e.clientY - last.y;
+        moved += Math.abs(dx) + Math.abs(dy);
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pointers.size === 2) {
+          const [a, c] = [...pointers.values()];
+          const d = Math.hypot(a.x - c.x, a.y - c.y);
+          if (pinch > 0) cam.dist = Math.min(span * 8, Math.max(span * 0.03, (cam.dist * pinch) / d));
+          pinch = d;
+          panBy(dx / 2, dy / 2);
+        } else if (pan) panBy(dx, dy);
+        else {
+          cam.theta -= dx * 0.008;
+          cam.phi = Math.max(-1.56, Math.min(1.56, cam.phi + dy * 0.008));
+        }
+        draw();
+      };
+      const onUp = (e: PointerEvent) => {
+        const was = pointers.size;
+        pointers.delete(e.pointerId);
+        if (was === 1 && moved < 5 && e.button === 0) {
+          const r = el.getBoundingClientRect(), id = partAt(e.clientX - r.left, e.clientY - r.top);
+          const fp = id ? b.footprints[id - 1] : undefined;
+          if (fp) onSelectRef.current({ ...selectParts([fp.ref], "board"), jump: false });
+          draw();
+        }
+      };
+      const onWheel = (e: WheelEvent) => {
+        e.preventDefault();
+        anim = null;
+        const k = Math.exp(Math.max(-0.5, Math.min(0.5, e.deltaY * (e.deltaMode ? 0.05 : 0.0015))));
+        const next = Math.min(span * 8, Math.max(span * 0.03, cam.dist * k));
+        // keep the board point under the mouse where it is
+        const r = el.getBoundingClientRect(), { f, r: right, u } = basis(cam);
+        const t = Math.tan(FOV / 2), nx = ((e.clientX - r.left) / r.width) * 2 - 1, ny = 1 - ((e.clientY - r.top) / r.height) * 2;
+        const dir = norm([0, 1, 2].map((i) => f[i] + right[i] * nx * t * (r.width / r.height) + u[i] * ny * t) as V3);
+        const eye = eyeOf(cam);
+        if (Math.abs(dir[1]) > 1e-4) {
+          const s = (cam.target[1] - eye[1]) / dir[1];
+          if (s > 0) {
+            const hit = [0, 1, 2].map((i) => eye[i] + dir[i] * s);
+            const keep = next / cam.dist;
+            cam.target = [0, 1, 2].map((i) => hit[i] + (cam.target[i] - hit[i]) * keep) as V3;
+          }
+        }
+        cam.dist = next;
+        draw();
+      };
+      const onDouble = () => fly(home());
+      const noMenu = (e: Event) => e.preventDefault();
+      el.addEventListener("pointerdown", onDown);
+      el.addEventListener("pointermove", onMove);
+      el.addEventListener("pointerup", onUp);
+      el.addEventListener("pointercancel", onUp);
+      el.addEventListener("wheel", onWheel, { passive: false });
+      el.addEventListener("dblclick", onDouble);
+      el.addEventListener("contextmenu", noMenu);
+      const ro = new ResizeObserver(draw);
+      ro.observe(el);
+      cleanups.push(() => {
+        ro.disconnect();
+        el.removeEventListener("pointerdown", onDown);
+        el.removeEventListener("pointermove", onMove);
+        el.removeEventListener("pointerup", onUp);
+        el.removeEventListener("pointercancel", onUp);
+        el.removeEventListener("wheel", onWheel);
+        el.removeEventListener("dblclick", onDouble);
+        el.removeEventListener("contextmenu", noMenu);
+      });
+
+      api.current = {
+        draw,
+        setView: (v) => {
+          if (v === "fit") fly(home());
+          else fly({ ...home(v === "above" ? 1.56 : -1.56), theta: v === "above" ? 0 : Math.PI });
+        },
+        setSelected: (refs, jump) => {
+          selected = new Set([...refs].map((r) => b.footprints.findIndex((f) => f.ref === r)).filter((i) => i >= 0));
+          if (jump && selected.size) {
+            // turn to the selected parts: their middle, close enough to see them
+            const fps = [...selected].map((i) => b.footprints[i]);
+            const x0 = Math.min(...fps.map((f) => f.box[0])), x1 = Math.max(...fps.map((f) => f.box[2]));
+            const y0 = Math.min(...fps.map((f) => f.box[1])), y1 = Math.max(...fps.map((f) => f.box[3]));
+            const back = fps.every((f) => f.side === "B");
+            const want = Math.max(x1 - x0, y1 - y0, 10) * 3;
+            fly({ target: [(x0 + x1) / 2, back ? boardBottom : boardTop, (y0 + y1) / 2], dist: Math.min(cam.dist, want / Math.tan(FOV / 2)),
+                  theta: back ? Math.PI : cam.theta, phi: back ? -Math.abs(cam.phi) : Math.abs(cam.phi) });
+          } else draw();
+        },
+      };
+      api.current.setSelected(new Set(selection?.refs ?? []), false);
+      draw();
+    })().catch((e) => alive && setStatus(`The 3D model could not be shown: ${e instanceof Error ? e.message : e}`));
+    const lost = (e: Event) => {
+      e.preventDefault();
+      setStatus("The graphics card dropped the 3D view; switch looks to show it again.");
+    };
+    el.addEventListener("webglcontextlost", lost);
+    return () => {
+      alive = false;
+      if (frame) cancelAnimationFrame(frame);
+      cleanups.forEach((c) => c());
+      el.removeEventListener("webglcontextlost", lost);
+      api.current = null;
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    };
+  }, [model]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    api.current?.setSelected(new Set(selection?.refs ?? []), !!selection && selection.origin !== "board" && selection.jump !== false);
+  }, [selection]);
+  useEffect(() => api.current?.draw(), [dim]);
+
+  return (
+    <div className="relative min-h-0 min-w-0 flex-1 bg-[radial-gradient(ellipse_at_50%_35%,#262b33_0%,#0b0d10_75%)]">
+      <canvas ref={canvas} className="absolute inset-0 size-full touch-none select-none outline-none" />
+      {status && <div className="absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-zinc-400">{status}</div>}
+    </div>
+  );
+}

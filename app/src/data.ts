@@ -69,6 +69,10 @@ export interface Data {
     vias: Via[];
     zones: Zone[];
     copper?: Record<string, { len: Record<string, number>; vias: number }>; // routed copper per board net
+    // the board's stackup: solder mask and silkscreen colours (KiCad's names or #RRGGBBAA), finish, thickness (mm)
+    look?: { mask: Partial<Record<Side, string>>; silk: Partial<Record<Side, string>>; finish: string; thickness: number };
+    // parts the 3D view draws as boxes (no 3D model): ref, x, y (centre), length, width, height, angle, side, colour
+    standins?: [string, number, number, number, number, number, number, Side, string][];
   };
   netMap: { schToBoard: number[]; boardToSch: Record<string, number[]> };
   // KiCad's DRC and ERC: severity, type, text, (ERC: sheet,) items [x, y, text] in board / sheet mm
@@ -119,6 +123,11 @@ declare global {
     // put in by the BoardAtlas server: which project and version this is, on a comparison both versions
     KV_SERVER?: { project: string; id: number; label: string; compare?: { a: number; b: number } };
   }
+}
+
+export async function gunzipBytes(b64: string): Promise<ArrayBuffer> {
+  const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  return new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
 }
 
 export async function gunzipText(b64: string): Promise<string> {

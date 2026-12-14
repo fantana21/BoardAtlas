@@ -1,6 +1,7 @@
-import { ArrowLeftRight, CircuitBoard, Combine, FlipHorizontal2, Layers, Link2, Maximize, MousePointerClick, RotateCw, SunDim, Tag } from "lucide-react";
+import { ArrowDownToLine, ArrowLeftRight, ArrowUpToLine, CircuitBoard, Combine, FlipHorizontal2, Layers, Link2, Maximize, MousePointerClick, RotateCw, SunDim, Tag } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { boxUnion, CAD_LAYERS, grow, renderedPicture, segDist, selectBoardNet, selectParts, stackedSvgUrl, type Box, type Footprint, type Marker, type Model, type Pad, type Picture, type Selection, type Side } from "./data";
+import { Board3D, has3D, type Board3DHandle } from "./Board3D";
 import { BACK_OPACITY, LAYER_COLOURS, throughSvgUrl } from "./boardLayers";
 import { boxesOverlap, circlesPath, GridIndex, inBox, padsPath, polygonsPath, segmentsPath } from "./geom";
 import { PanZoom, uprightTransform, type Focus, type PanZoomHandle } from "./PanZoom";
@@ -8,9 +9,9 @@ import { usePref } from "./prefs";
 import { CheckRow, Dropdown, HIDE_FIRST, HIDE_SOON, IconButton, PaneHeader, Segmented, VectorToggle } from "./ui";
 
 export type BoardMode = "F" | "B" | "FB";
-// CAD: layer colours as in KiCad; render: KiCad ray-traced picture ("real", the populated look of older
-// viewers, is shown as CAD)
-export type BoardLook = "cad" | "render";
+// CAD: layer colours as in KiCad; render: KiCad ray-traced picture; 3d: the board in 3D, to turn
+// ("real", the populated look of older viewers, is shown as CAD)
+export type BoardLook = "cad" | "render" | "3d";
 
 // what a click on the board can select, in the order it is tried
 const PICKS: { key: string; label: string; title: string }[] = [
@@ -42,7 +43,10 @@ interface Props {
 
 export function BoardPane({ model, selection, onSelect, mode, onMode, labels, onLabels, autoZoom, rotation, onRotate, mirrored, onMirror, vector, onToggleVector, look: wanted, onLook, marker }: Props) {
   const hasRender = Object.keys(model.data.board.renders ?? {}).length > 0;
-  const look: BoardLook = wanted === "render" && hasRender ? "render" : "cad";
+  const has3d = has3D();
+  const look: BoardLook = wanted === "render" && hasRender ? "render" : wanted === "3d" && has3d ? "3d" : "cad";
+  const in3d = look === "3d";
+  const view3d = useRef<Board3DHandle>(null);
   const wrap = useRef<HTMLDivElement>(null);
   // front and back next to each other or one above the other: whichever shows the board larger
   // (a wide board stacks, a tall one sits side by side), for the current rotation
@@ -104,7 +108,7 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PaneHeader icon={<CircuitBoard size={15} />} title="Board">
-        <Segmented<BoardMode>
+        {!in3d && <Segmented<BoardMode>
           value={mode}
           onChange={onMode}
           options={[
@@ -112,19 +116,20 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
             { value: "B", label: "Back", title: "Board back, seen from below (as when you turn the board over)" },
             { value: "FB", label: "Both", title: "Front and back" },
           ]}
-        />
+        />}
         <span className="flex-1 truncate text-xs text-zinc-500 dark:text-zinc-400">
-          {through ? (near === "F" ? "the back seen through" : "from below, the front seen through") : mode === "B" ? "seen from below" : ""}
+          {in3d ? "drag to turn · right-drag to move · wheel to zoom" : through ? (near === "F" ? "the back seen through" : "from below, the front seen through") : mode === "B" ? "seen from below" : ""}
           {rotation ? `${through || mode === "B" ? " · " : ""}rotated ${rotation}°` : ""}
           {mirrored ? `${through || mode === "B" || rotation ? " · " : ""}mirrored` : ""}
         </span>
-        {hasRender && ( // without KiCad's pictures there is only the CAD look: nothing to choose
+        {(hasRender || has3d) && ( // with only the CAD look there is nothing to choose
           <Segmented<BoardLook>
             value={look}
             onChange={onLook}
             options={[
               { value: "cad", label: "CAD", title: "Layer colours as in KiCad" },
-              { value: "render", label: "Rendered", title: "KiCad ray-traced picture (3D models where the parts have them)" },
+              ...(hasRender ? [{ value: "render" as const, label: "Rendered", title: "KiCad ray-traced picture (3D models where the parts have them)" }] : []),
+              ...(has3d ? [{ value: "3d" as const, label: "3D", title: "The board in 3D, with the parts' 3D models: drag to turn it" }] : []),
             ]}
           />
         )}
@@ -143,13 +148,13 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
             ))}
           </Dropdown>
         )}
-        <Dropdown icon={<MousePointerClick size={14} />} label="Select" labelClassName={HIDE_FIRST} title="What a click on the board selects">
+        {!in3d && <Dropdown icon={<MousePointerClick size={14} />} label="Select" labelClassName={HIDE_FIRST} title="What a click on the board selects">
           {PICKS.map((p) => (
             <CheckRow key={p.key} checked={picks.includes(p.key)} onChange={(on) => setPickKey(p.key, on)}>
               <span title={p.title}>{p.label}</span>
             </CheckRow>
           ))}
-        </Dropdown>
+        </Dropdown>}
         {mode === "FB" && look === "cad" && (
           <IconButton title="Combine front and back in one view: the back drawn faint under the front, as seen through the board"
                       active={combine} onClick={() => setCombine(!combine)}>
@@ -165,34 +170,51 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
             <span className="font-mono text-[10px]">{near === "F" ? "F" : "B"}</span>
           </IconButton>
         )}
-        {mode === "FB" && !through && (
+        {mode === "FB" && !through && !in3d && (
           <IconButton title="Lock front and back: same zoom, panning one moves the other (the back as seen through the board)"
                       active={lock} onClick={() => setLock(!lock)}>
             <Link2 size={14} />
             <span className={`text-[11px] font-medium ${HIDE_SOON}`}>Lock</span>
           </IconButton>
         )}
-        <IconButton title="Reference labels on the board" active={labels} onClick={() => onLabels(!labels)}>
+        {in3d && (
+          <>
+            <IconButton title="Look at the board from above" onClick={() => view3d.current?.view("above")}>
+              <ArrowDownToLine size={14} />
+              <span className={`text-[11px] font-medium ${HIDE_SOON}`}>Above</span>
+            </IconButton>
+            <IconButton title="Look at the board from below" onClick={() => view3d.current?.view("below")}>
+              <ArrowUpToLine size={14} />
+              <span className={`text-[11px] font-medium ${HIDE_SOON}`}>Below</span>
+            </IconButton>
+          </>
+        )}
+        {!in3d && <IconButton title="Reference labels on the board" active={labels} onClick={() => onLabels(!labels)}>
           <Tag size={14} />
-        </IconButton>
+        </IconButton>}
         <IconButton title="Dim the board except what is highlighted" active={dim} onClick={() => setDim(!dim)}>
           <SunDim size={14} />
           <span className={`text-[11px] font-medium ${HIDE_SOON}`}>Dim</span>
         </IconButton>
-        <IconButton title="Rotate the board by 90°" onClick={onRotate}>
-          <RotateCw size={14} />
-          <span className="font-mono text-[10px]">{rotation}°</span>
-        </IconButton>
-        <IconButton title="Mirror the board left-right" active={mirrored} onClick={onMirror}>
-          <FlipHorizontal2 size={14} />
-        </IconButton>
-        {look !== "render" && <VectorToggle vector={vector} onToggle={onToggleVector} />}
-        <IconButton title="Fit board (or double-click)" onClick={() => sides.forEach((s) => handles[s].current?.fit())}>
+        {!in3d && (
+          <>
+            <IconButton title="Rotate the board by 90°" onClick={onRotate}>
+              <RotateCw size={14} />
+              <span className="font-mono text-[10px]">{rotation}°</span>
+            </IconButton>
+            <IconButton title="Mirror the board left-right" active={mirrored} onClick={onMirror}>
+              <FlipHorizontal2 size={14} />
+            </IconButton>
+          </>
+        )}
+        {look === "cad" && <VectorToggle vector={vector} onToggle={onToggleVector} />}
+        <IconButton title="Fit board (or double-click)" onClick={() => (in3d ? view3d.current?.view("fit") : sides.forEach((s) => handles[s].current?.fit()))}>
           <Maximize size={14} />
         </IconButton>
       </PaneHeader>
       <div ref={wrap} className={`flex min-h-0 flex-1 gap-px bg-zinc-300 dark:bg-zinc-800 ${row ? "flex-row" : "flex-col"}`}>
-        {sides.map((s) => (
+        {in3d && <Board3D model={model} selection={selection} onSelect={onSelect} handle={view3d} dim={dim} />}
+        {!in3d && sides.map((s) => (
           <BoardSide key={through ? "combined" : s} side={s} model={model} selection={selection} onSelect={onSelect} labels={labels} marker={marker}
                      autoZoom={autoZoom} rotation={rotation} flip={mirrored} vector={vector} look={look} handle={handles[s]}
                      locked={locked} onView={onView(s)} dim={dim} cadLayers={cadLayers} through={through} pick={pick} />
