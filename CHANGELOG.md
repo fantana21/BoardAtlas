@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.3.0
+
+- **The board in 3D:** a third look of the board pane, next to CAD and Rendered: the board to
+  turn, move and zoom, with the parts' 3D models, its surface in the board's own solder mask,
+  silkscreen and finish colours. A click on a part selects it everywhere, a part selected
+  elsewhere is turned to; Dim fades the rest; views from above and below, and Fit. The whole
+  board is one draw for the graphics card, so it moves at the screen's frame rate; the wheel
+  zooms smoothly. The model is carried in the page (about a tenth of it); `--no-3d`, or the
+  Action's `view-3d: false`, leaves it out.
+- **KiCad's 3D models fetched when they are not installed** (as on a server): the standard
+  models a board names come from KiCad's public library, once, and are kept (on the server in
+  its data folder); only their file names are sent. When gitlab.com allows no more requests,
+  what is missing comes with a later build. `--no-model-download` or
+  `BOARDATLAS_MODEL_DOWNLOAD=0` switches it off.
+- **Pictures and 3D, the project's own models found again:** models kept in the project's
+  folder (`${KIPRJMOD}`, relative paths) were missing from the ray-traced pictures, because
+  the copy of the board with the stand-ins is made elsewhere.
+- **Stand-ins only for parts that are placed:** no boxes on stitching vias, test points,
+  mounting holes or logos (footprints marked board only, not in position files, or not
+  fitted); boxes also for parts whose model is named but not found.
+- **Changes in the schematic and board views:** the picture diff is drawn by the views
+  themselves (the board in its CAD look, with the layers chosen there), so selecting,
+  cross-probing, zooming and the inspector work while comparing. A bar above the views holds
+  the versions, Overlay or one version alone (Space flips) and the legend; changed pages are
+  marked Δ in the page list; a part in the list of changes that was removed is shown where it
+  was.
+- **Tags on commits** in a project's commit list.
+- **Native or added projects:** the projects page tells the server's own projects (from its
+  settings) from those added on the page, uploaded or found in the folder.
+- **Board pane:** Front, Back and Both, the labels and a new mirror button sit in the pane's
+  header, which drops its labels and wraps when the pane is narrow. The populated look is
+  gone (the 3D view and the rendered pictures show the parts).
+- **Fixes:** the cards' pictures of atlases with the board in 3D; a tidier header for atlases
+  generated on the server; dark-mode colours of a few buttons.
+
 ## 0.2.8
 
 - **Log tab:** what was pulled, and when moves from under the projects to a tab of its own
