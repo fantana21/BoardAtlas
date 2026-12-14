@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.5
+
+- **Generating needs no setting up:** a board without a design in its settings uses its
+  repository's design file nearest the top; an Altium design is converted with the server's
+  `BOARDATLAS_CONVERT` when the board's settings name no command. The command gets `$NEWEST`,
+  the files of the branch's newest commit, so commits from before the conversion script existed
+  are converted with today's.
+- **Release dates:** a release is shown at the time it was published, not when its viewer file
+  was attached; releases fetched before are corrected by themselves.
+- **Faster commit list:** it comes from the server's copy, renewed at each look, and loads with
+  the board's page.
+- **Uploads off at first:** uploading atlases on the page needs `BOARDATLAS_UPLOADS=1`.
+- Finding boards in the organisation says how many repositories were private (given to the
+  token) and how many public.
+
 ## 0.2.4
 
 - **Every commit, generated on request:** a project's page lists its releases, each with the
