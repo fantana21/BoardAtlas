@@ -330,7 +330,8 @@ class Builder:
             shutil.copytree("/home/kicad/.config/kicad", home / ".config" / "kicad")
         env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": str(home), "TMPDIR": str(tmp),
                "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
-        for name in ("PYTHONPATH", "SYSTEMROOT"):  # how this Python finds boardatlas; Windows needs SYSTEMROOT
+        env["BOARDATLAS_MODEL_CACHE"] = str(self.store.dir / "3dmodels")  # KiCad's models, fetched once for all builds
+        for name in ("PYTHONPATH", "SYSTEMROOT", "BOARDATLAS_MODEL_DOWNLOAD"):  # how this Python finds boardatlas; Windows needs SYSTEMROOT
             if os.environ.get(name):
                 env[name] = os.environ[name]
 

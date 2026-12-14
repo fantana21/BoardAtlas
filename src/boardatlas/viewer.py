@@ -780,8 +780,94 @@ def model_dirs() -> list[Path]:
     return [d for d in out if d.is_dir()]
 
 
-def model_found(path: str, pcb: Path, libs: list[Path]) -> bool:
-    """Whether KiCad will find a footprint's 3D model (else the part shows no body at all)."""
+# KiCad's 3D model library: its mirror on GitHub (generous limits), then the original on gitlab.com
+MODEL_SOURCES = ("https://raw.githubusercontent.com/KiCad/kicad-packages3D/master/{path}",
+                 "https://gitlab.com/kicad/libraries/kicad-packages3D/-/raw/{major}.0/{path}",
+                 "https://gitlab.com/kicad/libraries/kicad-packages3D/-/raw/master/{path}")
+
+
+def fetch_models(pcb: Path, kicad_version: str = "") -> int:
+    """KiCad's standard 3D models the board names, when KiCad's model library is not installed
+    here (as in the server image): each STEP model fetched once from KiCad's public library into
+    a cache, and KiCad's path variables pointed at the cache (a model named as .wrl is drawn from
+    its STEP, see populated_board). Only the models' file names are sent. Off with
+    BOARDATLAS_MODEL_DOWNLOAD=0. Returns how many of the board's models are there now."""
+    import os
+    import time as _time
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+    if os.environ.get("BOARDATLAS_MODEL_DOWNLOAD", "1") == "0" or model_dirs():
+        return 0
+    text = pcb.read_text(encoding="utf-8", errors="replace")
+    wanted, variables = set(), set()
+    for var, rel in re.findall(r'\(model "\$\{(KICAD\d*_3DMODEL_DIR)\}/([^"]+)"', text):
+        if not re.fullmatch(r"[\w .+,()\-]+\.3dshapes/[\w .+,()\-]+\.(?:step|stp|wrl)", rel, re.I):
+            continue  # only plain library paths
+        variables.add(var)
+        wanted.add(rel.rsplit(".", 1)[0] + ".step")  # the library has STEP models (no VRML any more)
+    if not wanted:
+        return 0
+    cache = Path(os.environ.get("BOARDATLAS_MODEL_CACHE") or Path.home() / ".cache" / "boardatlas" / "3dmodels")
+    cache.mkdir(parents=True, exist_ok=True)
+    gone_list = cache / "not-in-the-library.txt"  # asked for before and not there: not asked for again
+    gone = set(gone_list.read_text(encoding="utf-8").splitlines()) if gone_list.exists() else set()
+    major = (re.match(r"(\d+)\.", kicad_version) or re.match("()", "")).group(1) or "10"
+    stop = []  # set when the library cannot be reached at all
+
+    def get(url: str) -> bytes | int:  # the file, or the HTTP status that said no
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "boardatlas"}), timeout=60) as r:
+                    return r.read(80_000_000)
+            except urllib.error.HTTPError as e:
+                if e.code == 429 and attempt < 2:  # too many at once: wait as asked, then again
+                    _time.sleep(min(30, int(e.headers.get("Retry-After") or 5)))
+                    continue
+                return e.code
+            except (urllib.error.URLError, OSError):
+                stop.append(url)
+                return 0
+        return 429
+
+    def fetch(rel: str) -> bool | None:  # True: here; False: not in the library; None: no answer
+        target = cache / rel
+        if target.is_file():
+            return True
+        if rel in gone:
+            return False
+        answers = []
+        for source in MODEL_SOURCES:
+            if stop:
+                return None
+            got = get(source.format(major=major, path=urllib.parse.quote(rel)))
+            if isinstance(got, bytes):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                part = target.with_name(target.name + ".part")
+                part.write_bytes(got)
+                part.replace(target)
+                return True
+            answers.append(got)
+        return False if all(a == 404 for a in answers) else None
+
+    with ThreadPoolExecutor(4) as pool:
+        results = dict(zip(sorted(wanted), pool.map(fetch, sorted(wanted))))
+    new_gone = {rel for rel, ok in results.items() if ok is False}
+    if new_gone - gone:
+        gone_list.write_text("\n".join(sorted(gone | new_gone)), encoding="utf-8")
+    if stop:
+        log("KiCad's model library could not be reached: parts without a model get stand-ins")
+    for var in variables:
+        os.environ[var] = str(cache)
+    here = sum(1 for ok in results.values() if ok)
+    log(f"KiCad's 3D models: {here} of {len(results)} here (from KiCad's library, kept in {cache})")
+    return here
+
+
+def model_found(path: str, pcb: Path, libs: list[Path], exact: bool = False) -> bool:
+    """Whether KiCad will find a footprint's 3D model (else the part shows no body at all); with
+    exact, only the file as named (else its other format counts too)."""
     import os
     if path.startswith("kicad-embed://"):  # stored in the board file itself
         return True
@@ -801,7 +887,7 @@ def model_found(path: str, pcb: Path, libs: list[Path]) -> bool:
         q = Path(p)
         candidates = [q if q.is_absolute() else pcb.parent / q]
     for q in candidates:  # KiCad takes the other format of the same model too
-        if any(q.with_suffix(ext).is_file() for ext in (q.suffix, ".step", ".stp", ".wrl", ".STEP", ".WRL")):
+        if any(q.with_suffix(ext).is_file() for ext in ((q.suffix,) if exact else (q.suffix, ".step", ".stp", ".wrl", ".STEP", ".WRL"))):
             return True
     return False
 
@@ -822,6 +908,10 @@ def populated_board(pcb: Path, tmp: Path) -> tuple[Path, int]:
     files: dict[str, Path] = {}
     pieces, last, added = [], 0, 0
     libs = model_dirs()
+    for path in sorted(set(re.findall(r'\(model "([^"]+\.wrl)"', text, re.I))):  # VRML named, only STEP there
+        if not model_found(path, pcb, libs, exact=True) and model_found(path[:-4] + ".step", pcb, libs, exact=True):
+            text = text.replace(f'(model "{path}"', f'(model "{path[:-4]}.step"')
+    heads = list(re.finditer(r'\(footprint ("(?:\\.|[^"\\])*")', text))
     for head, fp in zip(heads, fps):
         end = head.end()
         shown = [m for m in children(fp, "model") if len(m) > 1 and not any(isinstance(x, list) and x[:2] == ["hide", "yes"] for x in m)]
@@ -941,6 +1031,8 @@ def main() -> None:
     ap.add_argument("--version-label", default=None,
                     help="shown next to the title (default: the git tag, from git describe --tags)")
     ap.add_argument("--no-render", action="store_true", help="skip the ray-traced board pictures (faster)")
+    ap.add_argument("--no-model-download", action="store_true",
+                    help="do not fetch KiCad's standard 3D models from its public library when they are not installed")
     ap.add_argument("--no-standins", action="store_true",
                     help="render only the 3D models the footprints have (no generated bodies for the rest)")
     ap.add_argument("--render-size", type=int, default=2400, help="size of the ray-traced pictures in px")
@@ -1032,6 +1124,11 @@ def main() -> None:
                 svgs.append(gz64(text))
         if not args.no_render:
             shown = pcb
+            if not args.no_model_download:
+                import os
+                if not os.environ.get("BOARDATLAS_MODEL_DOWNLOAD"):
+                    os.environ["BOARDATLAS_MODEL_DOWNLOAD"] = "1"
+                fetch_models(pcb, cli("version", quiet=True))
             if not args.no_standins:
                 shown, added = populated_board(pcb, tmp)
                 log(f"stand-in 3D bodies for {added} parts without a model")
