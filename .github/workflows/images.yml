@@ -1,0 +1,66 @@
+# The server's Docker images, published to the GitHub container registry on every release tag
+# (vX.Y.Z), or by hand for an existing tag:
+#   ghcr.io/fantana21/boardatlas-server:X.Y.Z, :latest              collects atlases
+#   ghcr.io/fantana21/boardatlas-server:X.Y.Z-kicad, :latest-kicad  also builds them (KiCad 10)
+# See docs/server.md for using them with server/compose.yaml.
+
+name: Server images
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build the images of (e.g. v0.2.2)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    name: Image (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [server, kicad]
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/boardatlas-server
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Version and tags
+        id: tags
+        run: |
+          version="${TAG#v}"
+          suffix=$([ "${{ matrix.target }}" = kicad ] && echo "-kicad" || true)
+          image="${IMAGE,,}"  # the registry wants lower case
+          echo "list=$image:$version$suffix,$image:latest$suffix" >> "$GITHUB_OUTPUT"
+          echo "Publishing $image:$version$suffix and $image:latest$suffix"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile
+          target: ${{ matrix.target }}
+          push: true
+          tags: ${{ steps.tags.outputs.list }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.TAG }}
+            org.opencontainers.image.description=BoardAtlas server${{ matrix.target == 'kicad' && ' with KiCad (builds atlases itself)' || '' }}
+            org.opencontainers.image.licenses=MIT

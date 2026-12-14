@@ -98,6 +98,19 @@ Without Docker: `pip install "boardatlas[server]"`, set the same environment var
 For a quick local look without a sign-in, `BOARDATLAS_NO_AUTH=1` opens it to anyone who can
 reach it: only on your own computer.
 
+## Images
+
+Every release publishes the server's images to the GitHub container registry:
+
+| Image | |
+| --- | --- |
+| `ghcr.io/fantana21/boardatlas-server:0.2.2`, `:latest` | collects atlases |
+| `ghcr.io/fantana21/boardatlas-server:0.2.2-kicad`, `:latest-kicad` | also builds them (KiCad 10, a few GB) |
+
+With `BOARDATLAS_TAG` in `server/.env` (e.g. `latest-kicad`, together with `BOARDATLAS_IMAGE=kicad`),
+`docker compose -f server/compose.yaml pull` fetches it and `up -d` runs it; `up -d --build`
+builds the same image from the checkout instead. To update: `pull` and `up -d` again.
+
 ## Settings
 
 | Variable | |
@@ -109,6 +122,7 @@ reach it: only on your own computer.
 | `BOARDATLAS_ASSET_SUFFIX` | release files to take (default `_viewer.html`) |
 | `BOARDATLAS_FOLDER` | a folder of atlases to take as well |
 | `BOARDATLAS_IMAGE` | `server` (default) or `kicad`: the image with KiCad, which also builds atlases (compose) |
+| `BOARDATLAS_TAG` | the published image to pull: `latest` (default), `latest-kicad`, or a version (`0.2.2`, `0.2.2-kicad`) |
 | `BOARDATLAS_BUILDS` | `0`: no builds, even in the image with KiCad |
 | `BOARDATLAS_BUILD_MINUTES` | at most this long per build (default 60) |
 | `BOARDATLAS_POLL_MINUTES` | minutes between fetches (default 5) |

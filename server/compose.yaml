@@ -1,7 +1,9 @@
-# BoardAtlas server: docker compose -f server/compose.yaml up -d --build
-# Settings in server/.env (copy server/env.example); see docs/server.md.
+# BoardAtlas server; settings in server/.env (copy server/env.example); see docs/server.md.
+#   docker compose -f server/compose.yaml pull && docker compose -f server/compose.yaml up -d   (published image)
+#   docker compose -f server/compose.yaml up -d --build                                       (built from this checkout)
 services:
   boardatlas:
+    image: ghcr.io/fantana21/boardatlas-server:${BOARDATLAS_TAG:-latest}
     build:
       context: ..
       dockerfile: server/Dockerfile
