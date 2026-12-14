@@ -430,13 +430,16 @@ export function Board3D({ model, selection, onSelect, handle, dim }: {
       }
       setStatus("");
 
-      const centre: V3 = [(b.bbox[0] + b.bbox[2]) / 2, (boardTop + boardBottom) / 2, (b.bbox[1] + b.bbox[3]) / 2];
+      // what Fit shows: the board and the parts over its edge (connectors)
+      const all = b.footprints.reduce((u, f) => [Math.min(u[0], f.box[0]), Math.min(u[1], f.box[1]), Math.max(u[2], f.box[2]), Math.max(u[3], f.box[3])],
+        [b.bbox[0], b.bbox[1], b.bbox[2], b.bbox[3]]);
+      const centre: V3 = [(all[0] + all[2]) / 2, (boardTop + boardBottom) / 2, (all[1] + all[3]) / 2];
       // far enough to see the whole board (and its parts) in this pane, looked at from this height
       const fitDist = (phi: number) => {
         const t = Math.tan(FOV / 2), aspect = Math.max(el.clientWidth, 1) / Math.max(el.clientHeight, 1);
-        const bw = b.bbox[2] - b.bbox[0], bh = b.bbox[3] - b.bbox[1];
+        const bw = all[2] - all[0], bh = all[3] - all[1];
         const tall = bh * Math.abs(Math.sin(phi)) + 12 * Math.abs(Math.cos(phi));
-        return Math.max(bw / (2 * t * aspect), tall / (2 * t)) * 1.15 + 6;
+        return Math.max(bw / (2 * t * aspect), tall / (2 * t)) * 1.3 + 8; // the near edge looms larger
       };
       const home = (phi = (50 * Math.PI) / 180): Camera => ({ target: [...centre], dist: fitDist(phi), theta: 0, phi });
       let cam = home();

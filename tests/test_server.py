@@ -239,3 +239,14 @@ def test_logs_keep_links_and_codes_out():
                                ("10.0.0.9:5000", "GET", "/auth/callback?code=abc123&state=xyz", "1.1", 307), None)
     assert Redacted().filter(record)
     assert record.getMessage() == '10.0.0.9:5000 - "GET /auth/callback?code=…&state=… HTTP/1.1" 307'
+
+
+def test_board_picture_of_a_page_with_3d():
+    """The card picture is read from the page's pictures, also when the board in 3D follows them."""
+    from boardatlas.server.web import render_png
+    png = b"\x89PNG picture"
+    data = {"title": "Demo board", "board": {"renders": {"F": 0}}}
+    packed = base64.b64encode(gzip.compress(json.dumps(data).encode())).decode()
+    page = (f'<script>window.KV_DATA="{packed}";window.KV_SVGS=[];window.KV_IMGS=["{base64.b64encode(png).decode()}"];'
+            'window.KV_GLB="H4sIAAAAAAAA";</script>')
+    assert render_png(page, "F") == png and render_png(page, "B") is None

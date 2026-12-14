@@ -124,8 +124,7 @@ def render_png(page_text: str, side: str = "F") -> bytes | None:
     start = page_text.find("window.KV_IMGS=")
     if index is None or start < 0:
         return None
-    end = page_text.find(";</script>", start)
-    images = json.loads(page_text[start + len("window.KV_IMGS="):end])
+    images, _ = json.JSONDecoder().raw_decode(page_text, start + len("window.KV_IMGS="))  # more may follow (3D)
     return base64.b64decode(images[index]) if index < len(images) else None
 
 
