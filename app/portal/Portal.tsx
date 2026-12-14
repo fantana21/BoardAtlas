@@ -54,6 +54,7 @@ export function Portal() {
   const project = path.startsWith("/p/") ? decodeURIComponent(path.slice(3)) : null;
   const system = path.startsWith("/s/") ? decodeURIComponent(path.slice(3)) : null;
   const inSystems = system !== null || path === "/systems";
+  const inLog = path === "/log";
   return (
     <div className="min-h-screen bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
       <header className="sticky top-0 z-20 border-b border-zinc-200/80 bg-zinc-50/80 backdrop-blur-md dark:border-zinc-800/80 dark:bg-zinc-950/80">
@@ -65,7 +66,7 @@ export function Portal() {
             BoardAtlas
           </Link>
           <nav className="ml-3 flex items-center gap-0.5 text-sm">
-            {([["/", "Projects", !inSystems], ["/systems", "Systems", inSystems]] as const).map(([to, label, on]) => (
+            {([["/", "Projects", !inSystems && !inLog], ["/systems", "Systems", inSystems], ["/log", "Log", inLog]] as const).map(([to, label, on]) => (
               <Link key={to} to={to} go={go}
                     className={`rounded-lg px-2.5 py-1.5 font-medium transition ${on ? "bg-zinc-200/70 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100" : "text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"}`}>
                 {label}
@@ -95,6 +96,7 @@ export function Portal() {
       <main className="mx-auto max-w-6xl px-5 pt-8 pb-16 sm:px-8">
         {system ? <SystemPage key={system} slug={system} go={go} />
           : path === "/systems" ? <SystemsPage go={go} />
+          : inLog ? <PullLog go={go} stamp={stamp} onSync={sync} syncing={syncing} />
           : project ? <ProjectPage key={project} name={project} go={go} stamp={stamp} uploads={!!status?.uploads} />
           : <ProjectsPage go={go} stamp={stamp} status={status} onAdded={sync} syncing={syncing} />}
       </main>
@@ -273,7 +275,6 @@ function ProjectsPage({ go, stamp, status, onAdded, syncing }: {
       {projects && projects.length > 0 && shown.length === 0 && (
         <p className="mt-10 text-center text-sm text-zinc-500">No board matches “{q}”.</p>
       )}
-      <PullLog go={go} stamp={stamp} onSync={onAdded} syncing={syncing} />
     </>
   );
 }

@@ -5,8 +5,8 @@ every project's atlas. The atlases are the same single HTML files the `boardatla
 the GitHub Action write; nothing about how they are made changes.
 
 - **Projects:** one per repository, shown by its newest release (else upload, else build).
-  Under them, **what was pulled, and when**: the server's log of new releases and CI builds,
-  atlases generated here, uploads, and repositories it could not read; checks that found
+- **Log** (a tab of its own): what was pulled, and when: new releases and CI builds, atlases
+  generated here, uploads, and repositories the server could not read; checks that found
   nothing are folded into one line.
 - **A project's page:** its **releases** (and uploads), each with the changes since the one
   before, and its **commits**, collapsed at first: for a watched repository every commit of the

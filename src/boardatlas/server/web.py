@@ -241,6 +241,10 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
     def systems_page():
         return portal()
 
+    @app.get("/log")
+    def log_page():
+        return portal()
+
     @app.get("/api/me")
     def api_me(request: Request):
         return {"user": user(request), "auth": not s.no_auth}

@@ -58,10 +58,12 @@ export function PullLog({ go, stamp, onSync, syncing }: { go: (to: string) => vo
   }
 
   return (
-    <section id="log" className="mt-12">
-      <div className="flex flex-wrap items-center gap-3">
-        <h2 className="text-sm font-semibold">What was pulled, and when</h2>
-        <span className="text-xs text-zinc-500">the server looks every few minutes; checks that found nothing are folded</span>
+    <section id="log">
+      <div className="flex flex-wrap items-end gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">What was pulled, and when</h1>
+          <p className="mt-1 text-sm text-zinc-500">The server looks every few minutes; checks that found nothing are folded into one line.</p>
+        </div>
         <button className={`${quiet} ml-auto h-8 px-3 text-xs`} onClick={onSync} disabled={syncing}><RotateCw size={13} className={syncing ? "animate-spin" : ""} /> Look now</button>
       </div>
       {entries && entries.length === 0 && <p className="mt-3 text-sm text-zinc-500">Nothing yet: the log starts with the server's first look.</p>}
