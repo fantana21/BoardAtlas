@@ -49,7 +49,7 @@ at once.
 
 ## Builds on the server
 
-With the server image that has KiCad (`BOARDATLAS_IMAGE=kicad`, a few GB), the server can build
+With the server image that has KiCad (`BOARDATLAS_TAG=latest-kicad`, a few GB), the server can build
 the atlases itself: set it up on a watched repository's page under **Built on this server**.
 
 - **Design:** the `.kicad_pro` to build, or an Altium `.PrjPcb`. The page lists the ones in the
@@ -84,13 +84,20 @@ writers you trust.
 2. **A read token** for fetching: a fine-grained personal access token (or a GitHub App's),
    resource owner the organisation, the repositories to watch, permissions *Contents: read*
    and *Actions: read*.
-3. **Settings:** copy `server/env.example` to `server/.env` and fill it in.
-4. **Start:** from the repository root, `docker compose -f server/compose.yaml up -d --build`.
-   The atlases live in the `atlas-data` volume.
+3. **Files:** a folder with `server/compose.yaml` and `server/env.example` from this repository
+   (no checkout needed); copy `env.example` to `.env` and fill it in.
+4. **Start:** `docker compose pull` and `docker compose up -d` in that folder (or with
+   `-f path/compose.yaml`). It runs the published image (see Images); the atlases live in the
+   `atlas-data` volume.
 5. **HTTPS** (recommended): put the server behind your reverse proxy and set `BOARDATLAS_URL`
    to the `https://` address; the login cookie is then sent over HTTPS only.
 
-Updating: pull the repository and run the same `docker compose ... up -d --build`.
+Updating: `docker compose pull` and `docker compose up -d` again (with `latest` or
+`latest-kicad`; a version tag stays on that version until you change it).
+
+To build the image from a checkout instead (development, or a change of your own):
+`docker compose -f server/compose.yaml -f server/compose.build.yaml up -d --build`, with
+`BOARDATLAS_IMAGE=server` or `kicad` in `.env`.
 
 Without Docker: `pip install "boardatlas[server]"`, set the same environment variables, and run
 `boardatlas-server serve --host 0.0.0.0 --port 8000`.
@@ -107,9 +114,7 @@ Every release publishes the server's images to the GitHub container registry:
 | `ghcr.io/fantana21/boardatlas-server:0.2.2`, `:latest` | collects atlases |
 | `ghcr.io/fantana21/boardatlas-server:0.2.2-kicad`, `:latest-kicad` | also builds them (KiCad 10, a few GB) |
 
-With `BOARDATLAS_TAG` in `server/.env` (e.g. `latest-kicad`, together with `BOARDATLAS_IMAGE=kicad`),
-`docker compose -f server/compose.yaml pull` fetches it and `up -d` runs it; `up -d --build`
-builds the same image from the checkout instead. To update: `pull` and `up -d` again.
+`BOARDATLAS_TAG` in `.env` picks one (default `latest`); `compose.yaml` only ever pulls it.
 
 ## Settings
 
@@ -121,8 +126,9 @@ builds the same image from the checkout instead. To update: `pull` and `up -d` a
 | `BOARDATLAS_ARTIFACT` | the artifact's name (default `kicad-release-viewer`) |
 | `BOARDATLAS_ASSET_SUFFIX` | release files to take (default `_viewer.html`) |
 | `BOARDATLAS_FOLDER` | a folder of atlases to take as well |
-| `BOARDATLAS_IMAGE` | `server` (default) or `kicad`: the image with KiCad, which also builds atlases (compose) |
-| `BOARDATLAS_TAG` | the published image to pull: `latest` (default), `latest-kicad`, or a version (`0.2.2`, `0.2.2-kicad`) |
+| `BOARDATLAS_TAG` | the published image to run: `latest` (default), `latest-kicad` (also builds atlases), or a version (`0.2.2`, `0.2.2-kicad`) |
+| `BOARDATLAS_PORT` | the port on the host (default 8000) |
+| `BOARDATLAS_IMAGE` | only for building from a checkout (`compose.build.yaml`): `server` (default) or `kicad` |
 | `BOARDATLAS_BUILDS` | `0`: no builds, even in the image with KiCad |
 | `BOARDATLAS_BUILD_MINUTES` | at most this long per build (default 60) |
 | `BOARDATLAS_POLL_MINUTES` | minutes between fetches (default 5) |

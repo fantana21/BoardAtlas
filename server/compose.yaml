@@ -1,16 +1,16 @@
-# BoardAtlas server; settings in server/.env (copy server/env.example); see docs/server.md.
-#   docker compose -f server/compose.yaml pull && docker compose -f server/compose.yaml up -d   (published image)
-#   docker compose -f server/compose.yaml up -d --build                                       (built from this checkout)
+# BoardAtlas server, from its published image (docs/server.md). Settings in .env next to this
+# file (copy env.example); no checkout of the repository is needed, only these two files.
+#   docker compose -f server/compose.yaml pull     # fetch the image (BOARDATLAS_TAG in .env)
+#   docker compose -f server/compose.yaml up -d    # start, or restart on a newer image
+# To build the image from a checkout instead: compose.build.yaml.
 services:
   boardatlas:
+    # latest: collects atlases; latest-kicad: also builds them (KiCad 10); or a version: 0.2.2(-kicad)
     image: ghcr.io/fantana21/boardatlas-server:${BOARDATLAS_TAG:-latest}
-    build:
-      context: ..
-      dockerfile: server/Dockerfile
-      target: ${BOARDATLAS_IMAGE:-server}  # kicad: also builds atlases itself (docs/server.md)
+    pull_policy: missing        # never built here: the published image only
     env_file: .env
     ports:
-      - "8000:8000"
+      - "${BOARDATLAS_PORT:-8000}:8000"
     volumes:
       - atlas-data:/data        # the atlases and their index; back this up
     restart: unless-stopped

@@ -1,0 +1,11 @@
+# Building the server image from this checkout instead of pulling the published one (for
+# development, or a change of your own). From the repository root:
+#   docker compose -f server/compose.yaml -f server/compose.build.yaml up -d --build
+services:
+  boardatlas:
+    image: boardatlas-server:local
+    pull_policy: build
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+      target: ${BOARDATLAS_IMAGE:-server}  # kicad: also builds atlases itself (docs/server.md)

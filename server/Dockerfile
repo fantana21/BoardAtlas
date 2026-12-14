@@ -1,10 +1,11 @@
-# The BoardAtlas server (docs/server.md). From the repository root:
-#   docker compose -f server/compose.yaml up -d --build
+# The BoardAtlas server's images (docs/server.md), published as ghcr.io/fantana21/boardatlas-server
+# on every release; to build one from a checkout:
+#   docker compose -f server/compose.yaml -f server/compose.build.yaml up -d --build
 # Two images:
 #   server (the default): collects atlases (release files, CI artifacts, a folder, uploads);
 #   kicad: also builds them itself from the watched repositories' commits. It brings KiCad 10
 #          and a virtual display for KiCad's schematic importer (Altium designs), so it is
-#          several GB. Choose it with BOARDATLAS_IMAGE=kicad in server/.env, or:
+#          several GB. Published with the tag suffix -kicad; to build it, BOARDATLAS_IMAGE=kicad, or:
 #          docker build -f server/Dockerfile --target kicad .
 
 FROM kicad/kicad:10.0.0 AS kicad
