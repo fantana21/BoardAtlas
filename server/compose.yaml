@@ -7,7 +7,6 @@ services:
   boardatlas:
     # latest: collects atlases; latest-kicad: also builds them (KiCad 10); or a version: 0.2.3(-kicad)
     image: ghcr.io/fantana21/boardatlas-server:${BOARDATLAS_TAG:-latest}
-    pull_policy: missing        # never built here: the published image only
     env_file: .env
     ports:
       - "${BOARDATLAS_PORT:-8000}:8000"
