@@ -62,7 +62,7 @@ export interface Data {
     nets: string[];
     bbox: Box;
     // CAD layers ([key, SVG index], bottom to top) and the populated-look SVG
-    sides: Record<Side, { layers: [string, number][]; real: number; w: number; h: number }>;
+    sides: Record<Side, { layers: [string, number][]; real?: number; w: number; h: number }>; // real: older atlases' populated look
     renders: Partial<Record<Side, number>>; // ray-traced PNG per side (index into KV_IMGS)
     footprints: Footprint[];
     tracks: Track[];

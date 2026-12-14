@@ -24,6 +24,9 @@ export interface ProjectSummary {
   project: string;
   title: string;
   count: number;
+  source: "settings" | "page" | "upload" | "folder" | ""; // how it got here: the server's settings (native), added on the page, ...
+  added_by: string; // who added it on the page
+  added: string; // when (ISO 8601)
   newest: Version | null; // null: a watched repository with nothing fetched or built yet
   release: Version | null;
   preferred: Version | null; // the version to show it by: the newest labelled one (release, else upload or file), else a build
@@ -161,6 +164,7 @@ export interface Commit {
   date: string;
   title: string;
   author: string;
+  tags: string[]; // the repository's tags on it
   versions: Version[];
   build: Build | null;
 }

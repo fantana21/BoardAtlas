@@ -152,7 +152,7 @@ export function MateView({ slug, a, b, order, chip, onUse, onClose }: {
   }, [fit]);
   void order;
 
-  if (error) return <div className={`${card} p-4 text-sm text-red-600`}>{error}</div>;
+  if (error) return <div className={`${card} p-4 text-sm text-red-600 dark:text-red-400`}>{error}</div>;
   if (!info || !fit) return <Skeleton className="h-96" />;
   const rows = fit.rows.filter((r) => !onlyBad || (r.agree != null && r.agree < 0.5));
   const bad = fit.rows.filter((r) => r.agree != null && r.agree < 0.5).length;
@@ -204,7 +204,7 @@ export function MateView({ slug, a, b, order, chip, onUse, onClose }: {
       <div className="mt-4 flex flex-wrap items-center gap-3 text-sm">
         <span className="font-medium">{mappingText(fit.pins)}</span>
         <span className="text-zinc-500">{bad ? `${bad} pin${bad === 1 ? "" : "s"} where the names do not agree` : "every named signal agrees"}</span>
-        <label className="ml-auto flex items-center gap-1.5 text-xs text-zinc-500"><input type="checkbox" checked={onlyBad} onChange={(e) => setOnlyBad(e.target.checked)} className="accent-zinc-900" /> Only disagreements</label>
+        <label className="ml-auto flex items-center gap-1.5 text-xs text-zinc-500"><input type="checkbox" checked={onlyBad} onChange={(e) => setOnlyBad(e.target.checked)} className="accent-zinc-900 dark:accent-zinc-100" /> Only disagreements</label>
         <button className={quiet} onClick={() => {
           const cell = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
           const head = [`${a} pin`, `${a} net`, `${b} pin`, `${b} net`, "names agree"];
@@ -226,7 +226,7 @@ export function MateView({ slug, a, b, order, chip, onUse, onClose }: {
               return (
                 <tr key={`${r.a}-${r.b}`} onMouseEnter={() => setLit({ a: r.a, b: r.b })}
                     className={`[&>td]:px-3 [&>td]:py-1.5 ${on ? "bg-zinc-100 dark:bg-zinc-800" : ""}`}>
-                  <td className={`w-6 ${ok === null ? "text-zinc-300" : ok ? "text-emerald-600" : "text-red-600"}`}>{ok === null ? "·" : ok ? "✓" : "✗"}</td>
+                  <td className={`w-6 ${ok === null ? "text-zinc-300" : ok ? "text-emerald-600" : "text-red-600 dark:text-red-400"}`}>{ok === null ? "·" : ok ? "✓" : "✗"}</td>
                   <td className="w-12 font-mono font-medium">{r.a}</td>
                   <td className="font-mono">{r.a_net ?? <span className="text-zinc-400">–</span>}</td>
                   <td className="w-6 text-zinc-300">⇄</td>

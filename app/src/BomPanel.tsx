@@ -1,4 +1,4 @@
-import { Crosshair, Download, ListChecks, X } from "lucide-react";
+import { Crosshair, Download, Table2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { naturalCompare, selectParts, type Model, type Selection } from "./data";
 import { usePref } from "./prefs";
@@ -83,7 +83,7 @@ export function BomPanel({ model, selection, onSelect, onClose }: {
   return (
     <div className="flex h-full w-[min(44rem,92vw)] flex-col border-l border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-zinc-200 px-4 dark:border-zinc-800">
-        <ListChecks size={16} className="text-sky-600 dark:text-sky-400" />
+        <Table2 size={16} className="text-sky-600 dark:text-sky-400" />
         <span className="text-sm font-semibold">Bill of materials</span>
         <span className="text-xs text-zinc-500" title={left ? `${left} parts are marked "not in the BOM"` : undefined}>
           {rows.length} lines · {total} parts{left ? ` · ${left} left out` : ""}
@@ -161,6 +161,7 @@ export function BomPanel({ model, selection, onSelect, onClose }: {
               );
             })}
           </tbody>
+          {shown.length === 0 && <caption className="caption-bottom px-3 py-6 text-sm text-zinc-500">Nothing matches “{filter}”.</caption>}
         </table>
       </div>
     </div>

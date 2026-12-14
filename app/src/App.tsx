@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, Columns2, CircuitBoard, GitCompare, Link, ListChecks, Loader2, Moon, Rows2, ScanSearch, ShieldAlert, Sun, Tag } from "lucide-react";
+import { ArrowLeft, Check, Columns2, CircuitBoard, GitCompare, Link, Loader2, Moon, Rows2, ScanSearch, ShieldAlert, Sun, Table2 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePref } from "./prefs";
 import { BoardPane, type BoardLook, type BoardMode } from "./BoardPane";
@@ -27,6 +27,7 @@ export function App() {
   const [split, setSplit] = usePref<number>("split", 0.5);
   const [autoZoom, setAutoZoom] = usePref<boolean>("autoZoom", true);
   const [rotation, setRotation] = usePref<number>("rotation", 0);
+  const [flip, setFlip] = usePref<boolean>("boardFlip", false); // the board view mirrored left-right
   const [schVector, setSchVector] = usePref<boolean>("schVector", true);
   const [pcbVector, setPcbVector] = usePref<boolean>("pcbVector", false);
   const [boardLook, setBoardLook] = usePref<BoardLook>("boardLook", "cad");
@@ -148,21 +149,9 @@ export function App() {
               { value: "stacked", label: <Rows2 size={14} />, title: "Schematic above the board" },
             ]}
           />
-          <Segmented<BoardMode>
-            value={boardMode}
-            onChange={setBoardMode}
-            options={[
-              { value: "F", label: "Front", title: "Board front" },
-              { value: "B", label: "Back", title: "Board back (mirrored)" },
-              { value: "FB", label: "Both", title: "Front and back" },
-            ]}
-          />
           <IconButton title="Zoom to the selection (when off, views only switch to the right sheet)" active={autoZoom} onClick={() => setAutoZoom(!autoZoom)}>
             <ScanSearch size={15} />
             <span className="text-[11px] font-medium">Auto zoom</span>
-          </IconButton>
-          <IconButton title="Reference labels on the board" active={labels} onClick={() => setLabels(!labels)}>
-            <Tag size={14} />
           </IconButton>
           <IconButton title={copied ? "Link copied" : "Copy a link to this page and selection"} onClick={() => copyText(location.href).then(() => {
             setCopied(true);
@@ -189,7 +178,7 @@ export function App() {
             return (
               <IconButton active={dock === "changes"} disabled={!listed && !prev}
                           title={listed ? `Changes since ${d.changes!.since || "the earlier version"}: the list, and the schematic and board overlaid`
-                            : prev ? `Changes since ${prev.label}` : "No earlier version to compare with"}
+                            : prev ? `Open the comparison with ${prev.label} (another page)` : "No earlier version to compare with"}
                           onClick={() => {
                             if (!listed) {
                               if (srv && prev) location.href = compareUrl(prev.id, srv.id);
@@ -206,9 +195,9 @@ export function App() {
             setBom(!bom);
             setDock(null);
           }}>
-            <ListChecks size={15} />
+            <Table2 size={15} />
           </IconButton>
-          <IconButton title={dark ? "Light mode" : "Dark mode"} onClick={() => setDark(!dark)}>
+          <IconButton title={dark ? "Light theme" : "Dark theme"} onClick={() => setDark(!dark)}>
             {dark ? <Sun size={15} /> : <Moon size={15} />}
           </IconButton>
         </div>
@@ -224,8 +213,9 @@ export function App() {
                         <Inspector model={model} selection={selection} onSelect={select} onClose={() => setSelection(null)}
                                    onGotoSheet={(sheet) => setGoto({ sheet, seq: Date.now() })} />
                       )} />}
-                 b={<BoardPane model={model} selection={selection} onSelect={select} mode={boardMode} labels={labels} marker={marker}
-                                autoZoom={autoZoom} rotation={rotation} onRotate={() => setRotation((rotation + 90) % 360)}
+                 b={<BoardPane model={model} selection={selection} onSelect={select} mode={boardMode} onMode={setBoardMode}
+                                labels={labels} onLabels={setLabels} marker={marker}
+                                autoZoom={autoZoom} rotation={rotation} onRotate={() => setRotation((rotation + 90) % 360)} mirrored={flip} onMirror={() => setFlip(!flip)}
                                 vector={pcbVector} onToggleVector={() => setPcbVector(!pcbVector)}
                                 look={boardLook} onLook={setBoardLook} />} />
           {dock === "changes" && d.changes && canDiff() && (

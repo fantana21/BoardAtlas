@@ -1,15 +1,16 @@
-import { ArrowLeftRight, CircuitBoard, Combine, Layers, Link2, Maximize, MousePointerClick, RotateCw, SunDim } from "lucide-react";
+import { ArrowLeftRight, CircuitBoard, Combine, FlipHorizontal2, Layers, Link2, Maximize, MousePointerClick, RotateCw, SunDim, Tag } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { boxUnion, CAD_LAYERS, grow, renderedPicture, segDist, selectBoardNet, selectParts, stackedSvgUrl, svgUrl, type Box, type Footprint, type Marker, type Model, type Pad, type Picture, type Selection, type Side } from "./data";
+import { boxUnion, CAD_LAYERS, grow, renderedPicture, segDist, selectBoardNet, selectParts, stackedSvgUrl, type Box, type Footprint, type Marker, type Model, type Pad, type Picture, type Selection, type Side } from "./data";
 import { BACK_OPACITY, LAYER_COLOURS, throughSvgUrl } from "./boardLayers";
 import { boxesOverlap, circlesPath, GridIndex, inBox, padsPath, polygonsPath, segmentsPath } from "./geom";
 import { PanZoom, uprightTransform, type Focus, type PanZoomHandle } from "./PanZoom";
 import { usePref } from "./prefs";
-import { CheckRow, Dropdown, IconButton, PaneHeader, Segmented, VectorToggle } from "./ui";
+import { CheckRow, Dropdown, HIDE_FIRST, HIDE_SOON, IconButton, PaneHeader, Segmented, VectorToggle } from "./ui";
 
 export type BoardMode = "F" | "B" | "FB";
-// CAD: layer colours as in KiCad; real ("Populated"): board colours with part bodies; render: KiCad ray-traced picture
-export type BoardLook = "cad" | "real" | "render";
+// CAD: layer colours as in KiCad; render: KiCad ray-traced picture ("real", the populated look of older
+// viewers, is shown as CAD)
+export type BoardLook = "cad" | "render";
 
 // what a click on the board can select, in the order it is tried
 const PICKS: { key: string; label: string; title: string }[] = [
@@ -24,10 +25,14 @@ interface Props {
   selection: Selection | null;
   onSelect: (s: Selection) => void;
   mode: BoardMode;
+  onMode: (m: BoardMode) => void;
   labels: boolean;
+  onLabels: (on: boolean) => void;
   autoZoom: boolean;
   rotation: number;
   onRotate: () => void;
+  mirrored: boolean; // the view mirrored left-right (both sides)
+  onMirror: () => void;
   vector: boolean;
   onToggleVector: () => void;
   look: BoardLook;
@@ -35,9 +40,9 @@ interface Props {
   marker?: Marker | null; // a check's finding to show
 }
 
-export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, rotation, onRotate, vector, onToggleVector, look: wanted, onLook, marker }: Props) {
+export function BoardPane({ model, selection, onSelect, mode, onMode, labels, onLabels, autoZoom, rotation, onRotate, mirrored, onMirror, vector, onToggleVector, look: wanted, onLook, marker }: Props) {
   const hasRender = Object.keys(model.data.board.renders ?? {}).length > 0;
-  const look: BoardLook = wanted === "render" && !hasRender ? "cad" : wanted;
+  const look: BoardLook = wanted === "render" && hasRender ? "render" : "cad";
   const wrap = useRef<HTMLDivElement>(null);
   // front and back next to each other or one above the other: whichever shows the board larger
   // (a wide board stacks, a tall one sits side by side), for the current rotation
@@ -99,21 +104,32 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PaneHeader icon={<CircuitBoard size={15} />} title="Board">
-        <span className="flex-1 truncate text-xs text-zinc-500 dark:text-zinc-400">
-          {through ? (near === "F" ? "Front, the back seen through" : "Back (from below), the front seen through") : mode === "FB" ? "Front and back" : mode === "F" ? "Front" : "Back (seen from below, mirrored)"}
-          {rotation ? ` · rotated ${rotation}°` : ""}
-        </span>
-        <Segmented<BoardLook>
-          value={look}
-          onChange={onLook}
+        <Segmented<BoardMode>
+          value={mode}
+          onChange={onMode}
           options={[
-            { value: "cad", label: "CAD", title: "Layer colours as in KiCad" },
-            { value: "real", label: "Populated", title: "Board colours (green soldermask, gold pads, white silkscreen) with a body on every part" },
-            ...(hasRender ? [{ value: "render" as BoardLook, label: "Rendered", title: "KiCad ray-traced picture (3D models where the parts have them)" }] : []),
+            { value: "F", label: "Front", title: "Board front" },
+            { value: "B", label: "Back", title: "Board back, seen from below (as when you turn the board over)" },
+            { value: "FB", label: "Both", title: "Front and back" },
           ]}
         />
+        <span className="flex-1 truncate text-xs text-zinc-500 dark:text-zinc-400">
+          {through ? (near === "F" ? "the back seen through" : "from below, the front seen through") : mode === "B" ? "seen from below" : ""}
+          {rotation ? `${through || mode === "B" ? " · " : ""}rotated ${rotation}°` : ""}
+          {mirrored ? `${through || mode === "B" || rotation ? " · " : ""}mirrored` : ""}
+        </span>
+        {hasRender && ( // without KiCad's pictures there is only the CAD look: nothing to choose
+          <Segmented<BoardLook>
+            value={look}
+            onChange={onLook}
+            options={[
+              { value: "cad", label: "CAD", title: "Layer colours as in KiCad" },
+              { value: "render", label: "Rendered", title: "KiCad ray-traced picture (3D models where the parts have them)" },
+            ]}
+          />
+        )}
         {look === "cad" && (
-          <Dropdown icon={<Layers size={14} />} label="Layers" title="Board layers shown in the CAD look">
+          <Dropdown icon={<Layers size={14} />} label="Layers" labelClassName={HIDE_SOON} title="Board layers shown in the CAD look">
             {CAD_LAYERS.map((l) => (
               <CheckRow key={l.key} checked={shownLayers.includes(l.key)} onChange={(on) => setLayer(l.key, on)}>
                 <span className="flex w-6 shrink-0 gap-0.5">
@@ -127,7 +143,7 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
             ))}
           </Dropdown>
         )}
-        <Dropdown icon={<MousePointerClick size={14} />} label="Select" labelClassName="hidden xl:inline" title="What a click on the board selects">
+        <Dropdown icon={<MousePointerClick size={14} />} label="Select" labelClassName={HIDE_FIRST} title="What a click on the board selects">
           {PICKS.map((p) => (
             <CheckRow key={p.key} checked={picks.includes(p.key)} onChange={(on) => setPickKey(p.key, on)}>
               <span title={p.title}>{p.label}</span>
@@ -138,7 +154,7 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
           <IconButton title="Combine front and back in one view: the back drawn faint under the front, as seen through the board"
                       active={combine} onClick={() => setCombine(!combine)}>
             <Combine size={14} />
-            <span className="hidden text-[11px] font-medium xl:inline">Combine</span>
+            <span className={`text-[11px] font-medium ${HIDE_FIRST}`}>Combine</span>
           </IconButton>
         )}
         {through && (
@@ -150,19 +166,25 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
           </IconButton>
         )}
         {mode === "FB" && !through && (
-          <IconButton title="Lock front and back: same zoom, panning one moves the other (the back mirrored, as seen through the board)"
+          <IconButton title="Lock front and back: same zoom, panning one moves the other (the back as seen through the board)"
                       active={lock} onClick={() => setLock(!lock)}>
             <Link2 size={14} />
-            <span className="text-[11px] font-medium">Lock</span>
+            <span className={`text-[11px] font-medium ${HIDE_SOON}`}>Lock</span>
           </IconButton>
         )}
+        <IconButton title="Reference labels on the board" active={labels} onClick={() => onLabels(!labels)}>
+          <Tag size={14} />
+        </IconButton>
         <IconButton title="Dim the board except what is highlighted" active={dim} onClick={() => setDim(!dim)}>
           <SunDim size={14} />
-          <span className="text-[11px] font-medium">Dim</span>
+          <span className={`text-[11px] font-medium ${HIDE_SOON}`}>Dim</span>
         </IconButton>
         <IconButton title="Rotate the board by 90°" onClick={onRotate}>
           <RotateCw size={14} />
           <span className="font-mono text-[10px]">{rotation}°</span>
+        </IconButton>
+        <IconButton title="Mirror the board left-right" active={mirrored} onClick={onMirror}>
+          <FlipHorizontal2 size={14} />
         </IconButton>
         {look !== "render" && <VectorToggle vector={vector} onToggle={onToggleVector} />}
         <IconButton title="Fit board (or double-click)" onClick={() => sides.forEach((s) => handles[s].current?.fit())}>
@@ -172,7 +194,7 @@ export function BoardPane({ model, selection, onSelect, mode, labels, autoZoom, 
       <div ref={wrap} className={`flex min-h-0 flex-1 gap-px bg-zinc-300 dark:bg-zinc-800 ${row ? "flex-row" : "flex-col"}`}>
         {sides.map((s) => (
           <BoardSide key={through ? "combined" : s} side={s} model={model} selection={selection} onSelect={onSelect} labels={labels} marker={marker}
-                     autoZoom={autoZoom} rotation={rotation} vector={vector} look={look} handle={handles[s]}
+                     autoZoom={autoZoom} rotation={rotation} flip={mirrored} vector={vector} look={look} handle={handles[s]}
                      locked={locked} onView={onView(s)} dim={dim} cadLayers={cadLayers} through={through} pick={pick} />
         ))}
       </div>
@@ -319,16 +341,16 @@ function hitPour(ix: SideIndex, x: number, y: number) {
   return undefined;
 }
 
-function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotation, vector, look, handle, locked, onView, dim, cadLayers, through, pick, marker }: {
+function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotation, flip, vector, look, handle, locked, onView, dim, cadLayers, through, pick, marker }: {
   side: Side; model: Model; selection: Selection | null; onSelect: (s: Selection) => void; labels: boolean; marker?: Marker | null;
-  autoZoom: boolean; rotation: number; vector: boolean; look: BoardLook; handle: RefObject<PanZoomHandle | null>;
+  autoZoom: boolean; rotation: number; flip: boolean; vector: boolean; look: BoardLook; handle: RefObject<PanZoomHandle | null>;
   locked: boolean; onView?: (c: [number, number], z: number, immediate: boolean) => void; dim: boolean; cadLayers: string;
   through: boolean; // this side with the other seen through it (CAD look)
   pick: string; // what a click selects (see PICKS)
 }) {
   const b = model.data.board;
   const info = b.sides[side];
-  const mirror = side === "B";
+  const mirror = (side === "B") !== flip; // the back is seen from below; the mirror button turns both
   const [src, setSrc] = useState<string | null>(null);
   const [picture, setPicture] = useState<Picture | null>(null);
   const [focus, setFocus] = useState<Focus | null>(null);
@@ -338,7 +360,6 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
     setPicture(null);
     const r = b.renders?.[side];
     if (look === "render" && r !== undefined) renderedPicture(r, side, b.bbox).then((p) => live && setPicture(p));
-    else if (look === "real") svgUrl(info.real).then((u) => live && setSrc(u));
     else {
       const shown = cadLayers.split(",");
       const ids = (s: Side) => b.sides[s].layers.filter(([key]) => shown.includes(key)).map(([, i]) => i);
@@ -439,7 +460,6 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
       >
         {(z, visible) => (
           <>
-            {look === "real" && <Bodies fps={idx.fps} />}
             {dim && (refs.size > 0 || nets.size > 0) && (
               <rect x={-info.w} y={-info.h} width={info.w * 3} height={info.h * 3} fill="#000" opacity={0.7} />
             )}
@@ -467,34 +487,6 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
         {through ? (side === "F" ? "FRONT · BACK SEEN THROUGH" : "BACK · FRONT SEEN THROUGH") : side === "F" ? "FRONT" : "BACK"}
       </div>
     </div>
-  );
-}
-
-// body colours for the populated look, by reference prefix
-const BODY: [RegExp, string][] = [
-  [/^C\d/, "#c9a46a"], // ceramic capacitors
-  [/^(R|RN)\d/, "#1d1d1f"],
-  [/^(L|FB|FL)\d/, "#3a3b3f"],
-  [/^(IC|U|Q)\d/, "#1b1b1e"],
-  [/^(D|LED)\d/, "#2b2b2d"],
-  [/^(Y|X)\d/, "#b9bdc3"], // crystals: metal cans
-  [/^(J|CON|P|H)\d/, "#e4dfd1"], // connectors
-];
-
-function Bodies({ fps }: { fps: Footprint[] }) {
-  return (
-    <g>
-      {fps.map((f) => {
-        const color = BODY.find(([re]) => re.test(f.ref))?.[1];
-        if (!color) return null; // mounting holes, test points, logos: no body
-        const w = f.box[2] - f.box[0], h = f.box[3] - f.box[1], inset = Math.min(0.25, Math.min(w, h) * 0.15);
-        return (
-          <rect key={f.ref} x={f.box[0] + inset} y={f.box[1] + inset} width={w - 2 * inset} height={h - 2 * inset}
-                rx={Math.min(0.3, Math.min(w, h) * 0.12)} fill={color} fillOpacity={0.94} stroke="#000" strokeOpacity={0.35}
-                strokeWidth={0.06} />
-        );
-      })}
-    </g>
   );
 }
 

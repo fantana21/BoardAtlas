@@ -4,13 +4,15 @@ An optional addition to the atlas files: one place inside your network with ever
 every project's atlas. The atlases are the same single HTML files the `boardatlas` command and
 the GitHub Action write; nothing about how they are made changes.
 
-- **Projects:** one per repository, shown by its newest release (else upload, else build).
+- **Projects:** one per repository, shown by its newest release (else upload, else build), and
+  marked by where it comes from: native (in the server's settings), added on the page (by whom),
+  uploaded, or from the folder.
 - **Log** (a tab of its own): what was pulled, and when: new releases and CI builds, atlases
   generated here, uploads, and repositories the server could not read; checks that found
   nothing are folded into one line.
 - **A project's page:** its **releases** (and uploads), each with the changes since the one
   before, and its **commits**, collapsed at first: for a watched repository every commit of the
-  branch, those with an atlas (built by CI or generated here) to open, the others with
+  branch with its tags, those with an atlas (built by CI or generated here) to open, the others with
   **Generate**, which makes that commit's atlas on the server (below). A release file built
   again replaces the one before. CI artifacts expire on GitHub after a while; the server keeps
   its copy.

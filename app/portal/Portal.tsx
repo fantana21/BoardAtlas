@@ -1,5 +1,5 @@
 import {
-  ArrowLeftRight, ArrowRight, ChevronDown, ChevronRight, CircuitBoard, ExternalLink, FileText, GitBranch, GitCompare,
+  ArrowLeftRight, ArrowRight, ChevronDown, ChevronRight, CircuitBoard, FileText, GitBranch, GitCompare,
   History, Layers, LogOut, Moon, Plus, RotateCw, Search, Sun, Tag, Trash2, TriangleAlert, Upload,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -124,7 +124,7 @@ function SyncPill({ status, syncing, onSync }: { status: Status | null; syncing:
   const trouble = (status?.errors.length ?? 0) > 0;
   return (
     <button onClick={onSync} disabled={syncing}
-            title={trouble ? status!.errors.join("\n") : "Look for new versions now"}
+            title={trouble ? status!.errors.join("\n") : "Check for new versions now"}
             className="hidden h-8 items-center gap-2 rounded-full border border-zinc-200 bg-white pr-2.5 pl-3 text-xs text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-900 sm:flex dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-100">
       <span className={`size-1.5 rounded-full ${syncing ? "animate-pulse bg-sky-500" : trouble ? "bg-amber-500" : "bg-emerald-500"}`} />
       {syncing ? "Looking for new versions…" : status?.at ? `Synced ${ago(status.at)}${status.new_24h ? ` · ${status.new_24h} new in 24 h` : ""}` : "Not synced yet"}
@@ -153,11 +153,21 @@ const KIND: Record<Kind, { icon: ReactNode; cls: string }> = {
   file: { icon: <FileText size={12} />, cls: "bg-amber-500/10 text-amber-800 ring-amber-600/20 dark:text-amber-300 dark:ring-amber-400/20" },
 };
 
+/** Where a board comes from: the server's settings (native), or added on the page (by whom), uploaded, a folder. */
+function Origin({ p }: { p: ProjectSummary }) {
+  const [text, title, cls] = p.source === "settings" ? ["native", "Part of the server's own setup (BOARDATLAS_REPOS): always watched", "text-sky-700 ring-sky-500/30 dark:text-sky-300"]
+    : p.source === "page" ? [`added${p.added_by ? ` by ${p.added_by}` : ""}`, `Watched on the page${p.added_by ? ` by ${p.added_by}` : ""}${p.added ? `, ${ago(p.added)}` : ""}`, "text-zinc-600 ring-zinc-400/40 dark:text-zinc-400"]
+      : p.source === "upload" ? ["uploaded", "Uploaded on the page", "text-zinc-600 ring-zinc-400/40 dark:text-zinc-400"]
+        : p.source === "folder" ? ["folder", "From the server's folder", "text-zinc-600 ring-zinc-400/40 dark:text-zinc-400"]
+          : ["", "", ""];
+  return text ? <span className={`shrink-0 rounded px-1.5 py-px text-[11px] font-medium whitespace-nowrap ring-1 ring-inset ${cls}`} title={title}>{text}</span> : null;
+}
+
 function VersionBadge({ v }: { v: Version }) {
   const k = KIND[v.kind];
   const text = v.kind === "commit" ? v.ref : v.label;
   return (
-    <span className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset ${k.cls}`}>
+    <span className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium whitespace-nowrap ring-1 ring-inset ${k.cls}`}>
       {k.icon}
       {text}
       {v.kind === "commit" && v.sha && <span className="font-mono text-[11px] opacity-70">{v.sha.slice(0, 7)}</span>}
@@ -211,7 +221,9 @@ function ProjectsPage({ go, stamp, status, onAdded, syncing }: {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Projects</h1>
           <p className="mt-1 text-sm text-zinc-500">
-            {projects ? `${projects.length} board${projects.length === 1 ? "" : "s"} · ${versions} version${versions === 1 ? "" : "s"}` : " "}
+            {projects ? `${projects.length} board${projects.length === 1 ? "" : "s"} · ${versions} version${versions === 1 ? "" : "s"}`
+              + (projects.some((p) => p.source !== "settings") ? ` · ${([["settings", "native"], ["page", "added"], ["upload", "uploaded"], ["folder", "from the folder"]] as const)
+                .map(([k, name]) => [projects.filter((p) => p.source === k).length, name] as const).filter(([n]) => n > 0).map(([n, name]) => `${n} ${name}`).join(", ")}` : "") : " "}
           </p>
         </div>
         <label className="ml-auto flex h-9 w-full items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 text-sm shadow-xs focus-within:border-zinc-400 focus-within:ring-2 focus-within:ring-zinc-400/20 sm:w-72 dark:border-zinc-800 dark:bg-zinc-900 dark:focus-within:border-zinc-600">
@@ -235,7 +247,7 @@ function ProjectsPage({ go, stamp, status, onAdded, syncing }: {
         </div>
       )}
 
-      {error && <p className="mt-8 text-sm text-red-600">{error}</p>}
+      {error && <p className="mt-8 text-sm text-red-600 dark:text-red-400">{error}</p>}
 
       <div className="mt-6 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
         {!projects && !error && [0, 1, 2].map((i) => <Skeleton key={i} className="h-72" />)}
@@ -248,10 +260,13 @@ function ProjectsPage({ go, stamp, status, onAdded, syncing }: {
             </div>
             <div className="flex flex-1 flex-col p-4">
               <div className="flex items-start justify-between gap-3">
-                <h2 className="leading-snug font-medium tracking-tight">{p.title}</h2>
+                <h2 className="min-w-0 truncate leading-snug font-medium tracking-tight" title={p.title}>{p.title}</h2>
                 {p.preferred && <VersionBadge v={p.preferred} />}
               </div>
-              <p className="mt-0.5 truncate font-mono text-xs text-zinc-500">{p.project}</p>
+              <p className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-zinc-500">
+                <span className="min-w-0 truncate font-mono">{p.project}</span>
+                <Origin p={p} />
+              </p>
               <div className="mt-auto flex items-center gap-1.5 pt-4 text-xs text-zinc-500">
                 <History size={13} />
                 {p.count} version{p.count === 1 ? "" : "s"}
@@ -359,7 +374,7 @@ function ProjectPage({ name, go, stamp, uploads }: { name: string; go: (to: stri
         {latest && (
           <a href={openUrl(latest)}
              className="inline-flex h-9 items-center gap-2 rounded-lg bg-zinc-900 px-4 text-sm font-medium text-white shadow-sm transition hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200">
-            Open {latest.kind === "commit" ? "latest" : latest.label} <ExternalLink size={14} />
+            Open {latest.kind === "commit" ? "latest" : latest.label} <ArrowRight size={14} />
           </a>
         )}
       </div>

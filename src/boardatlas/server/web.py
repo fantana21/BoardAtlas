@@ -263,7 +263,20 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             if r["repo"].lower() not in have:
                 out.append({"project": r["repo"], "title": r["repo"], "count": 0, "newest": None, "release": None,
                             "preferred": None})
+        for p in out:
+            p.update(origin(p["project"]))
         return out
+
+    def origin(project: str) -> dict:
+        """Where a project comes from: "settings" (a repository in BOARDATLAS_REPOS), "page" (a
+        repository watched on the page; added_by: who), "upload", "folder", or "" (one no longer
+        watched)."""
+        w = poller.repos.find(project)
+        if w:
+            return {"source": "settings" if w["fixed"] else "page", "added_by": w.get("by") or "", "added": w.get("added") or ""}
+        sources = [v.source for v in store.versions(project)]
+        kind = "folder" if any(x.startswith("folder:") for x in sources) else "upload" if any(x.startswith("upload:") for x in sources) else ""
+        return {"source": kind, "added_by": "", "added": ""}
 
     @app.get("/api/projects/{project:path}")
     def api_project(project: str):
@@ -478,6 +491,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         branch = branch or first_branch(name)
         try:
             commits, fresh = poller.commit_page(name, branch, max(1, page))
+            tags = poller.tags_of(name)
         except httpx.HTTPError as e:
             raise HTTPException(502, f"GitHub did not answer: {e}")
         versions = store.versions(name)
@@ -490,7 +504,8 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         for b in store.builds(name, limit=1000):  # newest first
             latest_build.setdefault(b["sha"], b)
         return {"branch": branch, "page": max(1, page), "more": len(commits) == 30, "fresh": fresh,
-                "commits": [{**c, "versions": made.get(c["sha"], []), "build": latest_build.get(c["sha"])} for c in commits]}
+                "commits": [{**c, "tags": tags.get(c["sha"], []), "versions": made.get(c["sha"], []),
+                             "build": latest_build.get(c["sha"])} for c in commits]}
 
     @app.get("/api/repos/{repo:path}/designs")
     def api_designs(repo: str):

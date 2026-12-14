@@ -1,18 +1,26 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from "react";
 import { usePref } from "./prefs";
 
+/** A pane's header. It is a container: as the pane narrows, button labels give way (HIDE_FIRST,
+ *  HIDE_SOON), and when it is narrower still, the controls wrap onto a second line. */
 export function PaneHeader({ icon, title, children }: { icon: ReactNode; title: string; children?: ReactNode }) {
   return (
-    <div className="flex h-10 shrink-0 items-center gap-2 border-b border-zinc-200 bg-white px-3 dark:border-zinc-800 dark:bg-zinc-900">
-      <span className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-zinc-700 uppercase dark:text-zinc-300">
-        <span className="text-sky-600 dark:text-sky-400">{icon}</span>
-        {title}
-      </span>
-      <span className="h-4 w-px bg-zinc-200 dark:bg-zinc-700" />
-      {children}
+    <div className="@container shrink-0 border-b border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="flex min-h-10 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1">
+        <span className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-zinc-700 uppercase dark:text-zinc-300">
+          <span className="text-sky-600 dark:text-sky-400">{icon}</span>
+          {title}
+        </span>
+        <span className="h-4 w-px bg-zinc-200 dark:bg-zinc-700" />
+        {children}
+      </div>
     </div>
   );
 }
+
+/** Labels of header buttons: the less needed go first as the pane narrows, then the rest (the icons stay). */
+export const HIDE_FIRST = "hidden @5xl:inline";
+export const HIDE_SOON = "hidden @4xl:inline";
 
 export function IconButton({ active, className, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { active?: boolean }) {
   return (

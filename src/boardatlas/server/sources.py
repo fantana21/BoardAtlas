@@ -53,6 +53,21 @@ class GitHub:
                  "title": (c["commit"]["message"] or "").split("\n", 1)[0][:200],
                  "author": ((c["commit"].get("author") or {}).get("name") or "")} for c in r.json()]
 
+    def tags(self, repo: str, most: int = 300) -> dict[str, list[str]]:
+        """A repository's tags, by the commit they point to."""
+        out: dict[str, list[str]] = {}
+        for page in range(1, most // 100 + 1):
+            r = self.http.get(f"/repos/{repo}/tags", params={"per_page": 100, "page": page})
+            if r.status_code in (404, 409):
+                break
+            r.raise_for_status()
+            batch = r.json()
+            for t in batch:
+                out.setdefault(t["commit"]["sha"], []).append(t["name"])
+            if len(batch) < 100:
+                break
+        return out
+
     def changed(self, repo: str, base: str, head: str) -> list[str] | None:
         """The files changed between two commits, or None if GitHub cannot say (all of them)."""
         r = self.http.get(f"/repos/{repo}/compare/{base}...{head}")
@@ -247,6 +262,7 @@ class Poller:
         self.explorer = Explorer(store.dir, s, self.repos.names, lambda: self.gh)
         self.last: dict = {"at": None, "added": 0, "errors": []}
         self._pages: dict[tuple, tuple[float, list]] = {}  # (repo, branch, page) -> (when, commits): the server's copy
+        self._tags: dict[str, dict[str, list[str]]] = {}  # repo -> its tags by commit: the server's copy
         self._renewing: set[tuple] = set()
         self._pages_lock = threading.Lock()
         self._wake = threading.Event()
@@ -303,10 +319,17 @@ class Poller:
         threading.Thread(target=renew, name="boardatlas-commits", daemon=True).start()
         return hit[1], False
 
+    def tags_of(self, repo: str) -> dict[str, list[str]]:
+        """A repository's tags by commit: the server's copy (renewed at each check), else from GitHub."""
+        if repo.lower() not in self._tags:
+            self._tags[repo.lower()] = self.gh.tags(repo)
+        return self._tags[repo.lower()]
+
     def look_after(self, repo: str) -> None:
-        """At each check: renew the copy of the newest commits, and place releases fetched before
-        their commit was noted."""
+        """At each check: renew the copy of the newest commits and of the tags, and place releases
+        fetched before their commit was noted."""
         self._fetch_page((repo, self.branch(repo), 1))
+        self._tags[repo.lower()] = self.gh.tags(repo)
         for v in self.store.versions(repo):
             if v.kind == "release" and not v.sha:
                 head = self.gh.head(repo, v.ref)

@@ -11,7 +11,7 @@ function RemoveButton({ v, onRemove }: { v: Version; onRemove: (v: Version) => v
   if (!v.removable) return null;
   return (
     <button title={v.built ? "Remove this generated atlas" : "Remove this uploaded version"} onClick={() => onRemove(v)}
-            className="grid size-8 place-items-center rounded-lg text-zinc-400 opacity-0 transition group-hover:opacity-100 hover:bg-zinc-100 hover:text-red-600 focus:opacity-100 dark:hover:bg-zinc-800">
+            className="grid size-8 place-items-center rounded-lg text-zinc-400 opacity-0 transition group-hover:opacity-100 hover:bg-zinc-100 hover:text-red-600 dark:hover:text-red-400 focus:opacity-100 dark:hover:bg-zinc-800">
       <Trash2 size={14} />
     </button>
   );
@@ -138,7 +138,7 @@ export function Commits({ repo, versions, onChanged, onRemove }: {
         </button>
         {open && repo && (
           <label className="ml-auto flex items-center gap-2 text-xs text-zinc-500">
-            <input type="checkbox" checked={onlyAtlas} onChange={(e) => setOnlyAtlas(e.target.checked)} className="accent-zinc-900" /> Only those with an atlas
+            <input type="checkbox" checked={onlyAtlas} onChange={(e) => setOnlyAtlas(e.target.checked)} className="accent-zinc-900 dark:accent-zinc-100" /> Only those with an atlas
           </label>
         )}
       </div>
@@ -172,12 +172,16 @@ export function Commits({ repo, versions, onChanged, onRemove }: {
               const v = c.versions[0];
               const b = c.build;
               const running = b && (b.status === "queued" || b.status === "running");
-              const tag = c.versions.find((x) => x.kind === "release");
+              const tags = [...new Set([...(c.tags ?? []), ...c.versions.filter((x) => x.kind === "release").map((x) => x.label)])];
               return (
                 <li key={c.sha} className={rowCls}>
                   <span className={`size-[9px] shrink-0 rounded-full ${v ? "bg-zinc-400 dark:bg-zinc-500" : "border-[1.5px] border-zinc-400 dark:border-zinc-600"}`} />
                   <span className="rounded-md bg-zinc-100 px-1.5 py-0.5 font-mono text-xs text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">{c.sha.slice(0, 7)}</span>
-                  {tag && <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">{tag.label}</span>}
+                  {tags.map((t) => (
+                    <span key={t} title={`Tag ${t}`} className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-emerald-700 ring-1 ring-emerald-500/25 ring-inset dark:text-emerald-400">
+                      <Tag size={11} /> {t}
+                    </span>
+                  ))}
                   <span className={`min-w-0 flex-[1_1_16rem] truncate text-sm ${v ? "" : "text-zinc-500"}`} title={c.title}>{c.title}</span>
                   <span className="text-xs whitespace-nowrap text-zinc-500" title={when(c.date)}>{c.author ? `${c.author} · ` : ""}{ago(c.date)}</span>
                   <div className="ml-auto flex items-center gap-1.5">
@@ -206,6 +210,7 @@ export function Commits({ repo, versions, onChanged, onRemove }: {
             })}
           </ol>
           {commits !== null && commits.length === 0 && <p className="mt-3 text-sm text-zinc-500">No commits on {branch}.</p>}
+          {commits !== null && commits.length > 0 && rows.length === 0 && <p className="mt-3 text-sm text-zinc-500">None of these commits has an atlas yet.</p>}
           {more && (
             <button onClick={() => { setPages(pages + 1); load(pages + 1); }}
                     className="mt-3 ml-3 h-9 rounded-lg border border-dashed border-zinc-300 px-3 text-sm text-zinc-500 hover:text-zinc-900 dark:border-zinc-700 dark:hover:text-zinc-100">

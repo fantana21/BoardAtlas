@@ -149,7 +149,7 @@ function NewSystem({ go, onCancel }: { go: (to: string) => void; onCancel: () =>
       <div className="grid gap-2 sm:grid-cols-2">
         {projects.map((p) => (
           <div key={p.project} className={`flex items-center gap-3 rounded-xl border p-2.5 ${picked[p.project] ? "border-zinc-900 dark:border-zinc-300" : "border-zinc-200 dark:border-zinc-800"}`}>
-            <input type="checkbox" checked={!!picked[p.project]} onChange={() => toggle(p)} className="size-4 accent-zinc-900" />
+            <input type="checkbox" checked={!!picked[p.project]} onChange={() => toggle(p)} className="size-4 accent-zinc-900 dark:accent-zinc-100" />
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium">{p.title}</p>
               <p className="truncate font-mono text-[11px] text-zinc-500">{p.project}</p>
@@ -162,7 +162,7 @@ function NewSystem({ go, onCancel }: { go: (to: string) => void; onCancel: () =>
           </div>
         ))}
       </div>
-      {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
+      {error && <p className="mt-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
       <div className="mt-4 flex justify-end">
         <button className={primary} disabled={Object.keys(picked).length < 2} onClick={create}>Create <ArrowRight size={14} /></button>
       </div>
@@ -217,6 +217,7 @@ export function SystemPage({ slug, go }: { slug: string; go: (to: string) => voi
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   };
   const importFile = async (f: File) => {
+    if (!confirm(`Replace this system with ${f.name}? Its boards and connections are replaced by the file's.`)) return;
     try {
       await save(JSON.parse(await f.text()));
     } catch (e) {
@@ -338,7 +339,7 @@ function TracePanel({ slug, order, connected }: { slug: string; order: string[];
           </ul>
         )}
       </div>
-      {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
+      {error && <p className="mt-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
       {trace && <TraceTree trace={trace} order={order} onClose={() => setTrace(null)} />}
     </section>
   );
@@ -544,7 +545,7 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
           </div>
         </div>
       </div>
-      {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
+      {error && <p className="mt-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
       {!source && <p className="mt-6 text-center text-sm text-zinc-500">Pick a part, e.g. a sensor, and the part its pins should land on, e.g. an FPGA.</p>}
       {source && target && !table && !error && <Skeleton className="mt-4 h-60" />}
       {table && (
@@ -555,7 +556,7 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
               <span className="text-zinc-500"> · {c.supply ?? 0} supply · {c.elsewhere ?? 0} end elsewhere · {c.unconnected ?? 0} not connected</span>
             </p>
             <div className="ml-auto flex items-center gap-4 text-xs text-zinc-500">
-              <label className="flex items-center gap-1.5"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} className="accent-zinc-900" /> All pins</label>
+              <label className="flex items-center gap-1.5"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} className="accent-zinc-900 dark:accent-zinc-100" /> All pins</label>
             </div>
           </div>
           <div className={`${card} mt-3 overflow-x-auto`}>
@@ -635,7 +636,7 @@ function BoardsPanel({ info, order, busy, onSave }: {
                   {b.version !== "latest" && b.version !== "release" && !all.some((v) => v.label === b.version) && <option value={b.version}>{b.version} (gone)</option>}
                 </Select>
               </div>
-              <p className={`mt-2 text-xs ${b.resolved ? "text-zinc-500" : "text-red-600"}`}>
+              <p className={`mt-2 text-xs ${b.resolved ? "text-zinc-500" : "text-red-600 dark:text-red-400"}`}>
                 {b.resolved ? <>Using <a className="font-medium hover:underline" href={openUrl(b.resolved)} target="_blank" rel="noreferrer">{b.resolved.kind === "commit" ? `${b.resolved.ref} ${b.resolved.sha.slice(0, 7)}` : b.resolved.label}</a> · {b.connectors.length} connectors</> : "No such version"}
               </p>
             </div>
@@ -740,8 +741,8 @@ function ConnectionsPanel({ slug, info, order, busy, onSave }: {
                         className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium ${open === `${c.a}|${c.b}` ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900" : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"}`}>
                   <Eye size={14} /> Check
                 </button>
-                <button disabled={busy} title="Remove" onClick={() => setConnections(d.connections.filter((_, j) => j !== i))}
-                        className="grid size-8 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:bg-zinc-800">
+                <button disabled={busy} title="Remove" onClick={() => confirm("Remove this connection?") && setConnections(d.connections.filter((_, j) => j !== i))}
+                        className="grid size-8 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:text-red-400 dark:hover:bg-zinc-800">
                   <Trash2 size={14} />
                 </button>
               </div>

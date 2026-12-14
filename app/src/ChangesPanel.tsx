@@ -85,8 +85,8 @@ export function ChangesPanel({ model, onSelect, onClose, onShowDrawing }: {
             </div>
           ))}
         </Section>
-        <Section title="New nets" count={n.added.length}><Wrap>{n.added.map(net)}</Wrap></Section>
-        <Section title="Nets gone" count={n.removed.length}><Wrap>{n.removed.map((x) => <span key={x} className="font-mono">{x}</span>)}</Wrap></Section>
+        <Section title="Nets added" count={n.added.length}><Wrap>{n.added.map(net)}</Wrap></Section>
+        <Section title="Nets removed" count={n.removed.length}><Wrap>{n.removed.map((x) => <span key={x} className="font-mono">{x}</span>)}</Wrap></Section>
         <Section title="Nets renamed" count={n.renamed.length} closed>
           {n.renamed.map(([a, b]) => (
             <div key={b} className="flex items-center gap-1.5 py-0.5">{quiet(a)} → {net(b)}</div>

@@ -362,8 +362,10 @@ async function quiet(o: Uint8ClampedArray, n: Uint8ClampedArray, W: number, H: n
     for (const b of m.moved ? [at, m.box] : [at]) {
       const R = px(b, 15);
       for (const [pieces, id] of [[gone, goneId], [come, comeId]] as const) {
-        for (const p of around(pieces, id, b, 4)) {
-          if (solid(p, 25) && p.x1 >= R[0] && p.y1 >= R[1] && p.x2 <= R[2] && p.y2 <= R[3]) settle(p);
+        for (const p of around(pieces, id, b, 10)) { // its value and reference can sit a few mm away
+          // a text about it (a single narrow letter, like the 1 of 100nF, too)
+          const letter = Math.max(w(p), h(p)) <= 2;
+          if ((letter || solid(p, 25)) && p.x1 >= R[0] && p.y1 >= R[1] && p.x2 <= R[2] && p.y2 <= R[3]) settle(p);
         }
       }
     }
@@ -773,26 +775,27 @@ export function DiffView({ model, dark, onClose, show, focus, opened, onLink }: 
     type Frame = { box: Box; tone: string; dashed?: boolean; ref: string; in: string };
     const out: Frame[] = [];
     const yellow = YELLOW.join(","), blue = BLUE.join(",");
+    const pal = dark ? LOOK.dark : LOOK.light; // the colours the drawing uses
     const push = (f: Omit<Frame, "in">, where = "both new") => out.push({ ...f, in: where });
     const what_ = (ref: string) => (ch?.parts.changed[ref] ?? []).map(([k, a, b]) => `${k}: ${a || "–"} → ${b || "–"}`).join("\n");
     const flip = (b: Box): Box => (mirror ? [-b[2], b[1], -b[0], b[3]] : b);
     if (what === "pcb") {
       for (const f of d.board.footprints) {
         if (f.side !== side) continue;
-        if (added.has(f.ref)) push({ box: flip(f.box), tone: LOOK.light.added.join(","), ref: f.ref });
+        if (added.has(f.ref)) push({ box: flip(f.box), tone: pal.added.join(","), ref: f.ref });
         else if (changed.has(f.ref)) push({ box: flip(f.box), tone: yellow, ref: `${f.ref}\n${what_(f.ref)}` });
         else if (moved.has(f.ref)) push({ box: flip(f.box), tone: blue, ref: `${f.ref}\nmoved` });
       }
       for (const [ref, s, box] of old.footprints) {
         if (s !== side) continue;
-        if (removed.has(ref)) push({ box: flip(box), tone: LOOK.light.gone.join(","), dashed: true, ref }, "both old");
+        if (removed.has(ref)) push({ box: flip(box), tone: pal.gone.join(","), dashed: true, ref }, "both old");
         else if (moved.has(ref)) push({ box: flip(box), tone: blue, dashed: true, ref: `${ref}\nwas here` }, "both old");
         else if (changed.has(ref)) push({ box: flip(box), tone: yellow, ref: `${ref}\n${what_(ref)}` }, "old");
       }
     } else {
       const n = pick.newer >= 0 ? d.schematic.sheets[pick.newer] : null;
       for (const [k, ref, box] of keyed(n?.symbols ?? [])) {
-        if (added.has(ref)) push({ box, tone: LOOK.light.added.join(","), ref });
+        if (added.has(ref)) push({ box, tone: pal.added.join(","), ref });
         else if (changed.has(ref) || shifted[at].has(k)) {
           const m = shifted[at].get(k);
           const went = m === undefined ? "" : m === "other" ? "drawn differently" : m ? "moved" : "moved from another sheet";
@@ -801,13 +804,13 @@ export function DiffView({ model, dark, onClose, show, focus, opened, onLink }: 
       }
       for (const [k, ref, box] of keyed(pick.older >= 0 ? old.sheets[pick.older].symbols ?? [] : [])) {
         const m = shifted[at].get(k);
-        if (removed.has(ref)) push({ box, tone: LOOK.light.gone.join(","), dashed: true, ref }, "both old");
+        if (removed.has(ref)) push({ box, tone: pal.gone.join(","), dashed: true, ref }, "both old");
         else if (changed.has(ref) || m === "other") push({ box, tone: yellow, ref: [ref, what_(ref)].filter(Boolean).join("\n") }, "old");
         else if (m) push({ box, tone: blue, ref: `${ref}\nmoved` }, "old");
       }
     }
     return out.filter((f) => f.in.split(" ").includes(look));
-  }, [what, side, mirror, d, old, pick, at, ch, added, changed, moved, removed, shifted, look]);
+  }, [what, side, mirror, d, old, pick, at, ch, added, changed, moved, removed, shifted, look, dark]);
   const newer = old.newer || d.version || "this version";
   const alone = look === "old" ? old.label : newer; // the version shown alone
   const missing = (look === "old" && !job.older) || (look === "new" && !job.newer);
@@ -854,7 +857,7 @@ export function DiffView({ model, dark, onClose, show, focus, opened, onLink }: 
           </span>
         ) : (
           <>
-            <Segmented<Side> value={side} onChange={setSide} options={[{ value: "F", label: "Front", title: "Board front" }, { value: "B", label: "Back", title: "Board back (mirrored)" }]} />
+            <Segmented<Side> value={side} onChange={setSide} options={[{ value: "F", label: "Front", title: "Board front" }, { value: "B", label: "Back", title: "Board back, seen from below" }]} />
             <select value={layers} onChange={(e) => setLayers(e.target.value)}
                     className="h-7 rounded-md border border-zinc-300 bg-white px-2 dark:border-zinc-700 dark:bg-zinc-900">
               <option value="cu,silk,edge">Copper, silkscreen, outline</option>
@@ -875,8 +878,8 @@ export function DiffView({ model, dark, onClose, show, focus, opened, onLink }: 
           {look === "both" ? (
             <>
               <Legend rgb={dark ? LOOK.dark.same : LOOK.light.same} text="in both" />
-              <Legend rgb={LOOK.light.gone} text={`only in ${old.label}`} />
-              <Legend rgb={LOOK.light.added} text={`only in ${newer}`} />
+              <Legend rgb={(dark ? LOOK.dark : LOOK.light).gone} text={`only in ${old.label}`} />
+              <Legend rgb={(dark ? LOOK.dark : LOOK.light).added} text={`only in ${newer}`} />
             </>
           ) : (
             <span>{alone} alone · <kbd className="rounded border border-zinc-300 px-1 dark:border-zinc-700">Space</kbd> flips</span>

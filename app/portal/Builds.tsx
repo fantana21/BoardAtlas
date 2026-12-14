@@ -8,8 +8,8 @@ const isAltium = (design: string) => /\.prjpcb$/i.test(design);
 
 const STATUS: Record<Build["status"], { icon: ReactNode; text: string; cls: string }> = {
   queued: { icon: <CircleDashed size={14} />, text: "waiting", cls: "text-zinc-500" },
-  running: { icon: <Loader2 size={14} className="animate-spin" />, text: "building", cls: "text-sky-600 dark:text-sky-400" },
-  done: { icon: <CheckCircle2 size={14} />, text: "built", cls: "text-emerald-600 dark:text-emerald-400" },
+  running: { icon: <Loader2 size={14} className="animate-spin" />, text: "generating", cls: "text-sky-600 dark:text-sky-400" },
+  done: { icon: <CheckCircle2 size={14} />, text: "generated", cls: "text-emerald-600 dark:text-emerald-400" },
   failed: { icon: <XCircle size={14} />, text: "failed", cls: "text-red-600 dark:text-red-400" },
   skipped: { icon: <SkipForward size={14} />, text: "skipped", cls: "text-zinc-400" },
 };
@@ -46,7 +46,7 @@ export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => vo
     return () => clearInterval(t);
   }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!info) return error ? <p className="mt-10 text-sm text-red-600">{error}</p> : null;
+  if (!info) return error ? <p className="mt-10 text-sm text-red-600 dark:text-red-400">{error}</p> : null;
   const r = info.recipe;
   const ready = !info.missing;
   const found = !r.design && info.use.design; // the design found by itself
@@ -60,7 +60,7 @@ export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => vo
     }
   };
   const remove = async (b: Build) => {
-    if (b.version && !confirm(`Remove the build of ${b.branch} ${b.sha.slice(0, 7)} and the version it made? It is not built again by itself.`)) return;
+    if (b.version && !confirm(`Remove the atlas generated of ${b.branch} ${b.sha.slice(0, 7)}? It is not generated again by itself.`)) return;
     setError(null);
     try {
       await api.removeBuild(b.id);
@@ -93,7 +93,7 @@ export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => vo
         <div className="ml-auto flex items-center gap-2">
           {ready && !info.why_not && (
             <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={r.on} onChange={(e) => save({ ...r, on: e.target.checked })} className="size-4 accent-zinc-900" />
+              <input type="checkbox" checked={r.on} onChange={(e) => save({ ...r, on: e.target.checked })} className="size-4 accent-zinc-900 dark:accent-zinc-100" />
               Also each new commit, by itself
             </label>
           )}
@@ -123,8 +123,8 @@ export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => vo
                   )}
                   {b.version && <a href={openUrl(b.version)} className="font-medium text-zinc-900 hover:underline dark:text-zinc-100">Open</a>}
                   {b.status !== "running" && (
-                    <button title={b.status === "queued" ? "Call this build off" : b.version ? "Remove this build and the version it made" : "Remove from the list"}
-                            onClick={() => remove(b)} className="grid size-6 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:bg-zinc-800">
+                    <button title={b.status === "queued" ? "Call this build off" : b.version ? "Remove this and the atlas it generated" : "Remove from the list"}
+                            onClick={() => remove(b)} className="grid size-6 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:text-red-400 dark:hover:bg-zinc-800">
                       <Trash2 size={13} />
                     </button>
                   )}
@@ -193,7 +193,7 @@ function RecipeForm({ repo, recipe, use, convertDefault, missing, defaults, minu
                placeholder={defaults.join(", ")} className={`${field} w-full font-mono`} />)}
       {label("Pictures", `KiCad's ray-traced pictures of both sides take a few minutes per build (at most ${minutes} minutes per build).`,
         <span className="flex h-9 items-center gap-2 text-sm">
-          <input type="checkbox" checked={r.render} onChange={(e) => setR({ ...r, render: e.target.checked })} className="size-4 accent-zinc-900" /> Include them
+          <input type="checkbox" checked={r.render} onChange={(e) => setR({ ...r, render: e.target.checked })} className="size-4 accent-zinc-900 dark:accent-zinc-100" /> Include them
         </span>)}
       <div className="flex justify-end gap-2">
         {onCancel && <button className={quiet} onClick={onCancel}>Cancel</button>}

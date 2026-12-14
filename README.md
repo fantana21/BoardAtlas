@@ -36,11 +36,10 @@ sides, and the inspector lists its pages and pads.*
   board or the page.
 - **Changes** since an earlier version (with `--compare`): parts added, removed, changed
   and moved, nets that connect differently, and nets routed to another length.
-- **Board front and back**, rotatable in 90° steps, in three looks:
+- **Board front and back**, rotatable in 90° steps, in two looks:
   - **CAD:** KiCad's layer colours. **Layers** picks what is drawn: copper, solder
     mask, fabrication, silkscreen, courtyard and board edge (fabrication, courtyard and
     mask start hidden).
-  - **Populated:** green soldermask, gold pads, white silkscreen and a body on every part.
   - **Rendered:** KiCad's ray-traced picture of each side. Parts without a 3D model get a
     simple stand-in body, sized from their IPC footprint name (`CAPC1005X06N` =
     1.0 × 0.5 × 0.6 mm) or their fabrication outline.

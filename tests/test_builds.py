@@ -88,6 +88,10 @@ class FakeGitHub:
             return httpx.Response(200, json={"tree": [{"path": p, "type": "blob"} for p in self.files]})
         if path in ("/repos/o/b/releases", "/repos/o/b/actions/artifacts") and self.fail_releases:
             return httpx.Response(500, json={"message": "Server Error"})  # two troubles in one pass: one entry
+        if path == "/repos/o/b/tags":
+            return httpx.Response(200, json=[{"name": "v1", "commit": {"sha": "c" * 40}}, {"name": "first", "commit": {"sha": "c" * 40}}])
+        if path.endswith("/tags") and path.startswith("/repos/o/"):
+            return httpx.Response(200, json=[])
         if path == "/repos/o/b/releases":
             return httpx.Response(200, json=self.releases)
         if path.startswith("/repos/o/b/releases/assets/"):
@@ -198,6 +202,7 @@ def test_every_commit_listed_and_generated_on_request(server):
         [("a", "Route the sensor data", "A. Designer"), ("c", "First board", "A. Designer")]
     newest, older = listing["commits"]
     assert newest["versions"] == [] and newest["build"] is None  # listed, not built
+    assert (newest["tags"], older["tags"]) == ([], ["v1", "first"])  # the repository's tags, with or without a release
     assert [v["label"] for v in older["versions"]] == ["v1"]  # the release, placed on its tag's commit
     assert store.versions("o/b")[0].sha == "c" * 40  # and remembered
 

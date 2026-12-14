@@ -33,7 +33,7 @@ function chipOf(e: LogEntry): keyof typeof CHIP {
   return e.kind;
 }
 
-/** "What was pulled, and when": the server's log, grouped by day; quiet checks folded into one line. */
+/** The Log: what was pulled, and when (the server's log, grouped by day; quiet checks folded into one line). */
 export function PullLog({ go, stamp, onSync, syncing }: { go: (to: string) => void; stamp: number; onSync: () => void; syncing: boolean }) {
   const [entries, setEntries] = useState<LogEntry[] | null>(null);
   const [more, setMore] = useState(true);
@@ -61,10 +61,10 @@ export function PullLog({ go, stamp, onSync, syncing }: { go: (to: string) => vo
     <section id="log">
       <div className="flex flex-wrap items-end gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">What was pulled, and when</h1>
-          <p className="mt-1 text-sm text-zinc-500">The server looks every few minutes; checks that found nothing are folded into one line.</p>
+          <h1 className="text-2xl font-semibold tracking-tight">Log</h1>
+          <p className="mt-1 text-sm text-zinc-500">What was pulled, and when. The server checks for new versions every few minutes; checks that found nothing are folded into one line.</p>
         </div>
-        <button className={`${quiet} ml-auto h-8 px-3 text-xs`} onClick={onSync} disabled={syncing}><RotateCw size={13} className={syncing ? "animate-spin" : ""} /> Look now</button>
+        <button className={`${quiet} ml-auto h-8 px-3 text-xs`} onClick={onSync} disabled={syncing}><RotateCw size={13} className={syncing ? "animate-spin" : ""} /> Check now</button>
       </div>
       {entries && entries.length === 0 && <p className="mt-3 text-sm text-zinc-500">Nothing yet: the log starts with the server's first look.</p>}
       {days.map(([d, list]) => (

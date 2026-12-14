@@ -112,7 +112,7 @@ function FindInOrg({ sources, reload, onAdded }: { sources: Sources | null; relo
           {" "}A repository counts when it has atlases (in releases or CI runs) or a design BoardAtlas can build: a KiCad or an Altium project.
         </p>
         <button className={quiet} onClick={look} disabled={state.running}>
-          {state.running ? <><Loader2 size={14} className="animate-spin" /> Looking…</> : state.at ? "Look again" : "Look now"}
+          {state.running ? <><Loader2 size={14} className="animate-spin" /> Scanning…</> : state.at ? "Scan again" : "Scan now"}
         </button>
       </div>
       {state.error && <Note tone="bad">{state.error}</Note>}
@@ -136,7 +136,7 @@ function FindInOrg({ sources, reload, onAdded }: { sources: Sources | null; relo
       {state.hidden > 0 && <Note>{state.hidden} repositor{state.hidden === 1 ? "y" : "ies"} without atlases or a design {state.hidden === 1 ? "is" : "are"} not shown.</Note>}
       <div className="mt-4 flex flex-wrap gap-x-8 gap-y-2 border-t border-zinc-100 pt-4 text-sm text-zinc-500 dark:border-zinc-800">
         <label className="flex items-center gap-2 text-zinc-700 dark:text-zinc-300">
-          <input type="checkbox" checked={state.daily} onChange={(e) => api.exploreSettings({ daily: e.target.checked }).then(setState)} className="size-4 accent-zinc-900" />
+          <input type="checkbox" checked={state.daily} onChange={(e) => api.exploreSettings({ daily: e.target.checked }).then(setState)} className="size-4 accent-zinc-900 dark:accent-zinc-100" />
           Look every day, and point out new ones on the projects page
         </label>
         <span className="flex-[1_1_20rem] text-xs">Private repositories are looked through only when the token was given them on GitHub; to find more, give it more (nothing changes on the server).</span>
@@ -209,7 +209,7 @@ function FromGitHub({ sources, reload, onAdded }: { sources: Sources | null; rel
                 <span className="text-xs text-zinc-400">{r.fixed ? "server settings" : `added ${r.by ? `by ${r.by} ` : ""}${ago(r.added)}`}</span>
                 {r.fixed ? <Lock size={13} className="ml-auto text-zinc-300 dark:text-zinc-600" />
                   : <button title="Stop watching" onClick={() => unwatch(r.repo)}
-                            className="ml-auto grid size-7 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:bg-zinc-800"><Trash2 size={13} /></button>}
+                            className="ml-auto grid size-7 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:text-red-400 dark:hover:bg-zinc-800"><Trash2 size={13} /></button>}
               </li>
             ))}
           </ul>

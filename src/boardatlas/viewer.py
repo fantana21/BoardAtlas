@@ -632,11 +632,6 @@ def board_layer_svgs(cli: KiCadCli, pcb: Path, side: str, tmp: Path) -> tuple[li
     return layers, size[0], size[1]
 
 
-# Populated look (2D): classic green soldermask, ENIG (gold) pads, white silkscreen.
-REAL = {"substrate": "#18452a", "copper": "#2a6a3d", "finish": "#d6b24a", "silk": "#f1f1ea",
-        "edge": "#c4a85c", "hole": "#0b0d10"}
-
-
 def layer_svg(cli: KiCadCli, pcb: Path, layer: str, tmp: Path) -> tuple[str, str]:
     """One layer as black-and-white SVG: (svg start tag, drawing)."""
     out = tmp / f"layer_{layer.replace('.', '_')}.svg"
@@ -647,19 +642,6 @@ def layer_svg(cli: KiCadCli, pcb: Path, layer: str, tmp: Path) -> tuple[str, str
     head = text[start:text.index(">", start) + 1]
     body = re.sub(r"<title>.*?</title>|<desc>.*?</desc>", "", text[start + len(head):text.rindex("</svg>")], flags=re.S)
     return head, body
-
-
-def realistic_svg(cli: KiCadCli, pcb: Path, side: str, outline: list, tmp: Path) -> str:
-    """The board side in material colours: substrate, copper under mask, plated pads, silkscreen."""
-    head, layers = "", []
-    for layer, color in ((f"{side}.Cu", REAL["copper"]), (f"{side}.Mask", REAL["finish"]),
-                         (f"{side}.SilkS", REAL["silk"]), ("Edge.Cuts", REAL["edge"])):
-        h, body = layer_svg(cli, pcb, layer, tmp)
-        head = head or h
-        layers.append(body.replace("#000000", color).replace("#FFFFFF", REAL["hole"]))
-    d = "".join("M" + "L".join(f"{x} {y}" for x, y in loop) + "Z" for loop in outline)
-    substrate = f'<path d="{d}" style="fill:{REAL["substrate"]};fill-rule:evenodd;stroke:none"/>' if d else ""
-    return head + substrate + "".join(layers) + "</svg>"  # KiCad's <svg> tag declares the namespace
 
 
 # --------------------------------------------------------------------------
@@ -1001,8 +983,6 @@ def main() -> None:
             for key, text in layers:
                 sides[side]["layers"].append([key, len(svgs)])
                 svgs.append(gz64(text))
-            sides[side]["real"] = len(svgs)
-            svgs.append(gz64(realistic_svg(cli, pcb, side, board["outline"], tmp)))
         if not args.no_render:
             shown = pcb
             if not args.no_standins:

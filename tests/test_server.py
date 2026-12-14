@@ -205,7 +205,9 @@ def test_add_projects_on_the_page(settings: Settings):
     assert [v["label"] for v in detail["versions"]] == ["v3 bench"] and detail["watched"] is None
     watched = client.get("/api/projects/fixed/one").json()  # watched, nothing fetched yet: there, without versions
     assert watched["versions"] == [] and watched["watched"]["fixed"] is True
-    assert {"project": "fixed/one", "title": "fixed/one", "count": 0, "newest": None, "release": None, "preferred": None} in client.get("/api/projects").json()
+    assert {"project": "fixed/one", "title": "fixed/one", "count": 0, "newest": None, "release": None, "preferred": None,
+            "source": "settings", "added_by": "", "added": ""} in client.get("/api/projects").json()
+    assert {p["project"]: p["source"] for p in client.get("/api/projects").json()}["lab/sensor"] == "upload"
     vid = detail["versions"][0]["id"]
     file = settings.data / client.app.state.store.get(vid).file
     assert client.delete(f"/api/versions/{vid}").json() == {"ok": True} and not file.exists()
