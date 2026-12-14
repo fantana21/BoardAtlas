@@ -82,19 +82,21 @@ export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => vo
 
   return (
     <section className="mt-10">
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <Hammer size={15} className="text-zinc-400" />
-        <h2 className="text-sm font-semibold">Generated on this server</h2>
-        <span className="text-xs text-zinc-500">
-          {r.on ? `on request, and each new commit on ${(r.branches.length ? r.branches : info.branches).join(", ")} that changes the design`
-            : ready ? "only when you click Generate on a commit" : "needs a setting"}
-          {found && ready && <> · <span className="font-mono">{info.use.design}</span> (found by itself)</>}
-        </span>
-        <div className="ml-auto flex items-center gap-2">
+      <div className="mb-3 flex flex-wrap items-start gap-x-4 gap-y-2">
+        <div className="min-w-0 flex-[1_1_18rem]">
+          <h2 className="flex items-center gap-2 text-sm font-semibold"><Hammer size={15} className="text-zinc-400" /> Generated on this server</h2>
+          <p className="mt-0.5 truncate text-xs text-zinc-500"
+             title={found && ready ? `${info.use.design} (found by itself)` : undefined}>
+            {r.on ? `On request, and each new commit on ${(r.branches.length ? r.branches : info.branches).join(", ")} that changes the design`
+              : ready ? "Only when you click Generate on a commit" : "Needs a setting"}
+            {found && ready && <> · <span className="font-mono">{info.use.design.split("/").pop()}</span> (found by itself)</>}
+          </p>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           {ready && !info.why_not && (
-            <label className="flex items-center gap-2 text-sm">
+            <label className="flex items-center gap-2 text-sm whitespace-nowrap" title="Make each branch's new commits by themselves (off: only on request)">
               <input type="checkbox" checked={r.on} onChange={(e) => save({ ...r, on: e.target.checked })} className="size-4 accent-zinc-900 dark:accent-zinc-100" />
-              Also each new commit, by itself
+              Each new commit
             </label>
           )}
           {ready && <button className={quiet} onClick={() => setEditing(!editing)}><Settings2 size={14} /> Settings</button>}
@@ -135,7 +137,7 @@ export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => vo
         </ul>
       )}
       {ready && info.builds.length === 0 && !info.why_not && (
-        <p className="text-sm text-zinc-500">Nothing generated yet. <b className="font-medium">Generate</b> on a commit above makes its atlas; with <b className="font-medium">Also each new commit</b> on, new ones are made by themselves.</p>
+        <p className="text-sm text-zinc-500">Nothing generated yet. <b className="font-medium">Generate</b> on a commit above makes its atlas; with <b className="font-medium">Each new commit</b> on, new ones are made by themselves.</p>
       )}
     </section>
   );

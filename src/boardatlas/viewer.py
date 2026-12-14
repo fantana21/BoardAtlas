@@ -764,20 +764,68 @@ def vrml_model(spec: dict) -> str:
     return out
 
 
+def model_dirs() -> list[Path]:
+    """Where KiCad's own 3D-model library may be installed (its path variables point there when
+    they are not set)."""
+    import os
+    import shutil
+    out = [Path(v) for k, v in os.environ.items() if re.fullmatch(r"KICAD\d*_3DMODEL_DIR", k)]
+    cli = shutil.which("kicad-cli")
+    if cli:
+        root = Path(cli).resolve().parent.parent
+        out += [root / "share" / "kicad" / "3dmodels", root / "SharedSupport" / "3dmodels"]
+    out += [Path("/usr/share/kicad/3dmodels"), Path("/usr/local/share/kicad/3dmodels"),
+            Path("/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels")]
+    out += sorted(Path("C:/Program Files/KiCad").glob("*/share/kicad/3dmodels"), reverse=True)
+    return [d for d in out if d.is_dir()]
+
+
+def model_found(path: str, pcb: Path, libs: list[Path]) -> bool:
+    """Whether KiCad will find a footprint's 3D model (else the part shows no body at all)."""
+    import os
+    if path.startswith("kicad-embed://"):  # stored in the board file itself
+        return True
+    def var(m: re.Match) -> str:
+        name = m.group(1)
+        if name == "KIPRJMOD":
+            return str(pcb.parent)
+        if name in os.environ:
+            return os.environ[name]
+        return "\0" + name if re.fullmatch(r"KICAD\d*_3DMODEL_DIR", name) else m.group(0)
+    p = re.sub(r"\$\{([^}]+)\}", var, path)
+    candidates = []
+    if p.startswith("\0"):  # KiCad's library, wherever it is installed
+        rest = p.split("/", 1)[1] if "/" in p else ""
+        candidates = [d / rest for d in libs]
+    elif "${" not in p:
+        q = Path(p)
+        candidates = [q if q.is_absolute() else pcb.parent / q]
+    for q in candidates:  # KiCad takes the other format of the same model too
+        if any(q.with_suffix(ext).is_file() for ext in (q.suffix, ".step", ".stp", ".wrl", ".STEP", ".WRL")):
+            return True
+    return False
+
+
 def populated_board(pcb: Path, tmp: Path) -> tuple[Path, int]:
-    """A copy of the board in which every part without a 3D model gets a stand-in model."""
+    """A copy of the board in which every part without a 3D model (none named, or none KiCad can
+    find, as when its model library is not installed) gets a stand-in model."""
     text = pcb.read_text(encoding="utf-8")
     tree = parse_sexpr(text)
-    starts = [m.start() for m in re.finditer(r"\n\t\(footprint ", text)]
+    # each stand-in goes right after its footprint's name: KiCad reads a footprint's items in any
+    # order, and this needs no matching of parentheses (which a stray one in a file can upset)
+    heads = list(re.finditer(r'\(footprint ("(?:\\.|[^"\\])*")', text))
     fps = list(children(tree, "footprint"))
-    if len(starts) != len(fps):
+    if len(heads) != len(fps):
         return pcb, 0
     models_dir = tmp / "standin_models"
     models_dir.mkdir(exist_ok=True)
     files: dict[str, Path] = {}
     pieces, last, added = [], 0, 0
-    for s, fp in zip(starts, fps):
-        if child(fp, "model") is not None:
+    libs = model_dirs()
+    for head, fp in zip(heads, fps):
+        end = head.end()
+        shown = [m for m in children(fp, "model") if len(m) > 1 and not any(isinstance(x, list) and x[:2] == ["hide", "yes"] for x in m)]
+        if any(model_found(str(m[1]), pcb, libs) for m in shown):
             continue
         spec = body_spec(fp)
         if not spec:
@@ -786,7 +834,6 @@ def populated_board(pcb: Path, tmp: Path) -> tuple[Path, int]:
         if key not in files:
             files[key] = models_dir / f"body_{len(files)}.wrl"
             files[key].write_text(vrml_model(spec), encoding="utf-8")
-        end = text.find("\n\t)", s + 1)  # a footprint's lines are indented deeper, so this is its closing paren
         # model offsets have y pointing up; a bottom part's model is also flipped, which undoes that
         oy = spec["cy"] if child(fp, "layer")[1] == "B.Cu" else -spec["cy"]
         pieces += [text[last:end], f'\n\t\t(model "{files[key].as_posix()}"\n\t\t\t(offset\n\t\t\t\t(xyz {spec["cx"]:.4f} {oy:.4f} 0)\n'

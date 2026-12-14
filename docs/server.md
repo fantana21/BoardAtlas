@@ -99,8 +99,7 @@ settings, on a watched repository's page under **Generated on this server**, cha
   pictures, a few minutes per build).
 
 Nothing is made by itself at first. **Generate** on a commit (in the project's commit list)
-makes that commit's atlas; **Generate newest** the branch's newest. With **Also each new commit,
-by itself** switched on (it starts off) the server makes each branch's newest commit when it
+makes that commit's atlas; **Generate newest** the branch's newest. With **Each new commit** switched on (it starts off) the server makes each branch's newest commit when it
 finds one, unless nothing changed in the design's folder since the last one, or CI built that
 commit already. One runs at a time, at most `BOARDATLAS_BUILD_MINUTES`; each is listed with its
 log, and in the projects page's log with who asked for it. A generated atlas can be removed on
