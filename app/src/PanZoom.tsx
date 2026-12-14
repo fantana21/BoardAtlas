@@ -24,6 +24,9 @@ interface Props {
   // false: let the browser draw the SVG itself (sharp at any zoom, fine for light pictures)
   raster?: boolean;
   picture?: { src: string; box: Box; flipX: boolean } | null; // a ready bitmap placed at `box` instead of `src`
+  // paints a region of the picture instead of `src` (e.g. two versions as one); paintKey: what it shows
+  paint?: ((box: Box, scale: number) => Promise<Bitmap>) | null;
+  paintKey?: string;
   fitKey?: string | number; // refit when this changes
   focus?: Focus | null; // zoom to a box when focus.seq changes
   mirror?: boolean; // show mirrored (board back side)
@@ -51,6 +54,7 @@ const MAX_PX = 14000; // largest layer the browser has to rasterize; beyond that
 const SETTLE_MS_RASTER = 140;
 const SETTLE_MS_SVG = 350;
 const BASE_PX = 3072; // base bitmap size (longer side)
+const BASE_PX_PAINTED = 2048; // ... of a painted picture (each paint is a few full-size passes)
 const DETAIL_MAX_PX = 4_000_000; // pixel budget for the sharp patch drawn at deep zoom
 
 // The content is drawn centred at (x, y), w*z by h*z, then mirrored/rotated around its centre.
@@ -93,6 +97,9 @@ export function PanZoom(p: Props) {
   const [detail, setDetail] = useState<Bitmap | null>(null);
   const bitmapBox = p.bitmapBox ?? p.fitBox ?? ([0, 0, p.w, p.h] as Box);
   const bitmapKey = bitmapBox.join(",");
+  const painted = !!p.paint;
+  const raster = painted || p.raster !== false;
+  const shown = painted ? p.paintKey ?? "painted" : p.src; // what the bitmaps are of
 
   // layout size of the layer; capped so huge zooms do not create giant rasters
   const layoutZoom = (z: number) => Math.min(z, MAX_PX / Math.max(p.w, p.h));
@@ -136,9 +143,9 @@ export function PanZoom(p: Props) {
       }
       if (!frame.current) frame.current = requestAnimationFrame(applyLive);
       window.clearTimeout(settleTimer.current);
-      settleTimer.current = window.setTimeout(settle, p.raster === false ? SETTLE_MS_SVG : SETTLE_MS_RASTER);
+      settleTimer.current = window.setTimeout(settle, raster ? SETTLE_MS_RASTER : SETTLE_MS_SVG);
     },
-    [applyLive, settle, p.raster], // eslint-disable-line react-hooks/exhaustive-deps
+    [applyLive, settle, raster], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   // after every settle (re-render) the transform is relative to the new layout; set it before
@@ -256,16 +263,19 @@ export function PanZoom(p: Props) {
     let live = true;
     setBase(null);
     setDetail(null);
-    if (p.src && p.raster !== false) baseBitmap(p.src, p.w, bitmapBox, BASE_PX).then((b) => live && setBase(b));
+    if (p.paint) {
+      const scale = BASE_PX_PAINTED / Math.max(bitmapBox[2] - bitmapBox[0], bitmapBox[3] - bitmapBox[1]);
+      p.paint(bitmapBox, scale).then((b) => live && setBase(b));
+    } else if (p.src && raster) baseBitmap(p.src, p.w, bitmapBox, BASE_PX).then((b) => live && setBase(b));
     return () => {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [p.src, p.w, bitmapKey, p.raster]);
+  }, [shown, p.w, bitmapKey, raster]);
 
   useEffect(() => {
     const want = layoutZoom(settled.z) * (window.devicePixelRatio || 1);
-    if (!p.src || !base || p.raster === false || want <= base.scale * 1.25) {
+    if (!shown || !base || !raster || want <= base.scale * 1.25) {
       setDetail(null);
       return;
     }
@@ -274,9 +284,13 @@ export function PanZoom(p: Props) {
     const r: Box = [Math.max(b[0], v[0] - mx), Math.max(b[1], v[1] - my), Math.min(b[2], v[2] + mx), Math.min(b[3], v[3] + my)];
     if (r[2] <= r[0] || r[3] <= r[1]) return;
     const scale = Math.min(want, Math.sqrt(DETAIL_MAX_PX / ((r[2] - r[0]) * (r[3] - r[1]))));
-    const src = p.src;
-    const id = window.setTimeout(() => rasterize(src, p.w, r, scale).then(setDetail), 120);
-    return () => window.clearTimeout(id);
+    const src = p.src, paint = p.paint;
+    let live = true;
+    const id = window.setTimeout(() => (paint ? paint(r, scale) : rasterize(src!, p.w, r, scale)).then((b) => live && setDetail(b)), 120);
+    return () => {
+      live = false;
+      window.clearTimeout(id);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settled, base]);
 
@@ -346,19 +360,19 @@ export function PanZoom(p: Props) {
                  style={{ left: p.picture.box[0] * lz, top: p.picture.box[1] * lz, width: (p.picture.box[2] - p.picture.box[0]) * lz,
                           height: (p.picture.box[3] - p.picture.box[1]) * lz, transform: p.picture.flipX ? "scaleX(-1)" : undefined }} />
           )}
-          {p.raster === false && p.src && (
+          {!raster && p.src && (
             <img src={p.src} alt="" draggable={false} decoding="async"
                  className={`absolute inset-0 h-full w-full max-w-none ${p.imgClassName ?? ""}`} />
           )}
-          {p.raster !== false && base && <CanvasHolder bm={base} lz={lz} className={p.imgClassName} />}
-          {p.raster !== false && base && detail && <CanvasHolder bm={detail} lz={lz} />}
+          {raster && base && <CanvasHolder bm={base} lz={lz} className={painted ? undefined : p.imgClassName} />}
+          {raster && base && detail && <CanvasHolder bm={detail} lz={lz} />}
           <svg className="absolute inset-0 h-full w-full overflow-visible" viewBox={`0 0 ${p.w} ${p.h}`} preserveAspectRatio="none">
             {overlay}
           </svg>
         </div>
       )}
-      {p.src && p.raster !== false && !base && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-zinc-500">rendering…</div>
+      {shown && raster && !base && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-zinc-500">{painted ? "comparing…" : "rendering…"}</div>
       )}
     </div>
   );

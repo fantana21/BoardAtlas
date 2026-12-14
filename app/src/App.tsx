@@ -1,11 +1,11 @@
 import { ArrowLeft, Check, Columns2, CircuitBoard, GitCompare, Link, Loader2, Moon, Rows2, ScanSearch, ShieldAlert, Sun, Table2 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePref } from "./prefs";
 import { BoardPane, type BoardLook, type BoardMode } from "./BoardPane";
 import { BomPanel } from "./BomPanel";
 import { ChangesPanel } from "./ChangesPanel";
 import { ChecksPanel } from "./ChecksPanel";
-import { canDiff, DiffView } from "./DiffView";
+import { canDiff, DiffBar, diffModel, type DiffLook } from "./diff";
 import { before, compareUrl, lastingAddress, onServer, projectUrl, useServerVersions, VersionSelect, viewUrl } from "./server";
 import { hashParams, linkHash, loadModel, parseLink, type Marker, type Model, type Selection } from "./data";
 import { Inspector } from "./Inspector";
@@ -37,13 +37,18 @@ export function App() {
   const [copied, setCopied] = useState(false);
   const [dock, setDock] = useState<"checks" | "changes" | null>(null); // the panel beside the views
   const [marker, setMarker] = useState<Marker | null>(null); // a check's finding being shown
-  // the changes view: the list beside the views, and (on the server) the picture diff over them
-  const [diffShow, setDiffShow] = useState<{ where: string[]; seq: number } | null>(null);
-  const [diffFocus, setDiffFocus] = useState<{ ref: string; seq: number } | null>(null);
+  // the changes: the list beside the views, and (on the server) the picture diff in them
   const srv = onServer();
   const versions = useServerVersions();
   const [opened] = useState(() => hashParams(location.hash)); // the link this page was opened with
-  const [diffLink, setDiffLink] = useState<string[]>([]); // the changes view's part of the address
+  const [diffLook, setDiffLook] = useState<DiffLook>(() => {
+    const l = opened.get("look");
+    return l === "old" || l === "new" ? l : "both";
+  });
+  const [boardShow, setBoardShow] = useState<{ side?: "F" | "B"; layer?: string; ref?: string; seq: number } | null>(null);
+  const dm = useMemo(() => (model?.data.changes && canDiff() ? diffModel(model) : null), [model]);
+  const diffOn = dock === "changes" && !!dm;
+  const diff = useMemo(() => (diffOn && dm ? { dm, look: diffLook } : null), [diffOn, dm, diffLook]);
   useEffect(lastingAddress, []);
 
   useEffect(() => {
@@ -55,7 +60,10 @@ export function App() {
       if (m) {
         const link = parseLink(m, location.hash);
         setSelection(link.selection);
-        setStart(link.sheet);
+        // older links to the changes name their sheet by its path
+        const dsheet = opened.get("dsheet");
+        const named = dsheet ? m.data.schematic.sheets.findIndex((s) => s.path === dsheet) : -1;
+        setStart(link.sheet ?? (named >= 0 ? named : null));
         if (m.data.changes && window.KV_SERVER?.compare && opened.get("diff") !== "off") setDock("changes"); // a comparison opens on its changes
       }
       setModel(m);
@@ -65,10 +73,10 @@ export function App() {
   // the address follows the page and the selection; a link typed or pasted into it is followed
   useEffect(() => {
     if (!model || page === null) return;
-    const diff = dock === "changes" && canDiff() ? diffLink : srv?.compare ? ["diff=off"] : [];
-    const hash = linkHash(model, selection, page, diff);
+    const shown = diffOn ? ["diff=on", ...(diffLook !== "both" ? [`look=${diffLook}`] : [])] : srv?.compare ? ["diff=off"] : [];
+    const hash = linkHash(model, selection, page, shown);
     if (hash !== location.hash) history.replaceState(null, "", hash || location.pathname + location.search);
-  }, [model, selection, page, dock, diffLink]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [model, selection, page, diffOn, diffLook]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!model) return;
@@ -204,10 +212,12 @@ export function App() {
       </header>
 
       <main className="relative flex min-h-0 flex-1">
-        <div className="relative min-h-0 min-w-0 flex-1">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          {diff && <DiffBar model={model} dm={diff.dm} look={diffLook} onLook={setDiffLook} dark={dark} onClose={() => setDock(null)} />}
+          <div className="relative min-h-0 flex-1">
           <Split vertical={layout === "stacked"} ratio={split} onRatio={setSplit}
                  a={<SchematicPane model={model} selection={selection} onSelect={select} goto={goto} start={start} onPage={setPage} marker={marker}
-                      dark={dark} autoZoom={autoZoom}
+                      dark={dark} autoZoom={autoZoom} diff={diff}
                       vector={schVector} onToggleVector={() => setSchVector(!schVector)}
                       floating={selection && (
                         <Inspector model={model} selection={selection} onSelect={select} onClose={() => setSelection(null)}
@@ -217,11 +227,8 @@ export function App() {
                                 labels={labels} onLabels={setLabels} marker={marker}
                                 autoZoom={autoZoom} rotation={rotation} onRotate={() => setRotation((rotation + 90) % 360)} mirrored={flip} onMirror={() => setFlip(!flip)}
                                 vector={pcbVector} onToggleVector={() => setPcbVector(!pcbVector)}
-                                look={boardLook} onLook={setBoardLook} />} />
-          {dock === "changes" && d.changes && canDiff() && (
-            <DiffView model={model} dark={dark} show={diffShow} focus={diffFocus} onClose={() => setDock(null)}
-                      opened={opened} onLink={setDiffLink} />
-          )}
+                                look={boardLook} onLook={setBoardLook} dark={dark} diff={diff} show={boardShow} />} />
+          </div>
           {bom && (
             <div className="absolute inset-y-0 right-0 z-30">
               <BomPanel model={model} selection={selection} onSelect={select} onClose={() => setBom(false)} />
@@ -237,8 +244,13 @@ export function App() {
         )}
         {dock === "changes" && d.changes && <ChangesPanel model={model} onSelect={(s) => {
           select(s);
-          if (canDiff() && s.refs.length === 1) setDiffFocus({ ref: s.refs[0], seq: Date.now() }); // shown in the picture diff
-        }} onClose={() => setDock(null)} onShowDrawing={canDiff() ? (where) => setDiffShow({ where, seq: Date.now() }) : undefined} />}
+          if (dm && s.refs.length === 1) setBoardShow({ ref: s.refs[0], seq: Date.now() }); // also a part that was removed
+        }} onClose={() => setDock(null)} onShowDrawing={dm ? (where) => {
+          if (where[0] === "sheet") {
+            const i = d.schematic.sheets.findIndex((s) => s.path === where[1]);
+            if (i >= 0) setGoto({ sheet: i, seq: Date.now() });
+          } else if (where[1] === "F" || where[1] === "B") setBoardShow({ side: where[1], layer: where[2], seq: Date.now() });
+        } : undefined} />}
       </main>
 
       <footer className="flex h-7 shrink-0 items-center gap-4 border-t border-zinc-200 bg-white px-4 text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">

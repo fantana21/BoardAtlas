@@ -24,25 +24,26 @@ the GitHub Action write; nothing about how they are made changes.
   **Versions** button back to the project, a choice of the project's versions to switch to,
   and one **Changes** button.
 - **Changes:** two versions compared (on the project page, or **Changes** in a version, which
-  takes the version before it). The view has a choice of both versions, the **picture diff**
-  (both versions' schematic sheets and board sides overlaid: grey in both, red only in the
-  older, green only in the newer; parts added framed green, removed red, changed (a value, ...)
-  yellow and moved blue. On a sheet, a part that only moved or changed a value is drawn as it is
-  now, not in red and green, and so is a text or label that was only dragged elsewhere. ‹ › step
-  through the changed sheets, or through all of them when no sheet changed. **Overlay**, or
-  either version alone at the same place: Space flips between the two) and the list: parts, connections, routing (also when only its shape, inner layers or
+  takes the version before it). A bar above the views has a choice of both versions and the
+  **picture diff**, drawn in the schematic and board views themselves (so selecting, cross-probing
+  and zooming work as always): both versions' sheets and board sides overlaid, grey in both, red
+  only in the older, green only in the newer; parts added framed green, removed red, changed (a
+  value, ...) yellow and moved blue. On a sheet, a part that only moved or changed a value is
+  drawn as it is now, not in red and green, and so is a text or label that was only dragged
+  elsewhere. Changed pages are marked Δ in the schematic's page list; the board shows the
+  changes in its CAD look, with the layers chosen there. **Overlay**, or either version alone
+  at the same place: Space flips between the two. Beside the views, the list: parts, connections, routing (also when only its shape, inner layers or
   vias changed), copper pours, and drawings (sheets and board
   layers whose drawing changed, e.g. text, silkscreen, drill sizes). A drawing or a part in the
-  list shows it in the picture.
+  list shows it in the views (a removed part: where it was).
 - **Generated on this server:** the server can make atlases itself from a repository's commits,
   without releases or GitHub Actions (below).
 - **Lasting links:** a version's address names it, so it can be shared and keeps working when a
   release file is built again: `/p/<owner>/<name>/v/<label>` (a release's tag, an upload's
   name), `/p/<owner>/<name>/c/<commit>` (CI's or the server's atlas of a commit),
   `/p/<owner>/<name>/latest` (the newest release) and `/p/<owner>/<name>/compare/<older>...<newer>`.
-  The address follows what is shown (the sheet, the selected part or net, and in the changes
-  view the sheet or board side, the overlay or one version, and the area), so copying it shares
-  that view. Addresses with the server's numbers (`/v/12`, `/compare?a=..&b=..`) still work.
+  The address follows what is shown (the sheet, the selected part or net, and whether the
+  changes are shown, overlaid or one version), so copying it shares that view. Addresses with the server's numbers (`/v/12`, `/compare?a=..&b=..`) still work.
 - **Sign in with GitHub:** only members of one GitHub organisation get in.
 - **Systems:** several projects' boards joined by their connectors: trace a pin across the
   boards and check the connections ([systems.md](systems.md)).

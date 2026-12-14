@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { busNets, selectSchNets } from "./bus";
 import { sheetBuses, type SheetBuses } from "./busGeom";
 import { boxUnion, grow, segDist, selectParts, selectSchNet, sheetTip, svgUrl, type Box, type Marker, type Model, type Selection } from "./data";
+import { DiffFrames, sheetDiff, type DiffLook, type DiffModel } from "./diff";
 import { circlesPath, segmentsPath } from "./geom";
 import { Outline } from "./Outline";
 import { PanZoom, type Focus, type PanZoomHandle } from "./PanZoom";
@@ -20,6 +21,7 @@ interface Props {
   dark: boolean;
   autoZoom: boolean;
   floating?: ReactNode; // card shown over the sheet (the inspector)
+  diff?: { dm: DiffModel; look: DiffLook } | null; // show the sheet's changes (the picture diff)
   vector: boolean;
   onToggleVector: () => void;
 }
@@ -69,7 +71,7 @@ function besideCard(b: Box, tight: Box, view: { card: Rect; W: number; H: number
 
 const MAX_ZOOM = 25;
 
-export function SchematicPane({ model, selection, onSelect, goto, start, onPage, marker, dark, autoZoom, floating, vector, onToggleVector }: Props) {
+export function SchematicPane({ model, selection, onSelect, goto, start, onPage, marker, dark, autoZoom, floating, vector, onToggleVector, diff }: Props) {
   const sheets = model.data.schematic.sheets;
   const root = Math.max(0, sheets.findIndex((s) => s.parent === -1));
   const [cur, setCur] = useState(start ?? root);
@@ -82,6 +84,7 @@ export function SchematicPane({ model, selection, onSelect, goto, start, onPage,
   const area = useRef<HTMLDivElement>(null);
   const [flip, setFlip] = useState(false); // inspector shown on the left, off the selected part
   const sheet = sheets[cur];
+  const sd = useMemo(() => (diff ? sheetDiff(model, diff.dm, cur, diff.look, dark) : null), [diff, model, cur, dark]);
 
   useEffect(() => {
     let live = true;
@@ -277,11 +280,11 @@ export function SchematicPane({ model, selection, onSelect, goto, start, onPage,
           className="h-7 max-w-56 rounded-md border border-zinc-300 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900"
           value={cur}
           onChange={(e) => setCur(+e.target.value)}
-          title="Go to page (● = contains the selection)"
+          title={diff ? "Go to page (● = contains the selection; Δ = changed)" : "Go to page (● = contains the selection)"}
         >
           {model.pageOrder.map((i) => (
             <option key={i} value={i}>
-              {hitSheets.has(i) ? "● " : ""}p.{sheets[i].page} {model.pageName[i]}
+              {hitSheets.has(i) ? "● " : ""}{diff?.dm.changedSheets.has(i) ? "Δ " : ""}p.{sheets[i].page} {model.pageName[i]}
             </option>
           ))}
         </select>
@@ -318,6 +321,8 @@ export function SchematicPane({ model, selection, onSelect, goto, start, onPage,
           w={sheet.w}
           h={sheet.h}
           src={src}
+          paint={sd?.paint ?? null}
+          paintKey={sd?.key}
           fitKey={cur}
           focus={focus}
           maxZoom={MAX_ZOOM}
@@ -335,6 +340,7 @@ export function SchematicPane({ model, selection, onSelect, goto, start, onPage,
         >
           {(z) => (
             <>
+              {sd && <DiffFrames frames={sd.frames} />}
               {sheet.symbols.map(([ref, x1, y1, x2, y2], i) =>
                 refs.has(ref) ? (
                   <rect key={`s${i}`} x={x1 - 1} y={y1 - 1} width={x2 - x1 + 2} height={y2 - y1 + 2} rx={1}
@@ -358,6 +364,11 @@ export function SchematicPane({ model, selection, onSelect, goto, start, onPage,
             </>
           )}
         </PanZoom>
+        {sd?.missing && (
+          <span className="pointer-events-none absolute top-3 left-3 rounded-md bg-zinc-900/85 px-2.5 py-1 text-xs font-semibold text-white shadow">
+            This page is {sd.missing}
+          </span>
+        )}
         {floating && <Floating id="inspector" bounds="main" flip={flip} onMoved={() => setFlip(false)}>{floating}</Floating>}
         <div className="pointer-events-none absolute right-2 bottom-2 rounded bg-zinc-900/60 px-2 py-0.5 text-[11px] text-zinc-200">
           p.{sheet.page} · {pos + 1}/{sheets.length}

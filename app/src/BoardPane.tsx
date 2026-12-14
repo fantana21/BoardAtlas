@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { boxUnion, CAD_LAYERS, grow, renderedPicture, segDist, selectBoardNet, selectParts, stackedSvgUrl, type Box, type Footprint, type Marker, type Model, type Pad, type Picture, type Selection, type Side } from "./data";
 import { Board3D, has3D, type Board3DHandle } from "./Board3D";
 import { BACK_OPACITY, LAYER_COLOURS, throughSvgUrl } from "./boardLayers";
+import { boardDiff, DiffFrames, type DiffLook, type DiffModel } from "./diff";
 import { boxesOverlap, circlesPath, GridIndex, inBox, padsPath, polygonsPath, segmentsPath } from "./geom";
 import { PanZoom, uprightTransform, type Focus, type PanZoomHandle } from "./PanZoom";
 import { usePref } from "./prefs";
@@ -39,9 +40,13 @@ interface Props {
   look: BoardLook;
   onLook: (l: BoardLook) => void;
   marker?: Marker | null; // a check's finding to show
+  dark: boolean;
+  diff?: { dm: DiffModel; look: DiffLook } | null; // show the changes (the picture diff, in the CAD look)
+  // the list of changes asks for a side and layer, or the place of a part (also one that was removed)
+  show?: { side?: Side; layer?: string; ref?: string; seq: number } | null;
 }
 
-export function BoardPane({ model, selection, onSelect, mode, onMode, labels, onLabels, autoZoom, rotation, onRotate, mirrored, onMirror, vector, onToggleVector, look: wanted, onLook, marker }: Props) {
+export function BoardPane({ model, selection, onSelect, mode, onMode, labels, onLabels, autoZoom, rotation, onRotate, mirrored, onMirror, vector, onToggleVector, look: wanted, onLook, marker, dark, diff, show }: Props) {
   const hasRender = Object.keys(model.data.board.renders ?? {}).length > 0;
   const has3d = has3D();
   const look: BoardLook = wanted === "render" && hasRender ? "render" : wanted === "3d" && has3d ? "3d" : "cad";
@@ -68,7 +73,7 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
   // board), looked at from the front or, flipped, from the back
   const [combine, setCombine] = usePref<boolean>("boardCombine", false);
   const [near, setNear] = usePref<Side>("boardCombineSide", "F");
-  const through = mode === "FB" && look === "cad" && combine;
+  const through = mode === "FB" && look === "cad" && combine && !diff; // the changes are shown side by side
   const sides: Side[] = through ? [near] : mode === "FB" ? ["F", "B"] : [mode];
   const handles = { F: useRef<PanZoomHandle>(null), B: useRef<PanZoomHandle>(null) };
   // locked: both sides keep the same zoom and the same board point in the middle; the back is
@@ -99,6 +104,24 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
     flipView.current = null;
     if (v) handles[near].current?.follow(v.c, v.z, true);
   }, [near]); // eslint-disable-line react-hooks/exhaustive-deps
+  // the list of changes asks for something: its side shown, in the CAD look, with its layer
+  const [place, setPlace] = useState<{ side: Side; box: Box; seq: number } | null>(null);
+  useEffect(() => {
+    if (!show) return;
+    let side = show.side, box: Box | undefined, gone = false;
+    if (show.ref) {
+      const f = model.data.board.footprints.find((x) => x.ref === show.ref);
+      const o = diff?.dm.old.footprints.find((x) => x[0] === show.ref);
+      side = f?.side ?? o?.[1];
+      box = f?.box ?? o?.[2];
+      gone = !f;
+    }
+    if (!side) return;
+    if (mode !== "FB" && mode !== side) onMode(side);
+    if (diff && look !== "cad") onLook("cad");
+    if (show.layer && show.layer !== "*" && !shownLayers.includes(show.layer)) setLayer(show.layer, true);
+    if (box && gone) setPlace({ side, box, seq: show.seq }); // not on this version: where it was
+  }, [show?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!locked) return;
     const v = handles.F.current?.view();
@@ -118,7 +141,7 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
           ]}
         />}
         <span className="flex-1 truncate text-xs text-zinc-500 dark:text-zinc-400">
-          {in3d ? "drag to turn · right-drag to move · wheel to zoom" : through ? (near === "F" ? "the back seen through" : "from below, the front seen through") : mode === "B" ? "seen from below" : ""}
+          {diff && look !== "cad" ? "changes are shown in the CAD look" : in3d ? "drag to turn · right-drag to move · wheel to zoom" : through ? (near === "F" ? "the back seen through" : "from below, the front seen through") : mode === "B" ? "seen from below" : ""}
           {rotation ? `${through || mode === "B" ? " · " : ""}rotated ${rotation}°` : ""}
           {mirrored ? `${through || mode === "B" || rotation ? " · " : ""}mirrored` : ""}
         </span>
@@ -155,7 +178,7 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
             </CheckRow>
           ))}
         </Dropdown>}
-        {mode === "FB" && look === "cad" && (
+        {mode === "FB" && look === "cad" && !diff && (
           <IconButton title="Combine front and back in one view: the back drawn faint under the front, as seen through the board"
                       active={combine} onClick={() => setCombine(!combine)}>
             <Combine size={14} />
@@ -217,7 +240,8 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
         {!in3d && sides.map((s) => (
           <BoardSide key={through ? "combined" : s} side={s} model={model} selection={selection} onSelect={onSelect} labels={labels} marker={marker}
                      autoZoom={autoZoom} rotation={rotation} flip={mirrored} vector={vector} look={look} handle={handles[s]}
-                     locked={locked} onView={onView(s)} dim={dim} cadLayers={cadLayers} through={through} pick={pick} />
+                     locked={locked} onView={onView(s)} dim={dim} cadLayers={cadLayers} through={through} pick={pick}
+                     dark={dark} diff={look === "cad" ? diff : null} place={place?.side === s ? place : null} />
         ))}
       </div>
     </div>
@@ -363,12 +387,15 @@ function hitPour(ix: SideIndex, x: number, y: number) {
   return undefined;
 }
 
-function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotation, flip, vector, look, handle, locked, onView, dim, cadLayers, through, pick, marker }: {
+function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotation, flip, vector, look, handle, locked, onView, dim, cadLayers, through, pick, marker, dark, diff, place }: {
   side: Side; model: Model; selection: Selection | null; onSelect: (s: Selection) => void; labels: boolean; marker?: Marker | null;
   autoZoom: boolean; rotation: number; flip: boolean; vector: boolean; look: BoardLook; handle: RefObject<PanZoomHandle | null>;
   locked: boolean; onView?: (c: [number, number], z: number, immediate: boolean) => void; dim: boolean; cadLayers: string;
   through: boolean; // this side with the other seen through it (CAD look)
   pick: string; // what a click selects (see PICKS)
+  dark: boolean;
+  diff: { dm: DiffModel; look: DiffLook } | null | undefined; // draw the changes (CAD look)
+  place: { box: Box; seq: number } | null; // show this place (a part that is no longer there)
 }) {
   const b = model.data.board;
   const info = b.sides[side];
@@ -395,6 +422,12 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
       live = false;
     };
   }, [info, look, side, b, cadLayers, through]);
+
+  const bd = useMemo(() => (diff && !through ? boardDiff(model, diff.dm, side, cadLayers.split(","), diff.look, dark) : null),
+    [diff, through, model, side, cadLayers, dark]);
+  useEffect(() => {
+    if (place) setFocus({ box: grow(place.box, 8), seq: place.seq });
+  }, [place?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const idx = useSideIndex(model, side)!;
   const back = useSideIndex(model, through ? other(side) : null); // the side seen through the board
@@ -471,6 +504,8 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
         bitmapBox={bitmapBox}
         raster={!vector}
         picture={picture}
+        paint={bd?.paint ?? null}
+        paintKey={bd?.key}
         focus={focus}
         maxZoom={80}
         hoverTest={(x, y, t) => !!hit(x, y, t)}
@@ -482,6 +517,7 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
       >
         {(z, visible) => (
           <>
+            {bd && <DiffFrames frames={bd.frames} />}
             {dim && (refs.size > 0 || nets.size > 0) && (
               <rect x={-info.w} y={-info.h} width={info.w * 3} height={info.h * 3} fill="#000" opacity={0.7} />
             )}
