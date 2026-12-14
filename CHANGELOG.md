@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+- **Server** (optional, `pip install "boardatlas[server]"` or the Docker image in `server/`):
+  every version of every project's atlas in one place inside your network, behind a
+  GitHub sign-in for members of one organisation. It fetches new versions itself from
+  GitHub release files and CI artifacts (no inbound access needed), opens any version,
+  and compares any two: the newer opens with what changed since the older. Its pages show
+  each board's render, a version timeline and a compare bar, in light and dark. Setup in
+  `docs/server.md`. The atlas files and how they are made stay as they are.
+
 ## 0.1.6
 
 - BoardAtlas is made by Fantana: the licence (© Fantana GmbH), the README, the package
