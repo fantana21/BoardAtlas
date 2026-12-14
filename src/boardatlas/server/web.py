@@ -10,6 +10,7 @@ import json
 import os
 import re
 import secrets
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote, urlencode
@@ -210,7 +211,51 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
 
     @app.get("/api/status")
     def api_status():
-        return {**poller.last, "sources": len(poller.repos.names()) + (1 if s.folder else 0)}
+        day = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 86400))
+        return {**poller.last, "sources": len(poller.repos.names()) + (1 if s.folder else 0), "new_24h": store.new_since(day)}
+
+    # ------------------------------------------------------------- finding boards in the organisation
+    explorer = poller.explorer
+
+    @app.get("/api/explore")
+    def api_explore():
+        return explorer.state()
+
+    @app.post("/api/explore")
+    def api_explore_now():
+        """Look through the organisation's repositories now (in the background)."""
+        if poller.gh is None:
+            raise HTTPException(409, "This server has no GitHub token (GITHUB_TOKEN), so it cannot look at repositories")
+        if not explorer.org():
+            raise HTTPException(409, "No organisation to look in: set BOARDATLAS_ORG, or watch a repository")
+        explorer.start()
+        return explorer.state()
+
+    @app.put("/api/explore")
+    async def api_explore_settings(request: Request):
+        """daily: look every day; dismiss: repositories not to point out again."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict):
+            raise HTTPException(422, "Settings are an object")
+        dismiss = body.get("dismiss")
+        explorer.settings(body["daily"] if "daily" in body else None, [str(r) for r in dismiss] if isinstance(dismiss, list) else None)
+        return explorer.state()
+
+    @app.get("/api/log")
+    def api_log(before: int = 0, limit: int = 60):
+        """The pull log, newest first: what was pulled, generated or uploaded, and what could not be read."""
+        rows = store.events(before or None, max(1, min(limit, 200)))
+        labels = {}
+        for r in rows:
+            for vid in r["versions"]:
+                if vid not in labels:
+                    v = store.get(vid)
+                    labels[vid] = version_json(v) if v else None
+            r["versions"] = [labels[vid] for vid in r["versions"] if labels.get(vid)]
+        return rows
 
     # ------------------------------------------------------------- adding projects on the page
     @app.get("/api/sources")
@@ -240,11 +285,12 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             entry = poller.repos.add(full, user(request) or "")
         except ValueError as e:
             raise HTTPException(409, str(e))
+        store.event_add("watch", "now watched", full, by=user(request) or "")
         poller.poke()
         return entry
 
     @app.delete("/api/sources/{repo:path}")
-    def api_unwatch(repo: str):
+    def api_unwatch(repo: str, request: Request):
         """Stop watching a repository added on the page; the versions already fetched stay."""
         entry = poller.repos.find(repo)
         if entry is None:
@@ -252,6 +298,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         if entry["fixed"]:
             raise HTTPException(409, "This repository is in the server's settings (BOARDATLAS_REPOS)")
         poller.repos.remove(entry["repo"])
+        store.event_add("watch", "no longer watched; its versions stay", entry["repo"], by=user(request) or "")
         return {"ok": True}
 
     # ------------------------------------------------------------- atlases built on the server (builds.py)
@@ -291,14 +338,47 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             body = await request.json()
         except ValueError:
             body = {}
-        branch = str((body or {}).get("branch") or first_branch(name)) if isinstance(body, dict) else first_branch(name)
+        body = body if isinstance(body, dict) else {}
+        branch = str(body.get("branch") or first_branch(name))
+        sha = str(body.get("sha") or "")
+        if sha and not re.fullmatch(r"[0-9a-f]{7,40}", sha):
+            raise HTTPException(422, "Not a commit")
         try:
-            bid = builder.request(name, branch)
+            bid = builder.request(name, branch, sha, user(request) or "")
         except ValueError as e:
             raise HTTPException(409, str(e))
         except httpx.HTTPError as e:
             raise HTTPException(502, f"GitHub did not answer: {e}")
         return store.build_get(bid)
+
+    @app.get("/api/repos/{repo:path}/commits")
+    def api_commits(repo: str, branch: str = "", page: int = 1):
+        """A branch's commits, newest first, each with the versions made of it and its latest
+        build: to list every commit and generate an atlas of any of them on request."""
+        name = watched_repo(repo)
+        if poller.gh is None:
+            raise HTTPException(409, "This server has no GitHub token")
+        branch = branch or first_branch(name)
+        try:
+            commits = poller.gh.commits(name, branch, page=max(1, page))
+            versions = store.versions(name)
+            for v in versions:  # releases fetched before their commit was noted: look it up once
+                if v.kind == "release" and not v.sha:
+                    head = poller.gh.head(name, v.ref)
+                    if head:
+                        store.set_sha(v.id, head[0])
+                        v.sha = head[0]
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"GitHub did not answer: {e}")
+        made: dict[str, list] = {}
+        for v in versions:
+            if v.sha:
+                made.setdefault(v.sha, []).append(version_json(v))
+        latest_build: dict[str, dict] = {}
+        for b in store.builds(name, limit=1000):  # newest first
+            latest_build.setdefault(b["sha"], b)
+        return {"branch": branch, "page": max(1, page), "more": len(commits) == 30,
+                "commits": [{**c, "versions": made.get(c["sha"], []), "build": latest_build.get(c["sha"])} for c in commits]}
 
     @app.get("/api/repos/{repo:path}/designs")
     def api_designs(repo: str):
@@ -336,6 +416,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             v = store.add(project, label or "upload", "file", label or "upload", "", "", source, body)
         except ValueError:
             raise HTTPException(422, "This is not a BoardAtlas page (a viewer HTML file made by boardatlas)")
+        store.event_add("upload", f"uploaded as {v.label}", project, [v.id], by=user(request) or "")
         return version_json(v)
 
     def forget_version(vid: int) -> None:

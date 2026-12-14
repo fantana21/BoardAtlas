@@ -181,18 +181,22 @@ class Builder:
             self._wake.set()
         return queued
 
-    def request(self, repo: str, branch: str) -> int:
-        """Build a branch's newest commit now, changed or not; returns the build's id."""
+    def request(self, repo: str, branch: str, sha: str = "", by: str = "") -> int:
+        """Build a commit now (a branch's newest, or the one given), changed or not; returns the
+        build's id (that of the build waiting or running for it already, if there is one)."""
         why = self.why_not()
         if why:
             raise ValueError(why)
         recipe = self.recipes.get(repo)
         if not recipe["design"]:
             raise ValueError("Set up the build first: which design file to build")
-        head = self.github().head(repo, branch)
+        head = self.github().head(repo, sha or branch)
         if head is None:
-            raise ValueError(f"No branch {branch} in {repo}")
-        bid = self.store.build_add(repo, branch, head[0], head[1], recipe_key(recipe))
+            raise ValueError(f"No commit {sha[:7]} in {repo}" if sha else f"No branch {branch} in {repo}")
+        for b in self.store.builds(repo, limit=200):
+            if b["sha"] == head[0] and b["status"] in ("queued", "running"):
+                return b["id"]
+        bid = self.store.build_add(repo, branch, head[0], head[1], recipe_key(recipe), by=by)
         self._wake.set()
         return bid
 
@@ -215,18 +219,26 @@ class Builder:
             def say(text: str) -> None:
                 out.write(f"[{time.strftime('%H:%M:%S')}] {text}\n")
                 out.flush()
+            started = time.monotonic()
+            what = f"{b['branch']} · {b['sha'][:7]}"
+            by = b.get("requested_by") or ""
             try:
                 vid = self._build(b, work, out, say)
                 self.store.build_set(b["id"], status="done", finished=now(), version=vid, note="")
                 say("Done.")
                 log.info("built %s %s %s", b["repo"], b["branch"], b["sha"][:7])
+                took = int(time.monotonic() - started)
+                self.store.event_add("made", f"{what}: generated here in {took // 60} min {took % 60} s", b["repo"],
+                                     [vid], b["id"], by)
             except BuildError as e:
                 say(f"Failed: {e}")
                 self.store.build_set(b["id"], status="failed", finished=now(), note=str(e))
+                self.store.event_add("failed", f"{what}: {e}", b["repo"], None, b["id"], by)
             except Exception as e:  # anything else: keep the server running, show it
                 log.exception("build %s", b["id"])
                 say(f"Failed: {type(e).__name__}: {e}")
                 self.store.build_set(b["id"], status="failed", finished=now(), note=f"{type(e).__name__}: {e}")
+                self.store.event_add("failed", f"{what}: {type(e).__name__}: {e}", b["repo"], None, b["id"], by)
             finally:
                 shutil.rmtree(work, ignore_errors=True)
 

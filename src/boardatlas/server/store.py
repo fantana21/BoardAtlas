@@ -39,10 +39,27 @@ create table if not exists builds (     -- atlases the server builds itself (bui
     queued text not null,
     started text not null default '',
     finished text not null default '',
-    version integer             -- the version it made
+    version integer,            -- the version it made
+    requested_by text not null default ''  -- who asked for it on the page ('' = by itself)
 );
 create index if not exists builds_repo on builds(repo, id);
+create table if not exists events (     -- the log of what was pulled, made and could not be read
+    id integer primary key,
+    at text not null,           -- when (UTC); for folded quiet checks the first of them
+    until text not null default '',  -- folded quiet checks: the last of them
+    count integer not null default 1,
+    kind text not null,         -- pulled, made, failed, upload, trouble, quiet, watch
+    project text not null default '',
+    text text not null,
+    versions text not null default '',  -- the versions it is about: ids, comma separated
+    build integer,              -- the build it is about
+    by text not null default ''
+);
 """
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 @dataclass
@@ -76,6 +93,10 @@ class Store:
         self._db = sqlite3.connect(self.dir / "index.db", check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(SCHEMA)
+        # an index from an earlier version: what it lacks
+        if "requested_by" not in {r[1] for r in self._db.execute("PRAGMA table_info(builds)")}:
+            self._db.execute("alter table builds add column requested_by text not null default ''")
+            self._db.commit()
 
     def _rows(self, sql: str, *args) -> list[Version]:
         with self._lock:
@@ -113,6 +134,56 @@ class Store:
             row = self._db.execute("select * from versions where source = ?", (source,)).fetchone()
         return Version(**dict(row))
 
+    # ------------------------------------------------------------ the log (events)
+    def event_add(self, kind: str, text: str, project: str = "", versions: list[int] | None = None,
+                  build: int | None = None, by: str = "") -> int:
+        with self._lock:
+            cur = self._db.execute(
+                "insert into events (at, kind, project, text, versions, build, by) values (?,?,?,?,?,?,?)",
+                (now(), kind, project, text, ",".join(str(v) for v in versions or []), build, by))
+            self._db.commit()
+            return cur.lastrowid
+
+    def event_quiet(self, text: str) -> None:
+        """A check that found nothing: folded into the newest entry if that is one too."""
+        with self._lock:
+            last = self._db.execute("select id, kind from events order by id desc limit 1").fetchone()
+            if last and last["kind"] == "quiet":
+                self._db.execute("update events set until = ?, count = count + 1, text = ? where id = ?",
+                                 (now(), text, last["id"]))
+            else:
+                self._db.execute("insert into events (at, until, kind, text) values (?,?,?,?)", (now(), now(), "quiet", text))
+            self._db.commit()
+
+    def events(self, before: int | None = None, limit: int = 60) -> list[dict]:
+        """Newest first; before: only entries older than that id (for paging)."""
+        rows = self._builds("select * from events" + (" where id < ?" if before else "") + " order by id desc limit ?",
+                            *([before] if before else []), limit)
+        for r in rows:
+            r["versions"] = [int(v) for v in r["versions"].split(",") if v]
+        return rows
+
+    def last_trouble(self, project: str) -> str:
+        rows = self._builds("select text from events where kind = 'trouble' and project = ? order by id desc limit 1", project)
+        return rows[0]["text"] if rows else ""
+
+    def max_version_id(self) -> int:
+        rows = self._query("select coalesce(max(id), 0) from versions")
+        return rows[0][0]
+
+    def versions_after(self, vid: int) -> list[Version]:
+        return self._rows("select * from versions where id > ? order by id", vid)
+
+    def new_since(self, when: str) -> int:
+        """How many versions arrived since a time (pulled, made or uploaded)."""
+        return self._query("select count(*) from versions v where exists (select 1 from events e where e.at >= ?"
+                           " and (',' || e.versions || ',') like ('%,' || v.id || ',%'))", when)[0][0]
+
+    def set_sha(self, vid: int, sha: str) -> None:
+        with self._lock:
+            self._db.execute("update versions set sha = ? where id = ?", (sha, vid))
+            self._db.commit()
+
     def remove(self, vid: int) -> None:
         """Forget a version, and its file if no other version shares it."""
         with self._lock:
@@ -130,12 +201,12 @@ class Store:
             return [dict(r) for r in self._db.execute(sql, args).fetchall()]
 
     def build_add(self, repo: str, branch: str, sha: str, created: str, recipe: str, status: str = "queued",
-                  note: str = "") -> int:
+                  note: str = "", by: str = "") -> int:
         with self._lock:
             cur = self._db.execute(
-                "insert into builds (repo, branch, sha, created, recipe, status, note, queued) values (?,?,?,?,?,?,?,?)",
-                (repo, branch, sha, created or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), recipe, status, note,
-                 time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
+                "insert into builds (repo, branch, sha, created, recipe, status, note, queued, requested_by)"
+                " values (?,?,?,?,?,?,?,?,?)",
+                (repo, branch, sha, created or now(), recipe, status, note, now(), by))
             self._db.commit()
             return cur.lastrowid
 

@@ -56,6 +56,7 @@ export interface Status {
   added: number;
   errors: string[];
   sources: number;
+  new_24h: number; // versions that arrived in the last 24 hours
 }
 
 export interface Me {
@@ -101,6 +102,13 @@ export const api = {
   buildNow: (repo: string, branch?: string) => call<Build>(`/api/repos/${repo}/build`, json("POST", branch ? { branch } : {})),
   designs: (repo: string) => call<string[]>(`/api/repos/${repo}/designs`),
   removeBuild: (id: number) => call<{ ok: boolean }>(`/api/builds/${id}`, { method: "DELETE" }),
+  commits: (repo: string, page = 1, branch = "") =>
+    call<CommitPage>(`/api/repos/${repo}/commits?` + new URLSearchParams({ page: String(page), ...(branch ? { branch } : {}) })),
+  generate: (repo: string, branch: string, sha: string) => call<Build>(`/api/repos/${repo}/build`, json("POST", { branch, sha })),
+  log: (before = 0) => call<LogEntry[]>(`/api/log?` + new URLSearchParams(before ? { before: String(before) } : {})),
+  explore: () => call<Explore>("/api/explore"),
+  exploreNow: () => call<Explore>("/api/explore", { method: "POST" }),
+  exploreSettings: (s: { daily?: boolean; dismiss?: string[] }) => call<Explore>("/api/explore", json("PUT", s)),
 };
 
 // ------------------------------------------------------------------ atlases built on the server
@@ -137,6 +145,61 @@ export interface BuildInfo {
 }
 
 export const buildLogUrl = (id: number) => `/api/builds/${id}/log`;
+
+/** A commit of a watched repository, with the atlases made of it and its latest build. */
+export interface Commit {
+  sha: string;
+  date: string;
+  title: string;
+  author: string;
+  versions: Version[];
+  build: Build | null;
+}
+
+export interface CommitPage {
+  branch: string;
+  page: number;
+  more: boolean; // there are older commits
+  commits: Commit[];
+}
+
+/** One entry of the pull log: what was pulled, generated or uploaded, or could not be read. */
+export interface LogEntry {
+  id: number;
+  at: string;
+  until: string; // folded quiet checks: the last of them
+  count: number;
+  kind: "pulled" | "made" | "failed" | "upload" | "trouble" | "quiet" | "watch";
+  project: string;
+  text: string;
+  versions: Version[];
+  build: number | null;
+  by: string;
+}
+
+/** A repository of the organisation with boards in it. */
+export interface ExploreRepo {
+  repo: string;
+  branch: string;
+  archived: boolean;
+  releases: number; // releases with viewer files
+  artifacts: number; // CI atlases
+  kicad: number; // KiCad projects
+  altium: number; // Altium projects
+  watched: boolean;
+}
+
+export interface Explore {
+  org: string;
+  at: string | null;
+  looked: number;
+  hidden: number; // repositories without atlases or a design
+  error: string;
+  daily: boolean;
+  running: boolean;
+  repos: ExploreRepo[];
+  unwatched: string[]; // to point out (not dismissed)
+}
 
 export const renderUrl = (id: number, side: "F" | "B" = "F") => `/api/render/${id}${side === "B" ? "?side=B" : ""}`;
 export const openUrl = (id: number) => `/v/${id}`;

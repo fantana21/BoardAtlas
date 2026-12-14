@@ -55,6 +55,7 @@ class FakeGitHub:
     def __init__(self):
         self.head = "a" * 40
         self.changed = ["hw/board.kicad_pcb"]
+        self.fail_releases = False
         self.files = {"hw/board.kicad_pro": "{}", "hw/board.kicad_pcb": "(kicad_pcb)", "alt/Board.PrjPcb": "[Design]",
                       "tools/convert.py": CONVERT, "README.md": "hi"}
 
@@ -62,16 +63,32 @@ class FakeGitHub:
         path = r.url.path
         if path == "/repos/o/b":
             return httpx.Response(200, json={"full_name": "o/b"})
-        if path == "/repos/o/b/commits/main":
+        older = {"c" * 40: "2026-01-15T09:00:00Z"}  # an older commit on main, also tagged v1
+        if path in ("/repos/o/b/commits/main", f"/repos/o/b/commits/{self.head}"):
             return httpx.Response(200, json={"sha": self.head, "commit": {"committer": {"date": "2026-02-01T10:00:00Z"}}})
+        if path in ("/repos/o/b/commits/v1", "/repos/o/b/commits/" + "c" * 40):
+            return httpx.Response(200, json={"sha": "c" * 40, "commit": {"committer": {"date": older["c" * 40]}}})
+        if path == "/repos/o/b/commits":
+            listed = [(self.head, "2026-02-01T10:00:00Z", "Route the sensor data"), ("c" * 40, older["c" * 40], "First board\n\nwith details")]
+            page = int(r.url.params.get("page", "1"))
+            return httpx.Response(200, json=[] if page > 1 else [
+                {"sha": s, "commit": {"committer": {"date": d}, "message": m, "author": {"name": "A. Designer"}}} for s, d, m in listed])
         if path.startswith("/repos/o/b/compare/"):
             return httpx.Response(200, json={"files": [{"filename": f} for f in self.changed]})
         if path.startswith("/repos/o/b/tarball/"):
             return httpx.Response(200, content=tarball(self.files))
         if path == "/repos/o/b/git/trees/main":
             return httpx.Response(200, json={"tree": [{"path": p, "type": "blob"} for p in self.files]})
-        if path in ("/repos/o/b/releases", "/repos/o/b/actions/artifacts"):
-            return httpx.Response(200, json=[] if path.endswith("releases") else {"artifacts": []})
+        if path in ("/repos/o/b/releases", "/repos/o/b/actions/artifacts") and self.fail_releases:
+            return httpx.Response(500, json={"message": "Server Error"})  # two troubles in one pass: one entry
+        if path.endswith("/releases") and path.startswith("/repos/o/"):
+            return httpx.Response(200, json=[])
+        if path.endswith("/actions/artifacts") and path.startswith("/repos/o/"):
+            return httpx.Response(200, json={"total_count": 0, "artifacts": []})
+        if path == "/orgs/o/repos":  # the organisation: b watched, c with a KiCad project, empty with nothing
+            return httpx.Response(200, json=[{"full_name": f"o/{n}", "default_branch": "main"} for n in ("b", "c", "empty")])
+        if path == "/repos/o/c/git/trees/main":
+            return httpx.Response(200, json={"tree": [{"path": "pcb/camera.kicad_pro", "type": "blob"}]})
         return httpx.Response(404, json={})
 
 
@@ -156,6 +173,36 @@ def test_builds_new_commits_once(server):
     assert run_queued(poller) == []  # removed builds are not built again by themselves
 
 
+def test_every_commit_listed_and_generated_on_request(server):
+    client, poller, fake = server
+    store = poller.store
+    page = '<html><script>window.KV_DATA="' + __import__("base64").b64encode(__import__("gzip").compress(
+        json.dumps({"title": "T", "version": "v1", "parts": {}, "board": {"nets": [], "footprints": []}}).encode())).decode() + '";</script></html>'
+    store.add("o/b", "v1", "release", "v1", "", "2026-01-16T00:00:00Z", "rel-v1", page.encode())  # fetched before commits were noted
+
+    listing = client.get("/api/repos/o/b/commits").json()
+    assert [(c["sha"][:1], c["title"], c["author"]) for c in listing["commits"]] == \
+        [("a", "Route the sensor data", "A. Designer"), ("c", "First board", "A. Designer")]
+    newest, older = listing["commits"]
+    assert newest["versions"] == [] and newest["build"] is None  # listed, not built
+    assert [v["label"] for v in older["versions"]] == ["v1"]  # the release, placed on its tag's commit
+    assert store.versions("o/b")[0].sha == "c" * 40  # and remembered
+
+    assert client.post("/api/repos/o/b/build", json={"sha": "a" * 40}).status_code == 409  # not set up yet
+    client.put("/api/repos/o/b/build", json={"design": "hw/board.kicad_pro"})  # set up, not switched on
+    poller.poll_once()
+    assert store.build_next() is None  # nothing built by itself
+    first = client.post("/api/repos/o/b/build", json={"branch": "main", "sha": "a" * 40}).json()
+    again = client.post("/api/repos/o/b/build", json={"branch": "main", "sha": "a" * 40}).json()
+    assert first["id"] == again["id"] and first["status"] == "queued"  # one build per commit at a time
+    assert client.get("/api/repos/o/b/commits").json()["commits"][0]["build"]["status"] == "queued"
+    assert run_queued(poller)[0]["status"] == "done"
+    made = client.get("/api/repos/o/b/commits").json()["commits"][0]["versions"]
+    assert [v["label"] for v in made] == ["main · aaaaaaa"]
+    assert client.post("/api/repos/o/b/build", json={"sha": "not a sha"}).status_code == 422
+    assert client.get("/api/repos/o/b/commits", params={"page": 2}).json()["commits"] == []
+
+
 def test_failures_are_kept_and_shown(server):
     client, poller, fake = server
     client.put("/api/repos/o/b/build", json={"on": True, "design": "hw/gone.kicad_pro"})
@@ -187,3 +234,46 @@ def test_altium_design_is_converted_first(server):
     data = page_data(poller.store.page(poller.store.get(b["version"])))
     assert data["made from"].replace("\\", "/").endswith("converted/board.kicad_pro")
     assert json.loads(Path(poller.store.dir / "builds.json").read_text())["o/b"]["render"] is False
+
+
+def test_the_pull_log(server):
+    client, poller, fake = server
+    poller.poll_once()
+    poller.poll_once()
+    log = client.get("/api/log").json()
+    assert [(e["kind"], e["count"]) for e in log] == [("quiet", 2)]  # two checks, folded
+    assert log[0]["text"] == "1 repository" and log[0]["until"] >= log[0]["at"]  # what was checked
+
+    fake.fail_releases = True
+    poller.poll_once()
+    poller.poll_once()  # the same trouble again: logged once
+    fake.fail_releases = False
+    poller.poll_once()
+    kinds = [(e["kind"], e["project"], e["text"][:40]) for e in client.get("/api/log").json()]
+    assert kinds[0] == ("quiet", "", "1 repository")
+    assert kinds[1] == ("trouble", "o/b", "readable again")
+    assert kinds[2][:2] == ("trouble", "o/b") and "500" in kinds[2][2] and len(kinds) == 4
+
+    client.put("/api/repos/o/b/build", json={"design": "hw/board.kicad_pro"})
+    client.post("/api/repos/o/b/build", json={})
+    run_queued(poller)
+    made = client.get("/api/log").json()[0]
+    assert made["kind"] == "made" and made["project"] == "o/b" and "generated here in" in made["text"]
+    assert [v["label"] for v in made["versions"]] == ["main · aaaaaaa"] and made["build"]
+    assert client.get("/api/status").json()["new_24h"] == 1
+    older = client.get("/api/log", params={"before": made["id"], "limit": 2}).json()
+    assert [e["id"] for e in older] and all(e["id"] < made["id"] for e in older)
+
+
+def test_explore_the_organisation(server):
+    client, poller, fake = server
+    explorer = poller.explorer
+    assert explorer.org() == "o"  # no BOARDATLAS_ORG: the watched repository's owner
+    explorer.look()
+    st = client.get("/api/explore").json()
+    assert [(r["repo"], r["watched"], r["kicad"], r["altium"]) for r in st["repos"]] == [("o/b", True, 1, 1), ("o/c", False, 1, 0)]
+    assert st["looked"] == 3 and st["hidden"] == 1 and st["unwatched"] == ["o/c"] and st["daily"] is True
+    assert explorer.due() is False  # looked just now
+    st = client.put("/api/explore", json={"dismiss": ["o/c"], "daily": False}).json()
+    assert st["unwatched"] == [] and st["daily"] is False and explorer.due() is False
+    assert client.post("/api/explore").status_code == 200

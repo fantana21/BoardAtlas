@@ -15,6 +15,7 @@ from pathlib import Path
 import httpx
 
 from .builds import Builder, Recipes
+from .explore import Explorer
 from .config import Settings
 from .store import Store
 
@@ -42,6 +43,16 @@ class GitHub:
         j = r.json()
         return j["sha"], j["commit"]["committer"]["date"]
 
+    def commits(self, repo: str, branch: str, page: int = 1, per_page: int = 30) -> list[dict]:
+        """A branch's commits, newest first: sha, time, first line of the message, author."""
+        r = self.http.get(f"/repos/{repo}/commits", params={"sha": branch, "page": page, "per_page": per_page})
+        if r.status_code in (404, 409, 422):
+            return []
+        r.raise_for_status()
+        return [{"sha": c["sha"], "date": c["commit"]["committer"]["date"],
+                 "title": (c["commit"]["message"] or "").split("\n", 1)[0][:200],
+                 "author": ((c["commit"].get("author") or {}).get("name") or "")} for c in r.json()]
+
     def changed(self, repo: str, base: str, head: str) -> list[str] | None:
         """The files changed between two commits, or None if GitHub cannot say (all of them)."""
         r = self.http.get(f"/repos/{repo}/compare/{base}...{head}")
@@ -57,6 +68,19 @@ class GitHub:
             with open(dest, "wb") as f:
                 for chunk in r.iter_bytes(1 << 20):
                     f.write(chunk)
+
+    def org_repos(self, owner: str, most: int = 1000) -> list[dict]:
+        """The repositories of an organisation (or a user) that the token can read."""
+        base = f"/orgs/{owner}/repos"
+        if self.http.get(base, params={"per_page": 1}).status_code == 404:
+            base = f"/users/{owner}/repos"
+        out: list[dict] = []
+        for page in range(1, most // 100 + 1):
+            batch = self.json(base, per_page=100, page=page, type="all")
+            out += batch
+            if len(batch) < 100:
+                break
+        return out
 
     def files(self, repo: str, ref: str) -> list[str]:
         """Every file's path at a branch or commit."""
@@ -84,8 +108,9 @@ class GitHub:
                 r = self.http.get(f"/repos/{repo}/releases/assets/{asset['id']}",
                                   headers={"Accept": "application/octet-stream"})
                 r.raise_for_status()
+                head = self.head(repo, rel["tag_name"])  # the tag's commit, to place the release among the commits
                 try:
-                    store.add(repo, rel["tag_name"], "release", rel["tag_name"], "",
+                    store.add(repo, rel["tag_name"], "release", rel["tag_name"], head[0] if head else "",
                               asset["updated_at"], source, r.content)
                     added += 1
                 except ValueError as e:
@@ -136,6 +161,16 @@ def scan_folder(store: Store, s: Settings) -> int:
         except ValueError as e:
             log.warning("%s", e)
     return added
+
+
+def unsigned(text: str) -> str:
+    """An error message without the query strings of the links in it: a download link carries
+    GitHub's signature there, which belongs in no log."""
+    return re.sub(r"(https?://[^\s'\"?]+)\?[^\s'\"]*", r"\1?…", text)
+
+
+def plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
 
 
 REPO = re.compile(r"(?:https?://github\.com/)?([A-Za-z0-9-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?(?:[/#?].*)?")
@@ -204,6 +239,7 @@ class Poller:
         self.gh = GitHub(s) if s.github_token else None
         self.recipes = Recipes(store.dir)
         self.builder = Builder(store, s, self.recipes, lambda: self.gh)
+        self.explorer = Explorer(store.dir, s, self.repos.names, lambda: self.gh)
         self.last: dict = {"at": None, "added": 0, "errors": []}
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -223,25 +259,59 @@ class Poller:
         self._wake.set()
 
     def poll_once(self) -> None:
+        before = self.store.max_version_id()
         added, errors = scan_folder(self.store, self.s), []
         for repo in self.repos.names() if self.gh else []:
             for what in (self.gh.releases, self.gh.artifacts):
                 try:
                     added += what(self.store, repo)
                 except Exception as e:  # one repository's trouble does not stop the others
-                    errors.append(f"{repo}: {what.__name__}: {e}")
-                    log.warning("%s: %s: %s", repo, what.__name__, e)
+                    errors.append(f"{repo}: {what.__name__}: {unsigned(str(e))}")
+                    log.warning("%s: %s: %s", repo, what.__name__, unsigned(str(e)))
             try:  # after the artifacts: a commit CI built already is not built again
                 self.builder.check(repo)
             except Exception as e:
-                errors.append(f"{repo}: builds: {e}")
-                log.warning("%s: builds: %s", repo, e)
+                errors.append(f"{repo}: builds: {unsigned(str(e))}")
+                log.warning("%s: builds: %s", repo, unsigned(str(e)))
         self.last = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "added": added, "errors": errors}
         if added:
             log.info("%d new version(s)", added)
+        self.write_log(before, errors)
+
+    def write_log(self, before: int, errors: list[str]) -> None:
+        """The pull log: what this pass brought, per project; what it could not read (when that
+        changed); or, when nothing happened, one more quiet check."""
+        new = [v for v in self.store.versions_after(before) if not v.source.startswith(("build:", "upload:"))]
+        projects: dict[str, list] = {}
+        for v in new:
+            projects.setdefault(v.project, []).append(v)
+        for project, vs in projects.items():
+            rel = [v.label for v in vs if v.kind == "release"]
+            ci = [v.sha[:7] or v.label for v in vs if v.kind == "commit"]
+            files = [v.label for v in vs if v.kind == "file"]
+            parts = ([plural(len(rel), "release", "releases") + ": " + ", ".join(rel)] if rel else []) \
+                + ([plural(len(ci), "CI build", "CI builds") + ": " + ", ".join(ci)] if ci else []) \
+                + ([plural(len(files), "file", "files") + ": " + ", ".join(files)] if files else [])
+            self.store.event_add("pulled", "; ".join(parts), project, [v.id for v in vs])
+        trouble: dict[str, list[str]] = {}
+        for e in errors:
+            repo, _, what = e.partition(": ")
+            trouble.setdefault(repo, []).append(what)
+        for repo, what in trouble.items():  # one entry per repository, once, not at every pass
+            if self.store.last_trouble(repo) != "; ".join(what):
+                self.store.event_add("trouble", "; ".join(what), repo)
+        for repo in self.repos.names():  # read fine again: say so once
+            if self.store.last_trouble(repo) and not any(e.startswith(repo + ": ") for e in errors) \
+                    and self.store.last_trouble(repo) != "readable again":
+                self.store.event_add("trouble", "readable again", repo)
+        if not new and not errors:
+            repos = len(self.repos.names()) if self.gh else 0
+            self.store.event_quiet(plural(repos, "repository", "repositories") + (" and the folder" if self.s.folder else ""))
 
     def _run(self) -> None:
         while not self._stop.is_set():
             self.poll_once()
+            if self.explorer.due():  # once a day, if that is on: repositories with boards not watched yet
+                self.explorer.start()
             self._wake.wait(max(30.0, self.s.poll_minutes * 60))
             self._wake.clear()

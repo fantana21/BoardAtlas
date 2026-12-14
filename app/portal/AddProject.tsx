@@ -1,21 +1,21 @@
-import { FileUp, GitBranch, Lock, Trash2, Upload, X } from "lucide-react";
+import { FileUp, GitBranch, Loader2, Lock, Search, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ago, api, type ProjectSummary, type Sources } from "./api";
-import { card, field, primary } from "./ui";
+import { ago, api, type Explore, type ProjectSummary, type Sources } from "./api";
+import { card, field, primary, quiet } from "./ui";
 
 const message = (e: unknown) => String(e instanceof Error ? e.message : e);
 
 /** "board_v3_viewer.html" -> "board_v3" */
 const labelOf = (file: string) => file.replace(/\.html?$/i, "").replace(/[_-]?viewer$/i, "");
 
-type Tab = "github" | "upload";
+type Tab = "find" | "github" | "upload";
 
 /** Adding a project on the page: watch a GitHub repository, or upload an atlas file.
  *  project: upload a new version of this one (the upload tab, with the name filled in). */
-export function AddProject({ go, project, onClose, onAdded }: {
-  go: (to: string) => void; project?: string; onClose: () => void; onAdded: () => void;
+export function AddProject({ go, project, onClose, onAdded, start = "find" }: {
+  go: (to: string) => void; project?: string; onClose: () => void; onAdded: () => void; start?: Tab;
 }) {
-  const [tab, setTab] = useState<Tab>(project ? "upload" : "github");
+  const [tab, setTab] = useState<Tab>(project ? "upload" : start);
   const [sources, setSources] = useState<Sources | null>(null);
   const reload = () => api.sources().then(setSources, () => {});
   useEffect(() => {
@@ -30,7 +30,8 @@ export function AddProject({ go, project, onClose, onAdded }: {
       </div>
       {!project && (
         <div className="mt-4 flex w-fit items-center gap-1 rounded-xl bg-zinc-100 p-1 dark:bg-zinc-800/70">
-          {([["github", "From GitHub", <GitBranch size={14} />], ["upload", "Upload an atlas", <Upload size={14} />]] as const).map(([t, label, icon]) => (
+          {([["find", "Find in the organisation", <Search size={14} />], ["github", "One repository", <GitBranch size={14} />],
+             ["upload", "Upload an atlas", <Upload size={14} />]] as const).map(([t, label, icon]) => (
             <button key={t} onClick={() => setTab(t)}
                     className={`inline-flex h-8 items-center gap-2 rounded-lg px-3 text-sm font-medium transition ${tab === t
                       ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100" : "text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"}`}>
@@ -39,7 +40,8 @@ export function AddProject({ go, project, onClose, onAdded }: {
           ))}
         </div>
       )}
-      {tab === "github" ? <FromGitHub sources={sources} reload={reload} onAdded={onAdded} />
+      {tab === "find" ? <FindInOrg sources={sources} reload={reload} onAdded={onAdded} />
+        : tab === "github" ? <FromGitHub sources={sources} reload={reload} onAdded={onAdded} />
         : <FromFile go={go} project={project} onAdded={onAdded} />}
     </div>
   );
@@ -53,6 +55,92 @@ function Note({ children, tone = "plain" }: { children: ReactNode; tone?: "plain
     good: "rounded-lg bg-emerald-500/10 px-3 py-2 text-emerald-800 dark:text-emerald-300",
   }[tone];
   return <p className={`mt-3 text-sm ${cls}`}>{children}</p>;
+}
+
+/** The repositories of the organisation with boards in them: watched, or one click away. */
+function FindInOrg({ sources, reload, onAdded }: { sources: Sources | null; reload: () => void; onAdded: () => void }) {
+  const [state, setState] = useState<Explore | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const refresh = () => api.explore().then(setState, (e) => setError(message(e)));
+  useEffect(() => {
+    refresh();
+  }, []);
+  useEffect(() => {
+    if (!state?.running) return;
+    const t = setInterval(refresh, 3000);
+    return () => clearInterval(t);
+  }, [state?.running]);
+  const look = async () => {
+    setError(null);
+    try {
+      setState(await api.exploreNow());
+    } catch (e) {
+      setError(message(e));
+    }
+  };
+  const watch = async (repo: string) => {
+    setError(null);
+    try {
+      await api.watch(repo);
+      await refresh();
+      reload();
+      onAdded();
+    } catch (e) {
+      setError(message(e));
+    }
+  };
+  if (sources && !sources.github) {
+    return <Note tone="warn">This server has no GitHub token (<code>GITHUB_TOKEN</code> in its settings), so it cannot look through repositories.</Note>;
+  }
+  if (!state) return <Note>Loading…</Note>;
+  const chips = (r: Explore["repos"][number]) => [
+    r.releases && `Atlases in ${r.releases} release${r.releases === 1 ? "" : "s"}`,
+    r.artifacts && `CI atlases: ${r.artifacts}`,
+    r.altium && (r.altium === 1 ? "Altium design" : `Altium designs: ${r.altium}`),
+    r.kicad && (r.kicad === 1 ? "KiCad project" : `KiCad projects: ${r.kicad}`),
+    r.archived && "archived",
+  ].filter(Boolean) as string[];
+  return (
+    <div className="mt-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <p className="m-0 flex-[1_1_24rem] text-sm text-zinc-500">
+          {state.running ? `Looking through the repositories of ${state.org} the server's token can read…`
+            : state.at ? `Looked through the ${state.looked} repositories of ${state.org} the server's token can read, ${ago(state.at)}.`
+              : `Not looked yet: the server looks through the repositories of ${state.org} that its token can read.`}
+          {" "}A repository counts when it has atlases (in releases or CI runs) or a design BoardAtlas can build: a KiCad or an Altium project.
+        </p>
+        <button className={quiet} onClick={look} disabled={state.running}>
+          {state.running ? <><Loader2 size={14} className="animate-spin" /> Looking…</> : state.at ? "Look again" : "Look now"}
+        </button>
+      </div>
+      {state.error && <Note tone="bad">{state.error}</Note>}
+      {error && <Note tone="bad">{error}</Note>}
+      {state.repos.length > 0 && (
+        <ul className="mt-4 divide-y divide-zinc-100 rounded-xl border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+          {state.repos.map((r) => (
+            <li key={r.repo} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+              <span className="min-w-0 flex-[0_1_18rem] truncate font-mono text-[13px]">{r.repo}</span>
+              <span className="flex flex-[1_1_20rem] flex-wrap gap-1.5">
+                {chips(r).map((c) => <span key={c} className="rounded-md bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">{c}</span>)}
+              </span>
+              {!r.releases && !r.artifacts && !r.watched && <span className="text-xs text-zinc-500">no atlases yet: Generate makes them</span>}
+              {r.watched ? <span className="w-20 text-right text-xs text-emerald-700 dark:text-emerald-400">✓ watched</span>
+                : <button className={`${primary} h-8 w-20 justify-center px-3 text-xs`} onClick={() => watch(r.repo)}>Watch</button>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {state.at && state.repos.length === 0 && !state.running && <Note>None of them has atlases or a design.</Note>}
+      {state.hidden > 0 && <Note>{state.hidden} repositor{state.hidden === 1 ? "y" : "ies"} without atlases or a design {state.hidden === 1 ? "is" : "are"} not shown.</Note>}
+      <div className="mt-4 flex flex-wrap gap-x-8 gap-y-2 border-t border-zinc-100 pt-4 text-sm text-zinc-500 dark:border-zinc-800">
+        <label className="flex items-center gap-2 text-zinc-700 dark:text-zinc-300">
+          <input type="checkbox" checked={state.daily} onChange={(e) => api.exploreSettings({ daily: e.target.checked }).then(setState)} className="size-4 accent-zinc-900" />
+          Look every day, and point out new ones on the projects page
+        </label>
+        <span className="flex-[1_1_20rem] text-xs">Only what the token can read is looked through: to find more, give the token more repositories on GitHub (nothing changes on the server).</span>
+      </div>
+    </div>
+  );
 }
 
 function FromGitHub({ sources, reload, onAdded }: { sources: Sources | null; reload: () => void; onAdded: () => void }) {

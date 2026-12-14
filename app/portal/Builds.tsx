@@ -83,20 +83,20 @@ export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => vo
     <section className="mt-10">
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <Hammer size={15} className="text-zinc-400" />
-        <h2 className="text-sm font-semibold">Built on this server</h2>
+        <h2 className="text-sm font-semibold">Generated on this server</h2>
         <span className="text-xs text-zinc-500">
-          {r.on ? `each new commit on ${(r.branches.length ? r.branches : info.branches).join(", ")} that changes the design`
-            : ready ? "only on request (Build now)" : "not set up"}
+          {r.on ? `on request, and each new commit on ${(r.branches.length ? r.branches : info.branches).join(", ")} that changes the design`
+            : ready ? "only when you click Generate on a commit" : "not set up"}
         </span>
         <div className="ml-auto flex items-center gap-2">
           {ready && !info.why_not && (
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={r.on} onChange={(e) => save({ ...r, on: e.target.checked })} className="size-4 accent-zinc-900" />
-              Build new commits
+              Also each new commit, by itself
             </label>
           )}
           {ready && <button className={quiet} onClick={() => setEditing(!editing)}><Settings2 size={14} /> Settings</button>}
-          <button className={primary} disabled={!ready || !!info.why_not} onClick={now} title="Build the newest commit now"><Play size={14} /> Build now</button>
+          <button className={quiet} disabled={!ready || !!info.why_not} onClick={now} title="Make the newest commit's atlas now"><Play size={14} /> Generate newest</button>
         </div>
       </div>
       {info.why_not && <p className="mb-3 rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">{info.why_not}</p>}
@@ -132,7 +132,7 @@ export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => vo
         </ul>
       )}
       {ready && info.builds.length === 0 && !info.why_not && (
-        <p className="text-sm text-zinc-500">No builds yet. <b className="font-medium">Build now</b> builds the newest commit; with <b className="font-medium">Build new commits</b> on, each new one is built by itself.</p>
+        <p className="text-sm text-zinc-500">Nothing generated yet. <b className="font-medium">Generate</b> on a commit above makes its atlas; with <b className="font-medium">Also each new commit</b> on, new ones are made by themselves.</p>
       )}
     </section>
   );
@@ -165,8 +165,8 @@ function RecipeForm({ repo, recipe, defaults, minutes, onSave, onCancel }: {
     <div className={`${card} mb-3 grid gap-4 p-5`}>
       {!recipe.design && (
         <p className="text-sm text-zinc-500">
-          The server can build this repository's atlases itself, from its commits: no release and no GitHub Actions needed.
-          Say which design to build.
+          The server can make this repository's atlases itself, from any commit: no release and no GitHub Actions needed.
+          Say which design to use; then Generate on a commit makes its atlas.
         </p>
       )}
       {label("Design", looked ?? (designs && designs.length === 0 ? "No .kicad_pro or .PrjPcb found on the default branch." : "A KiCad project, or an Altium project that a command of the repository converts first."),

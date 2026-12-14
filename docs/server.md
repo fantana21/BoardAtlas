@@ -4,10 +4,20 @@ An optional addition to the atlas files: one place inside your network with ever
 every project's atlas. The atlases are the same single HTML files the `boardatlas` command and
 the GitHub Action write; nothing about how they are made changes.
 
-- **Projects:** one per repository, with its versions, newest first.
-- **Versions:** every release's viewer file and every viewer CI built on the watched branches.
-  A release file built again replaces the one before. CI artifacts expire on GitHub after a
-  while; the server keeps its copy.
+- **Projects:** one per repository, shown by its newest release (else upload, else build).
+  Under them, **what was pulled, and when**: the server's log of new releases and CI builds,
+  atlases generated here, uploads, and repositories it could not read; checks that found
+  nothing are folded into one line.
+- **A project's page:** its **releases** (and uploads), each with the changes since the one
+  before, and its **commits**, collapsed at first: for a watched repository every commit of the
+  branch, those with an atlas (built by CI or generated here) to open, the others with
+  **Generate**, which makes that commit's atlas on the server (below). A release file built
+  again replaces the one before. CI artifacts expire on GitHub after a while; the server keeps
+  its copy.
+- **Find boards in the organisation:** **Add project → Find in the organisation** looks through
+  the repositories the server's token can read and lists those with atlases (in releases or CI
+  runs) or a design (KiCad or Altium project), each one click from being watched. Once a day
+  (unless switched off there) it looks again, and the projects page points out new ones.
 - **Open** any version, on the server's own viewer whatever viewer the atlas was made with: a
   **Versions** button back to the project, a choice of the project's versions to switch to,
   and one **Changes** button.
@@ -19,8 +29,8 @@ the GitHub Action write; nothing about how they are made changes.
   vias changed), copper pours, and drawings (sheets and board
   layers whose drawing changed, e.g. text, silkscreen, drill sizes). A drawing or a part in the
   list shows it in the picture.
-- **Builds:** the server can build atlases itself from a repository's commits, without releases
-  or GitHub Actions (below).
+- **Generated on this server:** the server can make atlases itself from a repository's commits,
+  without releases or GitHub Actions (below).
 - **Sign in with GitHub:** only members of one GitHub organisation get in.
 - **Systems:** several projects' boards joined by their connectors: trace a pin across the
   boards and check the connections ([systems.md](systems.md)).
@@ -47,10 +57,10 @@ new or existing project; uploaded versions can be removed on the project's page.
 It looks every few minutes (`BOARDATLAS_POLL_MINUTES`); the projects page has a button to look
 at once.
 
-## Builds on the server
+## Generated on this server
 
-With the server image that has KiCad (`BOARDATLAS_TAG=latest-kicad`, a few GB), the server can build
-the atlases itself: set it up on a watched repository's page under **Built on this server**.
+With the server image that has KiCad (`BOARDATLAS_TAG=latest-kicad`, a few GB), the server can make
+the atlases itself: set it up on a watched repository's page under **Generated on this server**.
 
 - **Design:** the `.kicad_pro` to build, or an Altium `.PrjPcb`. The page lists the ones in the
   repository.
@@ -62,12 +72,13 @@ the atlases itself: set it up on a watched repository's page under **Built on th
 - **Title**, **branches** (default `BOARDATLAS_BRANCHES`), **pictures** (KiCad's ray-traced
   pictures, a few minutes per build).
 
-Saving the settings builds nothing yet: **Build now** builds the newest commit, and with
-**Build new commits** switched on (it starts off) the server builds each branch's newest commit when it finds one,
-unless nothing changed in the design's folder since the last build, or CI built that commit
-already; **Build now** builds it anyway. Builds run one at a time, at most
-`BOARDATLAS_BUILD_MINUTES` each; each is listed with its log. A built version, or a build with
-its version, can be removed on the page; it is not built again by itself.
+Saving the settings makes nothing yet. **Generate** on a commit (in the project's commit list)
+makes that commit's atlas; **Generate newest** the branch's newest. With **Also each new commit,
+by itself** switched on (it starts off) the server makes each branch's newest commit when it
+finds one, unless nothing changed in the design's folder since the last one, or CI built that
+commit already. One runs at a time, at most `BOARDATLAS_BUILD_MINUTES`; each is listed with its
+log, and in the projects page's log with who asked for it. A generated atlas can be removed on
+the page; it is not made again by itself.
 
 **What a build may do:** it runs the repository's own commands on the server, as the server's
 user (not root, and without the server's secrets in its environment or reach of its memory). It

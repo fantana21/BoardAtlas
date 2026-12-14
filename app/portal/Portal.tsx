@@ -1,10 +1,12 @@
 import {
   ArrowLeftRight, ArrowRight, ChevronDown, ChevronRight, CircuitBoard, ExternalLink, FileText, GitBranch, GitCompare,
-  History, Layers, LogOut, Moon, Plus, RotateCw, Search, Sun, Tag, Trash2, TriangleAlert, Upload,
+  History, Layers, LogOut, Moon, Plus, RotateCw, Search, Sun, Tag, TriangleAlert, Upload,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ExploreBanner, PullLog } from "./Activity";
 import { AddProject } from "./AddProject";
 import { BuildsPanel } from "./Builds";
+import { Commits, Releases } from "./Commits";
 import { SystemPage, SystemsPage } from "./Systems";
 import { BackLink, Link, primary, quiet, Skeleton, usePath } from "./ui";
 import { usePref } from "../src/prefs";
@@ -94,7 +96,7 @@ export function Portal() {
         {system ? <SystemPage key={system} slug={system} go={go} />
           : path === "/systems" ? <SystemsPage go={go} />
           : project ? <ProjectPage key={project} name={project} go={go} stamp={stamp} />
-          : <ProjectsPage go={go} stamp={stamp} status={status} onAdded={sync} />}
+          : <ProjectsPage go={go} stamp={stamp} status={status} onAdded={sync} syncing={syncing} />}
       </main>
 
       <footer className="mx-auto flex max-w-6xl items-center gap-2 px-5 pb-8 text-xs text-zinc-400 sm:px-8 dark:text-zinc-600">
@@ -123,7 +125,7 @@ function SyncPill({ status, syncing, onSync }: { status: Status | null; syncing:
             title={trouble ? status!.errors.join("\n") : "Look for new versions now"}
             className="hidden h-8 items-center gap-2 rounded-full border border-zinc-200 bg-white pr-2.5 pl-3 text-xs text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-900 sm:flex dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-100">
       <span className={`size-1.5 rounded-full ${syncing ? "animate-pulse bg-sky-500" : trouble ? "bg-amber-500" : "bg-emerald-500"}`} />
-      {syncing ? "Looking for new versions…" : status?.at ? `Synced ${ago(status.at)}` : "Not synced yet"}
+      {syncing ? "Looking for new versions…" : status?.at ? `Synced ${ago(status.at)}${status.new_24h ? ` · ${status.new_24h} new in 24 h` : ""}` : "Not synced yet"}
       <RotateCw size={13} className={syncing ? "animate-spin" : ""} />
     </button>
   );
@@ -176,8 +178,8 @@ function Render({ id, className = "" }: { id: number; className?: string }) {
 }
 
 // ------------------------------------------------------------------ projects
-function ProjectsPage({ go, stamp, status, onAdded }: {
-  go: (to: string) => void; stamp: number; status: Status | null; onAdded: () => void;
+function ProjectsPage({ go, stamp, status, onAdded, syncing }: {
+  go: (to: string) => void; stamp: number; status: Status | null; onAdded: () => void; syncing: boolean;
 }) {
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [adding, setAdding] = useState(false);
@@ -218,6 +220,7 @@ function ProjectsPage({ go, stamp, status, onAdded }: {
         </label>
         <button className={primary} onClick={() => setAdding(!adding)}><Plus size={15} /> Add project</button>
       </div>
+      {!adding && <ExploreBanner onReview={() => setAdding(true)} />}
       {adding && <AddProject go={go} onClose={() => setAdding(false)} onAdded={onAdded} />}
 
       {status && status.errors.length > 0 && (
@@ -270,17 +273,16 @@ function ProjectsPage({ go, stamp, status, onAdded }: {
       {projects && projects.length > 0 && shown.length === 0 && (
         <p className="mt-10 text-center text-sm text-zinc-500">No board matches “{q}”.</p>
       )}
+      <PullLog go={go} stamp={stamp} onSync={onAdded} syncing={syncing} />
     </>
   );
 }
 
 // ------------------------------------------------------------------ one project: its versions
-type Filter = "all" | "release" | "commit";
 
 function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => void; stamp: number }) {
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<Filter>("all");
   const [uploading, setUploading] = useState(false);
   const [bump, setBump] = useState(0);
 
@@ -289,7 +291,7 @@ function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => vo
   }, [name, stamp, bump]);
 
   const remove = async (v: Version) => {
-    if (!confirm(v.built ? `Remove the build "${v.label}"? Its atlas is deleted from the server; the commit is not built again by itself (Build now still can).`
+    if (!confirm(v.built ? `Remove the generated atlas "${v.label}"? It is deleted from the server; the commit is not generated again by itself (Generate still can).`
       : `Remove the uploaded version "${v.label}"? Its file is deleted from the server.`)) return;
     await api.removeVersion(v.id);
     if ((detail?.versions.length ?? 0) <= 1) go("/");
@@ -297,9 +299,6 @@ function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => vo
   };
 
   const versions = detail?.versions ?? [];
-  const shown = useMemo(() => versions.filter((v) => filter === "all" || v.kind === filter), [versions, filter]);
-  const counts = { all: versions.length, release: versions.filter((v) => v.kind === "release").length,
-                   commit: versions.filter((v) => v.kind === "commit").length };
 
   if (error) {
     return (
@@ -350,56 +349,10 @@ function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => vo
 
       {versions.length > 1 && <CompareBar versions={versions} />}
 
-      <div className="mt-8 flex items-center justify-between gap-3">
-        <h2 className="text-sm font-semibold">Versions</h2>
-        <div className="inline-flex rounded-lg border border-zinc-200 bg-white p-0.5 text-xs dark:border-zinc-800 dark:bg-zinc-900">
-          {(["all", "release", "commit"] as Filter[]).map((f) => (
-            <button key={f} onClick={() => setFilter(f)} disabled={f !== "all" && counts[f] === 0}
-                    className={`rounded-md px-2.5 py-1 font-medium transition disabled:opacity-40 ${filter === f ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900" : "text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"}`}>
-              {f === "all" ? "All" : f === "release" ? "Releases" : "Builds"} <span className="opacity-60">{counts[f]}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <ol className="mt-4">
-        {shown.map((v, i) => {
-          const older = versions[versions.indexOf(v) + 1];
-          const last = i === shown.length - 1;
-          return (
-            <li key={v.id} className="relative pb-3 pl-8">
-              {!last && <span className="absolute top-[27px] -bottom-[27px] left-[9px] w-px bg-zinc-200 dark:bg-zinc-800" />}
-              <span className={`absolute top-[22.5px] left-[5px] size-[9px] rounded-full ring-4 ring-zinc-50 dark:ring-zinc-950 ${v.kind === "release" ? "bg-emerald-500" : v.kind === "file" ? "bg-amber-500" : "bg-zinc-400 dark:bg-zinc-600"}`} />
-              <div className="group flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-transparent px-3 py-2.5 transition hover:border-zinc-200 hover:bg-white dark:hover:border-zinc-800 dark:hover:bg-zinc-900">
-                <VersionBadge v={v} />
-                {i === 0 && filter === "all" && <span className="text-[11px] font-medium text-zinc-400 uppercase tracking-wide">latest</span>}
-                <span className="text-sm text-zinc-500" title={when(v.created)}>{ago(v.created)}</span>
-                <span className="hidden font-mono text-xs text-zinc-400 md:inline">{(v.size / 1e6).toFixed(1)} MB</span>
-                <div className="ml-auto flex items-center gap-1.5">
-                  {older && (
-                    <a href={compareUrl(older.id, v.id)}
-                       className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100">
-                      <GitCompare size={14} /> Changes since {older.kind === "commit" ? older.sha.slice(0, 7) || older.label : older.label}
-                    </a>
-                  )}
-                  {v.removable && (
-                    <button title={v.built ? "Remove this build" : "Remove this uploaded version"} onClick={() => remove(v)}
-                            className="grid size-8 place-items-center rounded-lg text-zinc-400 opacity-0 transition group-hover:opacity-100 hover:bg-zinc-100 hover:text-red-600 focus:opacity-100 dark:hover:bg-zinc-800">
-                      <Trash2 size={14} />
-                    </button>
-                  )}
-                  <a href={openUrl(v.id)}
-                     className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium shadow-xs transition hover:border-zinc-300 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:border-zinc-600">
-                    Open <ArrowRight size={13} />
-                  </a>
-                </div>
-              </div>
-            </li>
-          );
-        })}
-      </ol>
+      <Releases versions={versions} onRemove={remove} />
+      <Commits key={detail.project} repo={detail.watched?.repo ?? null} versions={versions} onChanged={() => setBump((n) => n + 1)} onRemove={remove} />
       {versions.length === 0 && (
-        <p className="rounded-2xl border border-dashed border-zinc-300 p-8 text-center text-sm text-zinc-500 dark:border-zinc-700">
+        <p className="mt-6 rounded-2xl border border-dashed border-zinc-300 p-8 text-center text-sm text-zinc-500 dark:border-zinc-700">
           No versions yet. They come from releases with a viewer file and from CI builds{detail.watched ? ", or the server builds them (below)" : ""}; or upload one.
         </p>
       )}
