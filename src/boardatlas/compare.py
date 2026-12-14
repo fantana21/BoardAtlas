@@ -62,7 +62,7 @@ def diff_page(new_page: str, old_page: str, data: dict, old_label: str, new_labe
     the viewer can overlay the two versions' schematic sheets and board sides (window.KV_OLD)."""
     old = page_data(old_page) or {}
     m = re.search(r"window\.KV_SVGS=(\[.*?\]);window\.KV_IMGS=", old_page, re.S)
-    sheets = [{k: s.get(k) for k in ("name", "file", "path", "page", "w", "h", "svg", "symbols")}
+    sheets = [{k: s.get(k) for k in ("name", "file", "path", "page", "w", "h", "svg", "symbols", "labels")}
               for s in old.get("schematic", {}).get("sheets", [])]
     board = old.get("board", {})
     old_part = {"label": old_label, "newer": new_label or data.get("version", ""), "sheets": sheets, "board": {"bbox": board.get("bbox"), "sides": board.get("sides")},

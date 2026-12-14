@@ -11,7 +11,8 @@ type Side = "F" | "B";
 interface Older {
   label: string;
   newer?: string; // the newer version's name, as the server calls it
-  sheets: { name: string; file?: string; path: string; page: string; w: number; h: number; svg: number; symbols?: [string, number, number, number, number][] }[];
+  sheets: { name: string; file?: string; path: string; page: string; w: number; h: number; svg: number; symbols?: [string, number, number, number, number][];
+           labels?: [number, string, string, number, number][] }[];
   board: { bbox: Box | null; sides: Record<Side, { layers: [string, number][]; w: number; h: number }> | null };
   footprints: [string, Side, Box][];
   svgs: string[];
@@ -68,41 +69,309 @@ function keyed(symbols: [string, number, number, number, number][]): [string, st
   });
 }
 
-/** Parts that only moved are not changes: their lines at the new place that the older version has
- *  at the old place (the same, shifted by the part's move: body, pins, reference, value) count as in
- *  both, and the old place loses them. A new value stays red and green. Each place is compared with
- *  the other version's drawing of the other place, drawn aside, so it works off screen too. */
-async function settle(o: Uint8ClampedArray, n: Uint8ClampedArray, W: number, H: number, v: View,
-                      moves: Move[], older: Part, newer: Part) {
-  const [imgO, imgN] = await Promise.all([drawing(true, older.ids), drawing(false, newer.ids)]);
-  if (!imgO || !imgN) return;
-  const M = 6; // mm around a part's body: its texts
-  const T = 4; // mm around a changed part's body: its texts, shown as they are now
+/** A connected piece of what is drawn in one version only (cells of half a millimetre: a word, a
+ *  symbol, a line). */
+interface Piece {
+  old: boolean; // only in the older version (else only in the newer)
+  cells: number[];
+  x1: number; // pixels
+  y1: number;
+  x2: number;
+  y2: number;
+  ink: number; // its pixels
+  done: boolean;
+}
+
+/** What only moved, or only got another value, is not red and green: it is drawn as it is now, and
+ *  nothing is left where it was. Decided per piece as a whole, so no piece is cut in two.
+ *  - A part that moved (the same symbol): the pieces about it that the other version has at its
+ *    other place, shifted by its move (its body, pins, texts).
+ *  - A part that changed a value (or another field): text-sized pieces about it.
+ *  - Texts, labels and drawings dragged elsewhere on the sheet: a piece only in the older version
+ *    that turns up, the same shape, only in the newer one. */
+async function quiet(o: Uint8ClampedArray, n: Uint8ClampedArray, W: number, H: number, v: View,
+                     moves: Move[], older: Part, newer: Part) {
   const ink = (a: Uint8ClampedArray, i: number) => Math.min(a[i], a[i + 1], a[i + 2]) <= 224; // as blend: 0.12
+  const only = (old: boolean, i: number) => (old ? ink(o, i) && !ink(n, i) : ink(n, i) && !ink(o, i));
+  const same = (i: number) => {
+    o[i] = n[i];
+    o[i + 1] = n[i + 1];
+    o[i + 2] = n[i + 2];
+  };
+  const c = Math.max(2, Math.round(0.5 * v.s)), cw = Math.ceil(W / c), chh = Math.ceil(H / c);
+  const mm = (px: number) => px / v.s;
+
+  // the pieces of either version alone
+  const cut = (old: boolean): [Piece[], Int32Array] => {
+    const id = new Int32Array(cw * chh), count = new Int32Array(cw * chh);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        if (!only(old, (y * W + x) * 4)) continue;
+        const k = Math.floor(y / c) * cw + Math.floor(x / c);
+        id[k] = -1;
+        count[k]++;
+      }
+    }
+    const pieces: Piece[] = [];
+    for (let k0 = 0; k0 < id.length; k0++) {
+      if (id[k0] !== -1) continue;
+      const p: Piece = { old, cells: [], x1: W, y1: H, x2: 0, y2: 0, ink: 0, done: false };
+      pieces.push(p);
+      id[k0] = pieces.length;
+      const queue = [k0];
+      while (queue.length) {
+        const k = queue.pop()!, cx = k % cw, cy = (k - cx) / cw;
+        p.cells.push(k);
+        p.ink += count[k];
+        p.x1 = Math.min(p.x1, cx * c); p.y1 = Math.min(p.y1, cy * c);
+        p.x2 = Math.max(p.x2, Math.min(W, cx * c + c) - 1); p.y2 = Math.max(p.y2, Math.min(H, cy * c + c) - 1);
+        for (let ey = -1; ey <= 1; ey++) {
+          for (let ex = -1; ex <= 1; ex++) {
+            const X = cx + ex, Y = cy + ey;
+            if (X >= 0 && Y >= 0 && X < cw && Y < chh && id[Y * cw + X] === -1) {
+              id[Y * cw + X] = pieces.length;
+              queue.push(Y * cw + X);
+            }
+          }
+        }
+      }
+    }
+    return [pieces, id];
+  };
+  const [gone, goneId] = cut(true), [come, comeId] = cut(false);
+  const each = (p: Piece, f: (i: number, x: number, y: number) => void) => {
+    for (const k of p.cells) {
+      const cx = k % cw, cy = (k - cx) / cw;
+      for (let y = cy * c; y < Math.min(H, cy * c + c); y++) {
+        for (let x = cx * c; x < Math.min(W, cx * c + c); x++) {
+          const i = (y * W + x) * 4;
+          if (only(p.old, i)) f(i, x, y);
+        }
+      }
+    }
+  };
+  const settle = (p: Piece) => {
+    each(p, (i) => same(i));
+    p.done = true;
+  };
   const px = (b: Box, m: number) => [
     Math.max(0, Math.floor((b[0] - m - v.x) * v.s)), Math.max(0, Math.floor((b[1] - m - v.y) * v.s)),
     Math.min(W - 1, Math.ceil((b[2] + m - v.x) * v.s)), Math.min(H - 1, Math.ceil((b[3] + m - v.y) * v.s)),
   ];
-  /** A drawing, moved by (dx, dy) mm, over an area of the canvas (pixels). */
+  /** The pieces that reach into an area (mm). */
+  const around = (pieces: Piece[], id: Int32Array, b: Box, m: number) => {
+    const r = px(b, m), found = new Set<Piece>();
+    if (r[0] > r[2] || r[1] > r[3]) return [];
+    for (let cy = Math.floor(r[1] / c); cy <= Math.floor(r[3] / c); cy++) {
+      for (let cx = Math.floor(r[0] / c); cx <= Math.floor(r[2] / c); cx++) {
+        const k = id[cy * cw + cx];
+        if (k > 0 && !pieces[k - 1].done) found.add(pieces[k - 1]);
+      }
+    }
+    return [...found];
+  };
+  const w = (p: Piece) => mm(p.x2 - p.x1 + 1), h = (p: Piece) => mm(p.y2 - p.y1 + 1);
+  // a text, a symbol or a drawing: not a bare line or a junction dot (rewiring stays red and green)
+  const solid = (p: Piece, most: number) => Math.min(w(p), h(p)) >= 0.6 && Math.max(w(p), h(p)) >= 1.2
+    && Math.max(w(p), h(p)) <= most && p.ink >= 0.06 * (p.x2 - p.x1 + 1) * (p.y2 - p.y1 + 1);
+
+  // each version's whole sheet drawn once at this scale (if not too big), to look things up shifted
+  const whole = new Map<HTMLImageElement, { d: Uint8ClampedArray; w: number; h: number } | null>();
+  const sheetOf = (img: HTMLImageElement, part: Part) => {
+    if (!whole.has(img)) {
+      const sw = Math.ceil(part.w * v.s), sh = Math.ceil(part.h * v.s);
+      if (sw * sh > 4e6) whole.set(img, null);
+      else {
+        const cv = document.createElement("canvas");
+        cv.width = sw;
+        cv.height = sh;
+        const ctx = cv.getContext("2d", { willReadFrequently: true })!;
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, sw, sh);
+        ctx.drawImage(img, 0, 0, sw, sh);
+        whole.set(img, { d: ctx.getImageData(0, 0, sw, sh).data, w: sw, h: sh });
+      }
+    }
+    return whole.get(img)!;
+  };
+  /** The other version's drawing, shifted by (dx, dy) mm, over an area of the canvas (pixels). */
   const aside = (img: HTMLImageElement, part: Part, r: number[], dx: number, dy: number) => {
-    const w = r[2] - r[0] + 1, h = r[3] - r[1] + 1;
-    const c = document.createElement("canvas");
-    c.width = w;
-    c.height = h;
-    const ctx = c.getContext("2d", { willReadFrequently: true })!;
+    const all = sheetOf(img, part);
+    if (all) { // ink at or next to a canvas pixel, looked up in the whole sheet
+      const ox = (v.x - dx) * v.s, oy = (v.y - dy) * v.s;
+      return (x: number, y: number) => {
+        const X0 = Math.round(x + ox), Y0 = Math.round(y + oy);
+        for (const [ex, ey] of [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]]) {
+          const X = X0 + ex, Y = Y0 + ey;
+          if (X >= 0 && Y >= 0 && X < all.w && Y < all.h && ink(all.d, (Y * all.w + X) * 4)) return true;
+        }
+        return false;
+      };
+    }
+    const pw = r[2] - r[0] + 1, ph = r[3] - r[1] + 1;
+    const cv = document.createElement("canvas");
+    cv.width = pw;
+    cv.height = ph;
+    const ctx = cv.getContext("2d", { willReadFrequently: true })!;
     ctx.fillStyle = "#fff";
-    ctx.fillRect(0, 0, w, h);
+    ctx.fillRect(0, 0, pw, ph);
     ctx.setTransform(v.s, 0, 0, v.s, (dx - v.x) * v.s - r[0], (dy - v.y) * v.s - r[1]);
     ctx.drawImage(img, 0, 0, part.w, part.h);
-    return { d: ctx.getImageData(0, 0, w, h).data, w, h };
+    const data = ctx.getImageData(0, 0, pw, ph).data;
+    return (x: number, y: number) => { // ink at or next to a canvas pixel
+      for (const [ex, ey] of [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]]) {
+        const X = x + ex - r[0], Y = y + ey - r[1];
+        if (X >= 0 && Y >= 0 && X < pw && Y < ph && ink(data, (Y * pw + X) * 4)) return true;
+      }
+      return false;
+    };
   };
-  const near = (a: { d: Uint8ClampedArray; w: number; h: number }, x: number, y: number) => {
-    for (const [ex, ey] of [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]]) {
-      const X = x + ex, Y = y + ey;
-      if (X >= 0 && Y >= 0 && X < a.w && Y < a.h && ink(a.d, (Y * a.w + X) * 4)) return true;
+
+  // parts that moved
+  const moved = moves.filter((m) => m.moved);
+  if (moved.length) {
+    const [imgO, imgN] = await Promise.all([drawing(true, older.ids), drawing(false, newer.ids)]);
+    if (imgO && imgN) {
+      for (const m of moved) {
+        const at: Box = [m.box[0] + m.dx, m.box[1] + m.dy, m.box[2] + m.dx, m.box[3] + m.dy]; // the new place
+        // the same part? its body's lines from the other version turn up at its other place
+        const seen = (r: number[]) => r[0] <= r[2] && r[1] <= r[3];
+        const [bodyAt, bodyImg, other, dx, dy, part] = seen(px(at, 0))
+          ? [px(at, 0), imgO, n, m.dx, m.dy, older] as const : [px(m.box, 0), imgN, o, -m.dx, -m.dy, newer] as const;
+        if (!seen(bodyAt) && !m.label) continue;
+        const has = m.label ? () => false : aside(bodyImg, part, bodyAt, dx, dy);
+        let body = 0, found = 0;
+        for (let y = bodyAt[1]; y <= bodyAt[3]; y++) {
+          for (let x = bodyAt[0]; x <= bodyAt[2]; x++) {
+            if (!has(x, y)) continue;
+            body++;
+            let near = false;
+            for (const [ex, ey] of [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]]) {
+              const X = x + ex, Y = y + ey;
+              if (X >= 0 && Y >= 0 && X < W && Y < H && ink(other, (Y * W + X) * 4)) near = true;
+            }
+            if (near) found++;
+          }
+        }
+        if (!m.label && (body < 8 || found < 0.8 * body)) continue; // another part that took over the reference
+        for (const [pieces, id, img, prt, b, sx, sy] of [
+          [come, comeId, imgO, older, at, m.dx, m.dy], // here now: the older version had it at the old place
+          [gone, goneId, imgN, newer, m.box, -m.dx, -m.dy], // here before: the newer version has it at the new place
+        ] as const) {
+          const ps = around(pieces, id, b, m.label ? 0.5 : 6); // (on screen: the drawing aside is at most the screen)
+          if (!ps.length) continue;
+          const r = [Math.min(...ps.map((p) => p.x1)), Math.min(...ps.map((p) => p.y1)), Math.max(...ps.map((p) => p.x2)), Math.max(...ps.map((p) => p.y2))];
+          const there = aside(img, prt, r, sx, sy);
+          for (const p of ps) {
+            const hit: number[] = [];
+            let all = 0;
+            each(p, (i, x, y) => {
+              all++;
+              if (there(x, y)) hit.push(i, x, y);
+            });
+            if (hit.length / 3 >= 0.85 * all) settle(p);
+            else if (hit.length) {
+              // the part with lines that really changed attached (new wiring): only within its own
+              // outline (pins included), what moved with it where all around moved too; outside it,
+              // nothing (new wiring stays red and green, and no piece is cut but at the pins' ends)
+              const box = px(b, 0.5);
+              const inBox = (x: number, y: number) => x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3];
+              // its strokes (8-connected): small ones (a letter, a dot) whole or not at all, wherever they are
+              const anyHit = new Set<number>();
+              for (let k = 0; k < hit.length; k += 3) anyHit.add(hit[k]);
+              const mine = new Set<number>(), small = new Set<number>(), looked0 = new Set<number>();
+              each(p, (i) => mine.add(i));
+              for (const i0 of mine) {
+                if (looked0.has(i0)) continue;
+                looked0.add(i0);
+                const stroke = [i0], queue = [i0];
+                let x1 = W, y1 = H, x2 = 0, y2 = 0, moving = 0;
+                while (queue.length) {
+                  const i = queue.pop()!, x = (i / 4) % W, y = Math.floor(i / 4 / W);
+                  x1 = Math.min(x1, x); y1 = Math.min(y1, y); x2 = Math.max(x2, x); y2 = Math.max(y2, y);
+                  if (anyHit.has(i)) moving++;
+                  for (let ey = -1; ey <= 1; ey++) {
+                    for (let ex = -1; ex <= 1; ex++) {
+                      const X = x + ex, Y = y + ey, j = (Y * W + X) * 4;
+                      if (X >= 0 && Y >= 0 && X < W && Y < H && mine.has(j) && !looked0.has(j)) {
+                        looked0.add(j);
+                        stroke.push(j);
+                        queue.push(j);
+                      }
+                    }
+                  }
+                }
+                if (Math.max(mm(x2 - x1 + 1), mm(y2 - y1 + 1)) > 3) continue;
+                for (const i of stroke) small.add(i);
+                if (moving >= 0.85 * stroke.length) for (const i of stroke) same(i);
+              }
+              // larger strokes (its outline, with a line attached): within the outline only
+              const matched = new Set<number>();
+              for (let k = 0; k < hit.length; k += 3) if (inBox(hit[k + 1], hit[k + 2]) && !small.has(hit[k])) matched.add(hit[k]);
+              const settled: number[] = [];
+              for (let k = 0; k < hit.length; k += 3) {
+                if (!matched.has(hit[k])) continue;
+                let inked = 0, moving = 0;
+                for (let ey = -2; ey <= 2; ey++) {
+                  for (let ex = -2; ex <= 2; ex++) {
+                    const X = hit[k + 1] + ex, Y = hit[k + 2] + ey;
+                    if (X < 0 || Y < 0 || X >= W || Y >= H || !inBox(X, Y)) continue;
+                    const j = (Y * W + X) * 4;
+                    if (!only(p.old, j) || small.has(j)) continue;
+                    inked++;
+                    if (matched.has(j)) moving++;
+                  }
+                }
+                if (moving >= 0.8 * inked) settled.push(hit[k]);
+              }
+              for (const i of settled) same(i);
+              // specks left inside the outline
+              const rest = new Set<number>();
+              each(p, (i, x, y) => inBox(x, y) && !small.has(i) && rest.add(i));
+              const looked = new Set<number>();
+              for (const i0 of rest) {
+                if (looked.has(i0)) continue;
+                looked.add(i0);
+                const speck = [i0], queue = [i0];
+                while (queue.length && speck.length <= 6) {
+                  const i = queue.pop()!, x = (i / 4) % W, y = Math.floor(i / 4 / W);
+                  for (let ey = -1; ey <= 1; ey++) {
+                    for (let ex = -1; ex <= 1; ex++) {
+                      const X = x + ex, Y = y + ey, j = (Y * W + X) * 4;
+                      if (X >= 0 && Y >= 0 && X < W && Y < H && rest.has(j) && !looked.has(j)) {
+                        looked.add(j);
+                        speck.push(j);
+                        queue.push(j);
+                      }
+                    }
+                  }
+                }
+                const edge = speck.some((i) => { const x = (i / 4) % W, y = Math.floor(i / 4 / W); return x <= box[0] || x >= box[2] || y <= box[1] || y >= box[3]; });
+                if (speck.length <= 6 && !queue.length && !edge && settled.length) for (const i of speck) same(i);
+              }
+            }
+          }
+        }
+      }
     }
-    return false;
-  };
+  }
+
+  // parts that changed a value (or another field): the texts about them as they are now
+  for (const m of moves.filter((x) => x.changed)) {
+    const at: Box = [m.box[0] + m.dx, m.box[1] + m.dy, m.box[2] + m.dx, m.box[3] + m.dy];
+    for (const b of m.moved ? [at, m.box] : [at]) {
+      const R = px(b, 15);
+      for (const [pieces, id] of [[gone, goneId], [come, comeId]] as const) {
+        for (const p of around(pieces, id, b, 4)) {
+          if (solid(p, 25) && p.x1 >= R[0] && p.y1 >= R[1] && p.x2 <= R[2] && p.y2 <= R[3]) settle(p);
+        }
+      }
+    }
+  }
+
+  // texts, labels and drawings dragged elsewhere: the same shape, gone here and come there
+  const left = gone.filter((p) => !p.done && solid(p, 60)), arrived = come.filter((p) => !p.done && solid(p, 60));
+  if (!left.length || !arrived.length || left.length * arrived.length > 200000) return;
   const inkNear = (a: Uint8ClampedArray, x: number, y: number) => {
     for (const [ex, ey] of [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]]) {
       const X = x + ex, Y = y + ey;
@@ -110,94 +379,26 @@ async function settle(o: Uint8ClampedArray, n: Uint8ClampedArray, W: number, H: 
     }
     return false;
   };
-  const same = (i: number) => {
-    o[i] = n[i];
-    o[i + 1] = n[i + 1];
-    o[i + 2] = n[i + 2];
+  const fits = (p: Piece, to: Uint8ClampedArray, dx: number, dy: number) => {
+    let all = 0, found = 0;
+    each(p, (_, x, y) => {
+      all++;
+      if (inkNear(to, x + dx, y + dy)) found++;
+    });
+    return all >= 6 && found >= 0.9 * all;
   };
-  /** A changed part's place only as it is now: what differs near its body (a new value, ...), and
-   *  what differs and hangs together with that (the rest of the text, letter gaps of half a mm). */
-  const calm = (b: Box) => {
-    const R = px(b, 15), S = px(b, T);
-    if (R[0] > R[2] || R[1] > R[3]) return;
-    const c = Math.max(1, Math.round(0.5 * v.s)); // cells of half a millimetre
-    const cw = Math.floor((R[2] - R[0]) / c) + 1, chh = Math.floor((R[3] - R[1]) / c) + 1;
-    const cell = new Uint8Array(cw * chh); // 1: something differs in it; 2: reached from the part
-    for (let y = R[1]; y <= R[3]; y++) {
-      for (let x = R[0]; x <= R[2]; x++) {
-        const i = (y * W + x) * 4;
-        if (ink(o, i) !== ink(n, i)) cell[Math.floor((y - R[1]) / c) * cw + Math.floor((x - R[0]) / c)] = 1;
-      }
-    }
-    const queue: number[] = [];
-    for (let cy = Math.floor((S[1] - R[1]) / c); cy <= Math.floor((S[3] - R[1]) / c); cy++) {
-      for (let cx = Math.floor((S[0] - R[0]) / c); cx <= Math.floor((S[2] - R[0]) / c); cx++) {
-        if (cell[cy * cw + cx] === 1) {
-          cell[cy * cw + cx] = 2;
-          queue.push(cy * cw + cx);
-        }
-      }
-    }
-    while (queue.length) {
-      const k = queue.pop()!, cx = k % cw, cy = (k - cx) / cw;
-      for (let ey = -1; ey <= 1; ey++) {
-        for (let ex = -1; ex <= 1; ex++) {
-          const X = cx + ex, Y = cy + ey;
-          if (X >= 0 && Y >= 0 && X < cw && Y < chh && cell[Y * cw + X] === 1) {
-            cell[Y * cw + X] = 2;
-            queue.push(Y * cw + X);
-          }
-        }
-      }
-    }
-    for (let y = R[1]; y <= R[3]; y++) {
-      for (let x = R[0]; x <= R[2]; x++) {
-        if (cell[Math.floor((y - R[1]) / c) * cw + Math.floor((x - R[0]) / c)] === 2) same((y * W + x) * 4);
-      }
-    }
-  };
-  for (const m of moves) {
-    const at: Box = [m.box[0] + m.dx, m.box[1] + m.dy, m.box[2] + m.dx, m.box[3] + m.dy]; // the new place
-    if (!m.moved) { // changed in place (its value, ...): marked yellow, not red and green
-      calm(at);
-      continue;
-    }
-    const rNew = px(at, M), rOld = px(m.box, M);
-    const seeNew = rNew[0] <= rNew[2] && rNew[1] <= rNew[3], seeOld = rOld[0] <= rOld[2] && rOld[1] <= rOld[3];
-    if (!seeNew && !seeOld) continue;
-    const was = seeNew ? aside(imgO, older, rNew, m.dx, m.dy) : null; // the old drawing, moved onto the new place
-    const now = seeOld ? aside(imgN, newer, rOld, -m.dx, -m.dy) : null; // the new drawing, moved back onto the old place
-    // the same part, moved? Its body's lines from the other version turn up here (whatever else lies
-    // here): not a part that only took over the reference of another one elsewhere, which stays red and green
-    const [patch, img, r, b] = was ? [was, n, rNew, px(at, 0)] : [now!, o, rOld, px(m.box, 0)];
-    let body = 0, found = 0;
-    for (let y = b[1]; y <= b[3]; y++) {
-      for (let x = b[0]; x <= b[2]; x++) {
-        if (!ink(patch.d, ((y - r[1]) * patch.w + x - r[0]) * 4)) continue;
-        body++;
-        if (inkNear(img, x, y)) found++;
-      }
-    }
-    if (body < 8 || found < 0.8 * body) continue;
-    if (was) {
-      for (let y = rNew[1]; y <= rNew[3]; y++) {
-        for (let x = rNew[0]; x <= rNew[2]; x++) {
-          const i = (y * W + x) * 4;
-          if (ink(n, i) && near(was, x - rNew[0], y - rNew[1])) same(i); // moved here: in both
-        }
-      }
-    }
-    if (now) {
-      for (let y = rOld[1]; y <= rOld[3]; y++) {
-        for (let x = rOld[0]; x <= rOld[2]; x++) {
-          const i = (y * W + x) * 4;
-          if (ink(o, i) && near(now, x - rOld[0], y - rOld[1])) same(i); // moved away: gone from here
-        }
-      }
-    }
-    if (m.changed) { // moved and changed: its texts as they are now, and none left behind
-      calm(at);
-      calm(m.box);
+  for (const g of left) {
+    const gw = g.x2 - g.x1, gh = g.y2 - g.y1, gx = (g.x1 + g.x2) / 2, gy = (g.y1 + g.y2) / 2;
+    const candidates = arrived.filter((a) => !a.done && Math.abs(a.x2 - a.x1 - gw) <= Math.max(2 * c, 0.1 * gw)
+      && Math.abs(a.y2 - a.y1 - gh) <= Math.max(2 * c, 0.1 * gh) && Math.abs(a.ink - g.ink) <= 0.2 * g.ink)
+      .sort((a, b) => Math.hypot((a.x1 + a.x2) / 2 - gx, (a.y1 + a.y2) / 2 - gy) - Math.hypot((b.x1 + b.x2) / 2 - gx, (b.y1 + b.y2) / 2 - gy))
+      .slice(0, 6);
+    for (const a of candidates) {
+      const dx = Math.round((a.x1 + a.x2) / 2 - gx), dy = Math.round((a.y1 + a.y2) / 2 - gy);
+      if (!fits(g, n, dx, dy) || !fits(a, o, -dx, -dy)) continue;
+      settle(g);
+      settle(a);
+      break;
     }
   }
 }
@@ -221,93 +422,6 @@ function blend(older: Uint8ClampedArray, newer: Uint8ClampedArray, out: Uint8Cla
   }
 }
 
-/** Texts and other small drawings that only moved (a part's value or reference dragged aside, a
- *  label put elsewhere): a piece only in the older version that turns up, the same shape, up to
- *  25 mm away only in the newer one counts as in both, there, and as gone from where it was. */
-function rematch(o: Uint8ClampedArray, n: Uint8ClampedArray, W: number, H: number, v: View) {
-  const ink = (a: Uint8ClampedArray, i: number) => Math.min(a[i], a[i + 1], a[i + 2]) <= 224;
-  const c = Math.max(2, Math.round(0.5 * v.s)); // cells of half a millimetre: a word is one piece
-  const cw = Math.ceil(W / c), chh = Math.ceil(H / c);
-  type Piece = { x1: number; y1: number; x2: number; y2: number; cx: number; cy: number };
-  const pieces = (only: (i: number) => boolean): Piece[] => {
-    const cell = new Uint8Array(cw * chh);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (only((y * W + x) * 4)) cell[Math.floor(y / c) * cw + Math.floor(x / c)] = 1;
-    const out: Piece[] = [];
-    for (let k0 = 0; k0 < cell.length; k0++) {
-      if (cell[k0] !== 1) continue;
-      cell[k0] = 2;
-      const queue = [k0];
-      let x1 = cw, y1 = chh, x2 = 0, y2 = 0, size = 0;
-      while (queue.length) {
-        const k = queue.pop()!, cx = k % cw, cy = (k - cx) / cw;
-        size++;
-        x1 = Math.min(x1, cx); y1 = Math.min(y1, cy); x2 = Math.max(x2, cx); y2 = Math.max(y2, cy);
-        for (let ey = -1; ey <= 1; ey++) {
-          for (let ex = -1; ex <= 1; ex++) {
-            const X = cx + ex, Y = cy + ey;
-            if (X >= 0 && Y >= 0 && X < cw && Y < chh && cell[Y * cw + X] === 1) {
-              cell[Y * cw + X] = 2;
-              queue.push(Y * cw + X);
-            }
-          }
-        }
-      }
-      if (size > 400) continue; // a big change, not a text that moved
-      const b = { x1: x1 * c, y1: y1 * c, x2: Math.min(W - 1, (x2 + 1) * c - 1), y2: Math.min(H - 1, (y2 + 1) * c - 1) };
-      out.push({ ...b, cx: (b.x1 + b.x2) / 2, cy: (b.y1 + b.y2) / 2 });
-    }
-    return out;
-  };
-  const gone = pieces((i) => ink(o, i) && !ink(n, i)), come = pieces((i) => ink(n, i) && !ink(o, i));
-  if (!gone.length || !come.length || gone.length * come.length > 200000) return;
-  const reach = 25 * v.s;
-  const inkNear = (a: Uint8ClampedArray, x: number, y: number) => {
-    for (const [ex, ey] of [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]]) {
-      const X = x + ex, Y = y + ey;
-      if (X >= 0 && Y >= 0 && X < W && Y < H && ink(a, (Y * W + X) * 4)) return true;
-    }
-    return false;
-  };
-  // how much of one drawing's ink in a box turns up in the other, shifted
-  const fits = (from: Uint8ClampedArray, to: Uint8ClampedArray, p: Piece, dx: number, dy: number) => {
-    let all = 0, found = 0;
-    for (let y = p.y1; y <= p.y2; y++) {
-      for (let x = p.x1; x <= p.x2; x++) {
-        if (!ink(from, (y * W + x) * 4)) continue;
-        all++;
-        if (inkNear(to, x + dx, y + dy)) found++;
-      }
-    }
-    return all >= 6 && found >= 0.9 * all;
-  };
-  const used = new Set<Piece>();
-  for (const g of gone) {
-    const w = g.x2 - g.x1, h = g.y2 - g.y1;
-    const candidates = come.filter((a) => !used.has(a) && Math.abs(a.x2 - a.x1 - w) <= Math.max(2 * c, 0.3 * w)
-      && Math.abs(a.y2 - a.y1 - h) <= Math.max(2 * c, 0.3 * h) && Math.hypot(a.cx - g.cx, a.cy - g.cy) <= reach)
-      .sort((a, b) => Math.hypot(a.cx - g.cx, a.cy - g.cy) - Math.hypot(b.cx - g.cx, b.cy - g.cy)).slice(0, 4);
-    for (const a of candidates) {
-      const dx = Math.round(a.cx - g.cx), dy = Math.round(a.cy - g.cy);
-      if (!fits(o, n, g, dx, dy) || !fits(n, o, a, -dx, -dy)) continue;
-      used.add(a);
-      const moves: [number, number][] = [];
-      for (let y = g.y1; y <= g.y2; y++) {
-        for (let x = g.x1; x <= g.x2; x++) if (ink(o, (y * W + x) * 4) && inkNear(n, x + dx, y + dy)) moves.push([x, y]);
-      }
-      for (const [x, y] of moves) {
-        for (const [X, Y] of [[x, y], [x + dx, y + dy]]) { // gone from here, there in both
-          if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
-          const i = (Y * W + X) * 4;
-          o[i] = n[i];
-          o[i + 1] = n[i + 1];
-          o[i + 2] = n[i + 2];
-        }
-      }
-      break;
-    }
-  }
-}
-
 /** A part on both versions of a sheet: where it was, how far it moved, whether it changed. */
 interface Move {
   box: Box;
@@ -315,6 +429,7 @@ interface Move {
   dy: number;
   moved: boolean;
   changed: boolean;
+  label?: boolean; // a net label, not a part: the same name, elsewhere
 }
 
 interface Part {
@@ -447,6 +562,29 @@ export function DiffView({ model, dark, onClose, show, focus }: {
       if (Array.isArray(m)) out.push({ box, dx: m[0], dy: m[1], moved: true, changed: changed.has(ref) });
       else if (m === undefined && here.has(k) && changed.has(ref)) out.push({ box, dx: 0, dy: 0, moved: false, changed: true });
     }
+    // net labels put elsewhere: the same name and kind, each matched with the nearest one of the other version
+    const was = new Map<string, [number, number][]>();
+    for (const [, kind, text, x, y] of old.sheets[pick.older].labels ?? []) {
+      const k = `${kind}|${text}`;
+      was.set(k, [...(was.get(k) ?? []), [x, y]]);
+    }
+    const now = new Map<string, [number, number][]>();
+    for (const [, kind, text, x, y] of d.schematic.sheets[pick.newer].labels ?? []) {
+      const k = `${kind}|${text}`;
+      now.set(k, [...(now.get(k) ?? []), [x, y]]);
+    }
+    for (const [k, before] of was) {
+      const after = now.get(k);
+      if (!after || after.length !== before.length) continue; // added or removed ones: red and green
+      const left = [...after];
+      for (const [x, y] of before) {
+        left.sort((a, b) => Math.hypot(a[0] - x, a[1] - y) - Math.hypot(b[0] - x, b[1] - y));
+        const [nx, ny] = left.shift()!;
+        if (Math.hypot(nx - x, ny - y) < 0.05) continue;
+        const reach = Math.max(2, k.length * 1.0 + 1); // mm: the label's text, whichever way it runs
+        out.push({ box: [x - reach, y - reach, x + reach, y + reach], dx: nx - x, dy: ny - y, moved: true, changed: false, label: true });
+      }
+    }
     return out;
   }, [what, pick, at, shifted, old, d, changed]);
   const mirror = what === "pcb" && side === "B";
@@ -560,10 +698,9 @@ export function DiffView({ model, dark, onClose, show, focus }: {
       };
       const [o, n] = await Promise.all([look !== "new" ? paint(job.older) : null, look !== "old" ? paint(job.newer) : null]);
       if (!live) return;
-      if (o && n) {
-        if (moves.length && job.older && job.newer) await settle(o, n, W, H, view, moves, job.older, job.newer);
+      if (o && n && what === "sch" && job.older && job.newer) {
+        await quiet(o, n, W, H, view, moves, job.older, job.newer);
         if (!live) return;
-        if (what === "sch" && job.older && job.newer) rematch(o, n, W, H, view);
       }
       const el = canvas.current!;
       el.width = W;
