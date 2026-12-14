@@ -5,7 +5,8 @@ import { Chip } from "./ui";
 
 /** What changed since an earlier version of the design (written by boardatlas --compare). */
 const SIDE: Record<string, string> = { F: "front", B: "back" };
-const LAYER: Record<string, string> = { cu: "copper", mask: "solder mask", silk: "silkscreen", fab: "fabrication", crtyd: "courtyards", edge: "outline" };
+// as the board's Layers menu names them
+const LAYER: Record<string, string> = { cu: "copper", mask: "solder mask", silk: "silkscreen", fab: "fabrication", crtyd: "courtyard", edge: "board edge" };
 
 /** Where a drawing changed, in words. */
 export function drawingName(w: string[]): string {

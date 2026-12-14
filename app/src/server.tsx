@@ -66,7 +66,8 @@ export function before(versions: ServerVersion[], id: number): ServerVersion | u
   return older.find((v) => v.kind === versions[i].kind) ?? older[0];
 }
 
-const GROUPS: [ServerVersion["kind"], string][] = [["release", "Releases"], ["commit", "Builds"], ["file", "Files and uploads"]];
+// as the project page and the Systems pages group them
+const GROUPS: [ServerVersion["kind"], string][] = [["release", "Releases"], ["commit", "Commits"], ["file", "Uploads and files"]];
 
 /** A choice of the project's versions, grouped by kind. */
 export function VersionSelect({ value, versions, onChange, title, className = "" }: {

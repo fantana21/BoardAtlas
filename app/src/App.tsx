@@ -139,7 +139,7 @@ export function App() {
               </div>
             ) : (
               <div className="truncate text-[11px] text-zinc-500">
-                {d.version ? <span className="mr-1.5 rounded bg-sky-500/15 px-1.5 font-medium text-sky-700 dark:text-sky-300">{d.version}</span> : null}
+                {d.version ? <span className="mr-1.5 rounded-md bg-emerald-500/10 px-1.5 font-medium text-emerald-700 ring-1 ring-emerald-600/20 ring-inset dark:text-emerald-400 dark:ring-emerald-400/20">{d.version}</span> : null}
                 generated {d.generated}
               </div>
             )}
@@ -168,7 +168,8 @@ export function App() {
             {copied ? <Check size={15} /> : <Link size={14} />}
           </IconButton>
           {d.checks && (
-            <IconButton title="Design checks: the errors KiCad's DRC and ERC found" active={dock === "checks"} onClick={() => {
+            <IconButton title={`Design checks: the errors KiCad's DRC and ERC found (${d.checks.drc.length + d.checks.erc.length} findings with the warnings)`}
+                        active={dock === "checks"} onClick={() => {
               setDock(dock === "checks" ? null : "checks");
               setBom(false);
             }}>
@@ -213,7 +214,7 @@ export function App() {
 
       <main className="relative flex min-h-0 flex-1">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-          {diff && <DiffBar model={model} dm={diff.dm} look={diffLook} onLook={setDiffLook} dark={dark} onClose={() => setDock(null)} />}
+          {diff && <DiffBar model={model} dm={diff.dm} look={diffLook} onLook={setDiffLook} dark={dark} />}
           <div className="relative min-h-0 flex-1">
           <Split vertical={layout === "stacked"} ratio={split} onRatio={setSplit}
                  a={<SchematicPane model={model} selection={selection} onSelect={select} goto={goto} start={start} onPage={setPage} marker={marker}
@@ -229,13 +230,9 @@ export function App() {
                                 vector={pcbVector} onToggleVector={() => setPcbVector(!pcbVector)}
                                 look={boardLook} onLook={setBoardLook} dark={dark} diff={diff} show={boardShow} />} />
           </div>
-          {bom && (
-            <div className="absolute inset-y-0 right-0 z-30">
-              <BomPanel model={model} selection={selection} onSelect={select} onClose={() => setBom(false)} />
-            </div>
-          )}
         </div>
-        {/* beside the views, not over them: a finding is shown on the board or the sheet */}
+        {/* beside the views, not over them: what is picked there is shown on the board or the sheet */}
+        {bom && <BomPanel model={model} selection={selection} onSelect={select} onClose={() => setBom(false)} />}
         {dock === "checks" && d.checks && (
           <ChecksPanel model={model} marker={marker} onPick={setMarker} onClose={() => {
             setDock(null);

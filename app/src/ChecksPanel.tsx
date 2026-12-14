@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, ShieldAlert, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { naturalCompare, type Marker, type Model } from "./data";
 import { usePref } from "./prefs";
+import { Segmented } from "./ui";
 
 type Kind = "drc" | "erc";
 interface Finding {
@@ -27,7 +28,8 @@ export function ChecksPanel({ model, marker, onPick, onClose }: {
   const [kind, setKind] = usePref<Kind>("checksKind", "drc");
   const [warnings, setWarnings] = usePref<boolean>("checksWarnings", true);
   const [filter, setFilter] = useState("");
-  const [open, setOpen] = useState<Set<string>>(new Set());
+  // groups opened or folded by hand; at first a few findings show, many fold (as in the list of changes)
+  const [flipped, setFlipped] = useState<Set<string>>(new Set());
 
   const lists = useMemo(() => {
     const drc: Finding[] = checks.drc.map(([severity, type, text, items]) => ({
@@ -59,20 +61,24 @@ export function ChecksPanel({ model, marker, onPick, onClose }: {
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-zinc-200 px-3 dark:border-zinc-800">
         <ShieldAlert size={16} className="shrink-0 text-sky-600 dark:text-sky-400" />
         <span className="text-sm font-semibold">Checks</span>
-        <div className="inline-flex h-8 items-center rounded-md border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-800 dark:bg-zinc-950">
-          {(["drc", "erc"] as const).map((k) => (
-            <button
-              key={k}
-              onClick={() => setKind(k)}
-              title={k === "drc" ? "Design rule check of the board" : "Electrical rule check of the schematic"}
-              className={`h-full rounded px-2 text-xs font-medium ${kind === k ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-700 dark:text-white" : "text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"}`}
-            >
-              {k === "drc" ? "Board" : "Schematic"} <span className="font-normal text-zinc-500 dark:text-zinc-400">{total(k)}</span>
-            </button>
-          ))}
-        </div>
+        <Segmented<Kind>
+          value={kind}
+          onChange={setKind}
+          options={(["drc", "erc"] as const).map((k) => ({
+            value: k,
+            // errors first, as the count in the top bar; then all findings, warnings included
+            title: `${k === "drc" ? "Design rule check of the board" : "Electrical rule check of the schematic"}: ${errors(k)} error${errors(k) === 1 ? "" : "s"}, ${total(k)} findings in all`,
+            label: (
+              <>
+                {k === "drc" ? "Board" : "Schematic"}
+                <span className={`tabular-nums ${errors(k) ? "text-red-600 dark:text-red-400" : "font-normal text-zinc-500 dark:text-zinc-400"}`}>{errors(k)}</span>
+                <span className="font-normal tabular-nums text-zinc-400 dark:text-zinc-500">/ {total(k)}</span>
+              </>
+            ),
+          }))}
+        />
         <label className="ml-auto flex items-center gap-1.5 text-xs text-zinc-500" title="Also list warnings, not only errors">
-          <input type="checkbox" checked={warnings} onChange={(e) => setWarnings(e.target.checked)} /> Warnings
+          <input type="checkbox" className="accent-sky-600" checked={warnings} onChange={(e) => setWarnings(e.target.checked)} /> Warnings
         </label>
         <input
           value={filter}
@@ -92,14 +98,14 @@ export function ChecksPanel({ model, marker, onPick, onClose }: {
       <div className="min-h-0 flex-1 overflow-auto px-1.5 py-1">
         {groups.length === 0 && <p className="px-3 py-2 text-xs text-zinc-500">{lists[kind].length ? "Nothing matches." : "No findings."}</p>}
         {groups.map(([type, list]) => {
-          const expanded = open.has(type) || (q !== "" && list.length <= 20);
+          const expanded = (list.length <= 10 || (q !== "" && list.length <= 20)) !== flipped.has(type);
           const count = checks.counts[kind][type] ?? list.length;
           const err = list.some((f) => f.severity === "error");
           return (
             <div key={type}>
               <button
                 className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800/70"
-                onClick={() => setOpen((s) => {
+                onClick={() => setFlipped((s) => {
                   const n = new Set(s);
                   if (n.has(type)) n.delete(type);
                   else n.add(type);

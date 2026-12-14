@@ -2,12 +2,12 @@
 // one, what both have in grey, what only the older has in red, what only the newer has in green,
 // parts that changed framed yellow and parts that moved blue. Drawn by the normal schematic and
 // board views (see PanZoom's paint), so selecting and cross-probing work as always.
-import { GitCompare, X } from "lucide-react";
+import { GitCompare } from "lucide-react";
 import { useEffect } from "react";
 import { gunzipText, type Model } from "./data";
 import type { Bitmap } from "./raster";
 import { compareUrl, onServer, useServerVersions, VersionSelect } from "./server";
-import { IconButton, Segmented } from "./ui";
+import { Segmented } from "./ui";
 
 type Box = [number, number, number, number];
 type Side = "F" | "B";
@@ -669,8 +669,8 @@ export function DiffFrames({ frames }: { frames: Frame[] }) {
 
 // ------------------------------------------------------------------ the bar above the views
 /** Which versions are compared, both overlaid or one alone (Space flips), what the colours mean. */
-export function DiffBar({ model, dm, look, onLook, dark, onClose }: {
-  model: Model; dm: DiffModel; look: DiffLook; onLook: (l: DiffLook) => void; dark: boolean; onClose: () => void;
+export function DiffBar({ model, dm, look, onLook, dark }: {
+  model: Model; dm: DiffModel; look: DiffLook; onLook: (l: DiffLook) => void; dark: boolean;
 }) {
   const old = dm.old, d = model.data;
   useEffect(() => {
@@ -694,7 +694,7 @@ export function DiffBar({ model, dm, look, onLook, dark, onClose }: {
   const pal = dark ? LOOK.dark : LOOK.light;
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-zinc-200 bg-white px-3 py-1.5 text-xs dark:border-zinc-800 dark:bg-zinc-900">
-      <span className="flex items-center gap-1.5 font-semibold"><GitCompare size={14} className="text-sky-500" /> Changes</span>
+      <span className="flex items-center gap-1.5 font-semibold"><GitCompare size={14} className="text-sky-600 dark:text-sky-400" /> Comparing</span>
       {srv?.compare ? (
         <span className="flex items-center gap-1.5">
           <VersionSelect value={srv.compare.a} versions={versions} title="The older version"
@@ -727,9 +727,6 @@ export function DiffBar({ model, dm, look, onLook, dark, onClose }: {
           {dm.changedSheets.size} of {d.schematic.sheets.length} pages changed
           {dm.onlyOld.length ? ` · ${dm.onlyOld.length} only in ${old.label}: ${dm.onlyOld.join(", ")}` : ""}
         </span>
-      </span>
-      <span className="ml-auto">
-        <IconButton title="Close the changes" onClick={onClose}><X size={15} /></IconButton>
       </span>
     </div>
   );

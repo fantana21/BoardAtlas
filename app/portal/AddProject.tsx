@@ -1,7 +1,7 @@
 import { FileUp, GitBranch, Loader2, Lock, Search, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ago, api, type Explore, type ProjectSummary, type Sources } from "./api";
-import { card, field, primary, quiet } from "./ui";
+import { card, Chip, field, primary, primarySmall, quiet, removeButton } from "./ui";
 
 const message = (e: unknown) => String(e instanceof Error ? e.message : e);
 
@@ -123,11 +123,11 @@ function FindInOrg({ sources, reload, onAdded }: { sources: Sources | null; relo
             <li key={r.repo} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
               <span className="min-w-0 flex-[0_1_18rem] truncate font-mono text-[13px]">{r.repo}</span>
               <span className="flex flex-[1_1_20rem] flex-wrap gap-1.5">
-                {chips(r).map((c) => <span key={c} className="rounded-md bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">{c}</span>)}
+                {chips(r).map((c) => <Chip key={c} tone="plain">{c}</Chip>)}
               </span>
               {!r.releases && !r.artifacts && !r.watched && <span className="text-xs text-zinc-500">no atlases yet: Generate makes them</span>}
               {r.watched ? <span className="w-20 text-right text-xs text-emerald-700 dark:text-emerald-400">✓ watched</span>
-                : <button className={`${primary} h-8 w-20 justify-center px-3 text-xs`} onClick={() => watch(r.repo)}>Watch</button>}
+                : <button className={`${primarySmall} w-20 justify-center`} onClick={() => watch(r.repo)}>Watch</button>}
             </li>
           ))}
         </ul>
@@ -209,7 +209,7 @@ function FromGitHub({ sources, reload, onAdded }: { sources: Sources | null; rel
                 <span className="text-xs text-zinc-400">{r.fixed ? "server settings" : `added ${r.by ? `by ${r.by} ` : ""}${ago(r.added)}`}</span>
                 {r.fixed ? <Lock size={13} className="ml-auto text-zinc-300 dark:text-zinc-600" />
                   : <button title="Stop watching" onClick={() => unwatch(r.repo)}
-                            className="ml-auto grid size-7 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:text-red-400 dark:hover:bg-zinc-800"><Trash2 size={13} /></button>}
+                            className={`ml-auto ${removeButton}`}><Trash2 size={14} /></button>}
               </li>
             ))}
           </ul>

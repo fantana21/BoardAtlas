@@ -1,6 +1,6 @@
 import {
   ArrowLeftRight, ArrowRight, ChevronDown, ChevronRight, CircuitBoard, FileText, GitBranch, GitCompare,
-  History, Layers, LogOut, Moon, Plus, RotateCw, Search, Sun, Tag, Trash2, TriangleAlert, Upload,
+  History, LogOut, Moon, Plus, RotateCw, Search, Sun, Tag, Trash2, TriangleAlert, Upload,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ExploreBanner, PullLog } from "./Activity";
@@ -8,7 +8,7 @@ import { AddProject } from "./AddProject";
 import { BuildsPanel } from "./Builds";
 import { Commits, Releases } from "./Commits";
 import { SystemPage, SystemsPage } from "./Systems";
-import { BackLink, Link, primary, quiet, Skeleton, usePath } from "./ui";
+import { BackLink, Chip, Link, primary, quiet, Skeleton, usePath } from "./ui";
 import { usePref } from "../src/prefs";
 import {
   ago, api, compareUrl, openUrl, renderUrl, when, type Kind, type Me, type ProjectDetail, type ProjectSummary,
@@ -60,8 +60,8 @@ export function Portal() {
       <header className="sticky top-0 z-20 border-b border-zinc-200/80 bg-zinc-50/80 backdrop-blur-md dark:border-zinc-800/80 dark:bg-zinc-950/80">
         <div className="mx-auto flex h-14 max-w-6xl items-center gap-2 px-5 sm:px-8">
           <Link to="/" go={go} className="flex items-center gap-2.5 rounded-md text-[15px] font-semibold tracking-tight">
-            <span className="grid size-7 place-items-center rounded-lg bg-zinc-900 text-white dark:bg-white dark:text-zinc-900">
-              <Layers size={15} strokeWidth={2.25} />
+            <span className="grid size-7 place-items-center rounded-lg bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow">
+              <CircuitBoard size={15} />
             </span>
             BoardAtlas
           </Link>
@@ -147,31 +147,25 @@ function UserChip({ login }: { login: string }) {
   );
 }
 
-const KIND: Record<Kind, { icon: ReactNode; cls: string }> = {
-  release: { icon: <Tag size={12} />, cls: "bg-emerald-500/10 text-emerald-700 ring-emerald-600/20 dark:text-emerald-400 dark:ring-emerald-400/20" },
-  commit: { icon: <GitBranch size={12} />, cls: "bg-zinc-500/10 text-zinc-700 ring-zinc-500/20 dark:text-zinc-300 dark:ring-zinc-400/20" },
-  file: { icon: <FileText size={12} />, cls: "bg-amber-500/10 text-amber-800 ring-amber-600/20 dark:text-amber-300 dark:ring-amber-400/20" },
-};
+const KIND_ICON: Record<Kind, ReactNode> = { release: <Tag size={12} />, commit: <GitBranch size={12} />, file: <FileText size={12} /> };
 
 /** Where a board comes from: the server's settings (native), or added on the page (by whom), uploaded, a folder. */
 function Origin({ p }: { p: ProjectSummary }) {
-  const [text, title, cls] = p.source === "settings" ? ["native", "Part of the server's own setup (BOARDATLAS_REPOS): always watched", "text-sky-700 ring-sky-500/30 dark:text-sky-300"]
-    : p.source === "page" ? [`added${p.added_by ? ` by ${p.added_by}` : ""}`, `Watched on the page${p.added_by ? ` by ${p.added_by}` : ""}${p.added ? `, ${ago(p.added)}` : ""}`, "text-zinc-600 ring-zinc-400/40 dark:text-zinc-400"]
-      : p.source === "upload" ? ["uploaded", "Uploaded on the page", "text-zinc-600 ring-zinc-400/40 dark:text-zinc-400"]
-        : p.source === "folder" ? ["folder", "From the server's folder", "text-zinc-600 ring-zinc-400/40 dark:text-zinc-400"]
-          : ["", "", ""];
-  return text ? <span className={`shrink-0 rounded px-1.5 py-px text-[11px] font-medium whitespace-nowrap ring-1 ring-inset ${cls}`} title={title}>{text}</span> : null;
+  const [text, title] = p.source === "settings" ? ["native", "Part of the server's own setup (BOARDATLAS_REPOS): always watched"]
+    : p.source === "page" ? [`added${p.added_by ? ` by ${p.added_by}` : ""}`, `Watched on the page${p.added_by ? ` by ${p.added_by}` : ""}${p.added ? `, ${ago(p.added)}` : ""}`]
+      : p.source === "upload" ? ["uploaded", "Uploaded on the page"]
+        : p.source === "folder" ? ["folder", "From the server's folder"]
+          : ["", ""];
+  return text ? <Chip tone={p.source === "settings" ? "info" : "plain"} title={title}>{text}</Chip> : null;
 }
 
 function VersionBadge({ v }: { v: Version }) {
-  const k = KIND[v.kind];
   const text = v.kind === "commit" ? v.ref : v.label;
   return (
-    <span className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium whitespace-nowrap ring-1 ring-inset ${k.cls}`}>
-      {k.icon}
+    <Chip tone={v.kind} icon={KIND_ICON[v.kind]}>
       {text}
       {v.kind === "commit" && v.sha && <span className="font-mono text-[11px] opacity-70">{v.sha.slice(0, 7)}</span>}
-    </span>
+    </Chip>
   );
 }
 
@@ -204,7 +198,8 @@ function ProjectsPage({ go, stamp, status, onAdded, syncing }: {
   }, [stamp]);
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
-      if (e.key === "/" && document.activeElement !== search.current) {
+      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement;
+      if ((e.key === "/" && !typing) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k")) {
         e.preventDefault();
         search.current?.focus();
       }
@@ -221,14 +216,14 @@ function ProjectsPage({ go, stamp, status, onAdded, syncing }: {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Projects</h1>
           <p className="mt-1 text-sm text-zinc-500">
-            {projects ? `${projects.length} board${projects.length === 1 ? "" : "s"} · ${versions} version${versions === 1 ? "" : "s"}`
+            {projects ? `${projects.length} project${projects.length === 1 ? "" : "s"} · ${versions} version${versions === 1 ? "" : "s"}`
               + (projects.some((p) => p.source !== "settings") ? ` · ${([["settings", "native"], ["page", "added"], ["upload", "uploaded"], ["folder", "from the folder"]] as const)
                 .map(([k, name]) => [projects.filter((p) => p.source === k).length, name] as const).filter(([n]) => n > 0).map(([n, name]) => `${n} ${name}`).join(", ")}` : "") : " "}
           </p>
         </div>
         <label className="ml-auto flex h-9 w-full items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 text-sm shadow-xs focus-within:border-zinc-400 focus-within:ring-2 focus-within:ring-zinc-400/20 sm:w-72 dark:border-zinc-800 dark:bg-zinc-900 dark:focus-within:border-zinc-600">
           <Search size={15} className="text-zinc-400" />
-          <input ref={search} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a board"
+          <input ref={search} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a project"
                  className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-zinc-400" />
           <kbd className="rounded border border-zinc-200 px-1.5 font-mono text-[10px] text-zinc-400 dark:border-zinc-700">/</kbd>
         </label>
@@ -280,15 +275,15 @@ function ProjectsPage({ go, stamp, status, onAdded, syncing }: {
 
       {projects && projects.length === 0 && (
         <div className="mt-10 rounded-2xl border border-dashed border-zinc-300 p-12 text-center dark:border-zinc-700">
-          <Layers size={28} className="mx-auto text-zinc-400" />
-          <p className="mt-3 font-medium">No atlases yet</p>
+          <CircuitBoard size={28} strokeWidth={1.5} className="mx-auto text-zinc-400" />
+          <p className="mt-3 font-medium">No projects yet</p>
           <p className="mx-auto mt-1 max-w-sm text-sm text-zinc-500">
             They appear here as soon as the server finds a release with a viewer file, or a viewer built by CI. Or add one: <b className="font-medium">Add project</b> finds them in the organisation or watches a GitHub repository{status?.uploads ? ", or takes an uploaded atlas" : ""}.
           </p>
         </div>
       )}
       {projects && projects.length > 0 && shown.length === 0 && (
-        <p className="mt-10 text-center text-sm text-zinc-500">No board matches “{q}”.</p>
+        <p className="mt-10 text-center text-sm text-zinc-500">No project matches “{q}”.</p>
       )}
     </>
   );
@@ -334,7 +329,7 @@ function ProjectPage({ name, go, stamp, uploads }: { name: string; go: (to: stri
   if (error) {
     return (
       <div className="py-20 text-center">
-        <p className="font-medium">This board is not here</p>
+        <p className="font-medium">This project is not here</p>
         <p className="mt-1 text-sm text-zinc-500">{name}</p>
         <Link to="/" go={go} className="mt-5 inline-block text-sm font-medium underline-offset-4 hover:underline">All projects</Link>
       </div>
@@ -346,7 +341,7 @@ function ProjectPage({ name, go, stamp, uploads }: { name: string; go: (to: stri
   const latest = (["release", "file", "commit"] as const).map((k) => versions.find((v) => v.kind === k)).find(Boolean);
   return (
     <>
-      <BackLink to="/" go={go}>All boards</BackLink>
+      <BackLink to="/" go={go}>All projects</BackLink>
       <div className="flex flex-wrap items-center gap-5">
         <div className="relative size-20 shrink-0 overflow-hidden rounded-2xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
           {latest ? <Render id={latest.id} className="absolute inset-0 size-full p-2" />
@@ -372,8 +367,7 @@ function ProjectPage({ name, go, stamp, uploads }: { name: string; go: (to: stri
         )}
         {uploads && <button className={quiet} onClick={() => setUploading(!uploading)} title="Upload an atlas file as a new version"><Upload size={14} /> Upload version</button>}
         {latest && (
-          <a href={openUrl(latest)}
-             className="inline-flex h-9 items-center gap-2 rounded-lg bg-zinc-900 px-4 text-sm font-medium text-white shadow-sm transition hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200">
+          <a href={openUrl(latest)} className={primary}>
             Open {latest.kind === "commit" ? "latest" : latest.label} <ArrowRight size={14} />
           </a>
         )}
@@ -416,7 +410,7 @@ function CompareBar({ versions }: { versions: Version[] }) {
       </button>
       <Select value={newer} onChange={setNewer} versions={versions} label={label} />
       <a href={older === newer ? undefined : compareUrl(versions.find((v) => v.id === older) ?? older, versions.find((v) => v.id === newer) ?? newer)} aria-disabled={older === newer}
-         className={`ml-auto inline-flex h-9 items-center gap-2 rounded-lg px-4 text-sm font-medium transition ${older === newer ? "pointer-events-none bg-zinc-100 text-zinc-400 dark:bg-zinc-800" : "bg-zinc-900 text-white hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"}`}>
+         className={`${primary} ml-auto ${older === newer ? "pointer-events-none opacity-40" : ""}`}>
         Show changes <ArrowRight size={14} />
       </a>
     </div>

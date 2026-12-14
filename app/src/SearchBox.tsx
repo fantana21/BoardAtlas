@@ -53,7 +53,8 @@ export function SearchBox({ model, onSelect }: { model: Model; onSelect: (s: Sel
   useEffect(() => setActive(0), [q]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement;
+      if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") || (e.key === "/" && !typing)) {
         e.preventDefault();
         input.current?.focus();
         input.current?.select();

@@ -1,4 +1,4 @@
-import { Crosshair, Download, Table2, X } from "lucide-react";
+import { Download, ScanSearch, Table2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { naturalCompare, selectParts, type Model, type Selection } from "./data";
 import { usePref } from "./prefs";
@@ -81,19 +81,19 @@ export function BomPanel({ model, selection, onSelect, onClose }: {
   }, [selection?.seq, filter]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <div className="flex h-full w-[min(44rem,92vw)] flex-col border-l border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-zinc-200 px-4 dark:border-zinc-800">
+    <div className="flex h-full w-[min(40rem,55vw)] shrink-0 flex-col border-l border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-zinc-200 px-3 py-1.5 dark:border-zinc-800">
         <Table2 size={16} className="text-sky-600 dark:text-sky-400" />
-        <span className="text-sm font-semibold">Bill of materials</span>
-        <span className="text-xs text-zinc-500" title={left ? `${left} parts are marked "not in the BOM"` : undefined}>
+        <span className="text-sm font-semibold whitespace-nowrap">Bill of materials</span>
+        <span className="text-xs whitespace-nowrap text-zinc-500" title={left ? `${left} parts are marked "not in the BOM"` : undefined}>
           {rows.length} lines · {total} parts{left ? ` · ${left} left out` : ""}
         </span>
         <button
           onClick={() => setJump(!jump)}
-          title={jump ? "Clicking a line jumps to its parts (click to only highlight)" : "Clicking a line only highlights its parts (click to jump)"}
-          className={`ml-auto inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium ${jump ? "border-sky-500/50 bg-sky-500/15 text-sky-700 dark:text-sky-300" : "border-zinc-300 text-zinc-500 dark:border-zinc-700"}`}
+          title={jump ? "Clicking a line zooms the views to its parts, as Auto zoom does (click to only highlight them)" : "Clicking a line only highlights its parts (click to zoom the views to them)"}
+          className={`ml-auto inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium whitespace-nowrap ${jump ? "border-sky-500/50 bg-sky-500/15 text-sky-700 dark:text-sky-300" : "border-zinc-300 text-zinc-500 dark:border-zinc-700"}`}
         >
-          <Crosshair size={13} /> Jump to part
+          <ScanSearch size={13} /> Zoom to parts
         </button>
         <button
           onClick={() => downloadCsv(rows, `${[model.data.title, model.data.version].filter(Boolean).join(" ")} BOM.csv`)}

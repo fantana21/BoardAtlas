@@ -130,7 +130,7 @@ function ListSection({ title, count, groupNoun, groups, flat }: {
               <button
                 key={label}
                 onClick={() => setGrouped(v)}
-                title={v ? `One row per ${groupNoun[0]}` : "Every pad on its own"}
+                title={v ? `One row per ${groupNoun[0]}` : `Every ${title.toLowerCase().replace(/s$/, "")} on its own`}
                 className={`h-full rounded px-1.5 text-[10px] font-medium transition-colors ${
                   grouped === v
                     ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-700 dark:text-white"

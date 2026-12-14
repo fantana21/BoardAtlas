@@ -1,5 +1,5 @@
 import {
-  ArrowRight, Cable, CheckCircle2, Eye, ChevronDown, CircuitBoard, Download, ExternalLink, FileDown, Network,
+  ArrowRight, Cable, CheckCircle2, Eye, ChevronDown, CircuitBoard, Download, ExternalLink, Network,
   Plus, Search, Sparkles, Table, Trash2, TriangleAlert, Upload, X, Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -9,7 +9,7 @@ import {
   type SystemDefinition, type SystemInfo, type SystemSummary, type Trace, type TraceNet, type Version,
 } from "./api";
 import { MateView } from "./Mate";
-import { BackLink, card, field, Link, primary, quiet, Skeleton } from "./ui";
+import { BackLink, card, field, Link, primary, quiet, removeButton, Section, Skeleton } from "./ui";
 
 // a colour per board, the same everywhere on the page
 const TONES = [
@@ -26,19 +26,6 @@ function BoardChip({ name, order }: { name: string; order: string[] }) {
   return <span className={`inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold ring-1 ring-inset ${tone}`}>{name}</span>;
 }
 
-
-function Section({ title, icon, aside, children }: { title: string; icon: ReactNode; aside?: ReactNode; children: ReactNode }) {
-  return (
-    <section className="mt-10">
-      <div className="mb-3 flex items-center gap-2">
-        <span className="text-zinc-400">{icon}</span>
-        <h2 className="text-sm font-semibold">{title}</h2>
-        <div className="ml-auto flex items-center gap-2">{aside}</div>
-      </div>
-      {children}
-    </section>
-  );
-}
 
 function Select({ value, onChange, children, className = "" }: {
   value: string; onChange: (v: string) => void; children: ReactNode; className?: string;
@@ -252,7 +239,7 @@ export function SystemPage({ slug, go }: { slug: string; go: (to: string) => voi
         <button className={quiet} onClick={() => upload.current?.click()} title="Replace with a system file"><Upload size={14} /> Import</button>
         <input ref={upload} type="file" accept=".json,application/json" className="hidden"
                onChange={(e) => e.target.files?.[0] && importFile(e.target.files[0])} />
-        <button className={`${quiet} text-red-600 dark:text-red-400`} onClick={remove} title="Delete this system"><Trash2 size={14} /></button>
+        <button className={`${quiet} hover:text-red-600 dark:hover:text-red-400`} onClick={remove} title="Delete this system (its boards stay)"><Trash2 size={14} /> Delete system</button>
       </div>
       {error && <p className="mt-4 rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-700 dark:text-red-300">{error}</p>}
 
@@ -324,6 +311,9 @@ function TracePanel({ slug, order, connected }: { slug: string; order: string[];
                  }}
                  className="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-zinc-400" />
         </div>
+        {open && q.trim() && found.length === 0 && (
+          <p className="absolute inset-x-0 top-14 z-10 rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-sm text-zinc-500 shadow-xl dark:border-zinc-800 dark:bg-zinc-900">Nothing found</p>
+        )}
         {open && found.length > 0 && (
           <ul className="absolute inset-x-0 top-14 z-10 max-h-80 overflow-auto rounded-xl border border-zinc-200 bg-white p-1 shadow-xl dark:border-zinc-800 dark:bg-zinc-900">
             {found.map((f, i) => (
@@ -452,7 +442,7 @@ function NetCard({ n, version, order, first }: { n: TraceNet; version?: number; 
 /** A project's version labels by kind, for a version choice: releases, builds, files. */
 function versionGroups(all: Version[]): [string, string[]][] {
   const group = (kind: string) => [...new Set(all.filter((v) => v.kind === kind).map((v) => v.label))];
-  return ([["Releases", group("release")], ["Builds", group("commit")], ["Files and uploads", group("file")]] as [string, string[]][])
+  return ([["Releases", group("release")], ["Commits", group("commit")], ["Uploads and files", group("file")]] as [string, string[]][])
     .filter(([, labels]) => labels.length > 0);
 }
 
@@ -541,7 +531,7 @@ function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order
               <Search size={14} className="text-zinc-400" />
               <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter pins and nets" className="w-40 bg-transparent text-sm outline-none" />
             </label>
-            <button className={quiet} onClick={csv} disabled={!table} title="Download the rows shown as CSV"><FileDown size={14} /> CSV</button>
+            <button className={quiet} onClick={csv} disabled={!table} title="Download the rows shown as CSV"><Download size={14} /> CSV</button>
           </div>
         </div>
       </div>
@@ -628,7 +618,7 @@ function BoardsPanel({ info, order, busy, onSave }: {
               <div className="mt-3 flex items-center gap-2">
                 <Select value={b.version} onChange={(v) => setVersion(name, v)} className="flex-1">
                   <option value="latest">Latest tag (release, else upload, else build)</option>
-                  <option value="newest">Newest, builds included</option>
+                  <option value="newest">Newest, commits included</option>
                   <option value="release">Latest release only</option>
                   {groups.map(([title, labels]) => (
                     <optgroup key={title} label={title}>{labels.map((l) => <option key={l} value={l}>{l}</option>)}</optgroup>
@@ -679,7 +669,7 @@ function ConnectionsPanel({ slug, info, order, busy, onSave }: {
       <>
         {d.connections.length > 0 && (
           <a className={quiet} href={`/api/systems/${slug}/pins.csv`} download title="Every connection's pins as a spreadsheet (CSV): which pin meets which, the nets on both sides">
-            <FileDown size={14} /> Pins CSV
+            <Download size={14} /> Pins CSV
           </a>
         )}
         <button className={quiet} onClick={look} disabled={looking}><Sparkles size={14} /> {looking ? "Looking…" : "Suggest"}</button>
@@ -742,7 +732,7 @@ function ConnectionsPanel({ slug, info, order, busy, onSave }: {
                   <Eye size={14} /> Check
                 </button>
                 <button disabled={busy} title="Remove" onClick={() => confirm("Remove this connection?") && setConnections(d.connections.filter((_, j) => j !== i))}
-                        className="grid size-8 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:text-red-400 dark:hover:bg-zinc-800">
+                        className={removeButton}>
                   <Trash2 size={14} />
                 </button>
               </div>

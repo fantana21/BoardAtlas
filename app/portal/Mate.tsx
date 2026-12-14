@@ -1,4 +1,4 @@
-import { Check, ExternalLink, FileDown, X } from "lucide-react";
+import { Check, Download, ExternalLink, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { MAPPINGS, mappingText, openUrl, renderUrl, systemsApi, type Fit, type Mapping, type MateInfo, type PartView } from "./api";
 import { card, quiet, Skeleton } from "./ui";
@@ -117,7 +117,7 @@ function PartPicture({ part, version, agree, lit, onPick }: {
         {lit && lit !== "1" && pads.filter((p) => p[0] === lit).slice(0, 1).map((p) => <g key="lit">{label(p, p[0], "#fff")}</g>)}
       </svg>
       <figcaption className="mt-1.5 text-xs text-zinc-500">
-        {part.side === "B" ? "Bottom side, seen from below" : "Top side"}{pic.src ? " · KiCad's ray-traced picture" : " · pads only (no picture in this atlas)"}
+        {part.side === "B" ? "Back, seen from below" : "Front"}{pic.src ? " · KiCad's ray-traced picture" : " · pads only (no picture in this atlas)"}
       </figcaption>
     </figure>
   );
@@ -214,7 +214,7 @@ export function MateView({ slug, a, b, order, chip, onUse, onClose }: {
           link.download = `${a}_${b}_${fit.pins}.csv`;
           link.click();
           setTimeout(() => URL.revokeObjectURL(link.href), 5000);
-        }} title="These pins as CSV"><FileDown size={14} /> CSV</button>
+        }} title="These pins as CSV"><Download size={14} /> CSV</button>
         {onUse && info.saved !== fit.pins && <button className={quiet} onClick={() => onUse(fit.pins)}><Check size={14} /> Use {mappingText(fit.pins).toLowerCase()}</button>}
       </div>
       <div className="mt-2 max-h-80 overflow-auto rounded-xl border border-zinc-200 dark:border-zinc-800">

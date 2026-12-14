@@ -1,7 +1,7 @@
-import { CheckCircle2, ChevronDown, CircleDashed, FileText, Hammer, Loader2, Play, Settings2, SkipForward, Trash2, XCircle } from "lucide-react";
+import { ArrowRight, CheckCircle2, ChevronDown, CircleDashed, FileText, Hammer, Loader2, Play, Settings2, SkipForward, Trash2, XCircle } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ago, api, buildLogUrl, openUrl, when, type Build, type BuildInfo, type Recipe } from "./api";
-import { card, field, primary, quiet } from "./ui";
+import { card, field, openLink, primary, quiet, quietLink, removeButton } from "./ui";
 
 const message = (e: unknown) => String(e instanceof Error ? e.message : e);
 const isAltium = (design: string) => /\.prjpcb$/i.test(design);
@@ -117,17 +117,17 @@ export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => vo
                 <span className={`flex w-24 items-center gap-1.5 font-medium ${st.cls}`}>{st.icon}{st.text}</span>
                 <span className="font-mono text-[13px]">{b.branch} <span className="text-zinc-500">{b.sha.slice(0, 7)}</span></span>
                 {b.note && <span className={`min-w-0 truncate text-xs ${b.status === "failed" ? "text-red-600 dark:text-red-400" : "text-zinc-500"}`} title={b.note}>{b.note}</span>}
-                <span className="ml-auto flex items-center gap-3 text-xs text-zinc-500">
-                  {took(b) && <span>{took(b)}</span>}
-                  <span title={when(b.queued)}>{ago(b.queued)}</span>
+                <span className="ml-auto flex items-center gap-1.5 text-xs text-zinc-500">
+                  {took(b) && <span className="mr-1.5">{took(b)}</span>}
+                  <span className="mr-1.5" title={when(b.queued)}>{ago(b.queued)}</span>
                   {b.status !== "skipped" && (
-                    <a href={buildLogUrl(b.id)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:text-zinc-900 dark:hover:text-zinc-100"><FileText size={12} /> Log</a>
+                    <a href={buildLogUrl(b.id)} target="_blank" rel="noreferrer" className={quietLink}><FileText size={13} /> Log</a>
                   )}
-                  {b.version && <a href={openUrl(b.version)} className="font-medium text-zinc-900 hover:underline dark:text-zinc-100">Open</a>}
+                  {b.version && <a href={openUrl(b.version)} className={openLink}>Open <ArrowRight size={13} /></a>}
                   {b.status !== "running" && (
                     <button title={b.status === "queued" ? "Call this build off" : b.version ? "Remove this and the atlas it generated" : "Remove from the list"}
-                            onClick={() => remove(b)} className="grid size-6 place-items-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-red-600 dark:hover:text-red-400 dark:hover:bg-zinc-800">
-                      <Trash2 size={13} />
+                            onClick={() => remove(b)} className={removeButton}>
+                      <Trash2 size={14} />
                     </button>
                   )}
                 </span>
