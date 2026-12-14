@@ -92,6 +92,17 @@ class Store:
             row = self._db.execute("select * from versions where source = ?", (source,)).fetchone()
         return Version(**dict(row))
 
+    def remove(self, vid: int) -> None:
+        """Forget a version, and its file if no other version shares it."""
+        with self._lock:
+            row = self._db.execute("select file from versions where id = ?", (vid,)).fetchone()
+            if row is None:
+                return
+            self._db.execute("delete from versions where id = ?", (vid,))
+            self._db.commit()
+            if not self._db.execute("select 1 from versions where file = ?", (row["file"],)).fetchone():
+                (self.dir / row["file"]).unlink(missing_ok=True)
+
     def projects(self) -> list[tuple[str, int, Version]]:
         """(project, number of versions, newest version), by project name."""
         out = []

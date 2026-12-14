@@ -1,13 +1,14 @@
 import {
-  ArrowRight, Cable, CheckCircle2, ChevronDown, CircuitBoard, Download, ExternalLink, Network, Plus, Search, Sparkles,
-  Trash2, TriangleAlert, Upload, X, Zap,
+  ArrowLeftRight, ArrowRight, Cable, CheckCircle2, ChevronDown, CircuitBoard, Download, ExternalLink, FileDown, Network,
+  Plus, Search, Sparkles, Table, Trash2, TriangleAlert, Upload, X, Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  api, openUrl, ranges, systemsApi, type Found, type Issue, type PinMap, type ProjectSummary, type Suggestion,
+  api, openUrl, ranges, systemsApi, type Found, type Issue, type PinMap, type PinRow, type PinTable, type ProjectSummary,
+  type Suggestion,
   type SystemDefinition, type SystemInfo, type SystemSummary, type Trace, type TraceNet, type Version,
 } from "./api";
-import { Link, Skeleton } from "./ui";
+import { card, field, Link, primary, quiet, Skeleton } from "./ui";
 
 // a colour per board, the same everywhere on the page
 const TONES = [
@@ -24,11 +25,6 @@ function BoardChip({ name, order }: { name: string; order: string[] }) {
   return <span className={`inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold ring-1 ring-inset ${tone}`}>{name}</span>;
 }
 
-const card = "rounded-2xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900";
-const button = "inline-flex h-9 items-center gap-2 rounded-lg px-3.5 text-sm font-medium transition disabled:opacity-50";
-const primary = `${button} bg-zinc-900 text-white hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200`;
-const quiet = `${button} border border-zinc-200 bg-white shadow-xs hover:border-zinc-300 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:border-zinc-600`;
-const field = "h-9 rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-400/20 dark:border-zinc-700 dark:bg-zinc-950";
 
 function Section({ title, icon, aside, children }: { title: string; icon: ReactNode; aside?: ReactNode; children: ReactNode }) {
   return (
@@ -179,6 +175,11 @@ export function SystemPage({ slug, go }: { slug: string; go: (to: string) => voi
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [mode, setModeState] = useState<"trace" | "map">(() => (localStorage.getItem("kv.systemview") === "map" ? "map" : "trace"));
+  const setMode = (m: "trace" | "map") => {
+    localStorage.setItem("kv.systemview", m);
+    setModeState(m);
+  };
   const upload = useRef<HTMLInputElement>(null);
 
   const load = () => systemsApi.get(slug).then(setInfo, (e) => setError(String(e.message ?? e)));
@@ -252,7 +253,17 @@ export function SystemPage({ slug, go }: { slug: string; go: (to: string) => voi
       </div>
       {error && <p className="mt-4 rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-700 dark:text-red-300">{error}</p>}
 
-      <TracePanel slug={slug} order={order} connected={d.connections.length > 0} />
+      <div className="mt-8 flex w-fit items-center gap-1 rounded-xl bg-zinc-200/60 p-1 dark:bg-zinc-800/70">
+        {([["trace", "Trace a signal", <Search size={14} />], ["map", "Pin map", <Table size={14} />]] as const).map(([m, label, icon]) => (
+          <button key={m} onClick={() => setMode(m)}
+                  className={`inline-flex h-8 items-center gap-2 rounded-lg px-3 text-sm font-medium transition ${mode === m
+                    ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100" : "text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"}`}>
+            {icon}{label}
+          </button>
+        ))}
+      </div>
+      {mode === "trace" ? <TracePanel slug={slug} order={order} connected={d.connections.length > 0} />
+        : <MapPanel slug={slug} info={info} order={order} />}
       <BoardsPanel info={info} order={order} busy={busy} onSave={save} />
       <ConnectionsPanel slug={slug} info={info} order={order} busy={busy} onSave={save} />
       <ChecksPanel issues={issues} order={order} />
@@ -292,7 +303,7 @@ function TracePanel({ slug, order, connected }: { slug: string; order: string[];
     }
   };
   return (
-    <section className="mt-8">
+    <section className="mt-4">
       <div className="relative">
         <div className="flex h-12 items-center gap-3 rounded-2xl border border-zinc-200 bg-white px-4 shadow-xs focus-within:border-zinc-400 focus-within:ring-4 focus-within:ring-zinc-400/10 dark:border-zinc-800 dark:bg-zinc-900 dark:focus-within:border-zinc-600">
           <Search size={17} className="text-zinc-400" />
@@ -432,6 +443,194 @@ function NetCard({ n, version, order, first }: { n: TraceNet; version?: number; 
         </div>
       )}
     </div>
+  );
+}
+
+// ------------------------------------------------------------------ pin map: one part's pins on another
+const message = (e: unknown) => String(e instanceof Error ? e.message : e);
+const KIND_TEXT: Record<PinRow["kind"], string> = {
+  signal: "", supply: "supply or ground", elsewhere: "ends elsewhere", unconnected: "not connected",
+};
+
+function MapPanel({ slug, info, order }: { slug: string; info: SystemInfo; order: string[] }) {
+  const remembered = useMemo(() => {
+    try {
+      return JSON.parse(localStorage.getItem(`kv.map.${slug}`) || "{}") as { source?: string; target?: string };
+    } catch {
+      return {};
+    }
+  }, [slug]);
+  const parts = useMemo(() => order.flatMap((b) => (info.boards[b]?.parts ?? []).map(([ref, n, value]) => ({ id: `${b}:${ref}`, board: b, ref, n, value }))), [info, order]);
+  const largest = useMemo(() => [...parts].sort((a, b) => b.n - a.n)[0], [parts]);
+  const [source, setSource] = useState(remembered.source ?? "");
+  const [target, setTarget] = useState(remembered.target ?? largest?.id ?? "");
+  const [compare, setCompare] = useState(""); // "BOARD=label"
+  const [labels, setLabels] = useState<Record<string, string[]>>({});
+  const [table, setTable] = useState<PinTable | null>(null);
+  const [other, setOther] = useState<PinTable | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [all, setAll] = useState(false);
+  const [onlyChanged, setOnlyChanged] = useState(false);
+  const [q, setQ] = useState("");
+
+  useEffect(() => {
+    for (const b of order) {
+      api.project(info.boards[b].project).then((p) => setLabels((l) => ({ ...l, [b]: [...new Set(p.versions.map((v) => v.label))] })), () => {});
+    }
+  }, [info, order]);
+  useEffect(() => {
+    localStorage.setItem(`kv.map.${slug}`, JSON.stringify({ source, target }));
+  }, [slug, source, target]);
+  useEffect(() => {
+    setTable(null);
+    setError(null);
+    if (source && target) systemsApi.map(slug, source, target).then(setTable, (e) => setError(message(e)));
+  }, [slug, source, target, info]);
+  useEffect(() => {
+    setOther(null);
+    if (!compare || !source || !target) return;
+    const [b, v] = compare.split("=");
+    systemsApi.map(slug, source, target, { [b]: v }).then(setOther, (e) => setError(`At ${b} ${v}: ${message(e)}`));
+  }, [slug, source, target, compare, info]);
+
+  const otherOf = useMemo(() => new Map((other?.rows ?? []).map((r) => [r.pin, r])), [other]);
+  const differs = (r: PinRow) => {
+    const o = otherOf.get(r.pin);
+    return !!other && (!o || o.to.join() !== r.to.join() || o.kind !== r.kind);
+  };
+  const rows = useMemo(() => {
+    const low = q.trim().toLowerCase();
+    return (table?.rows ?? []).filter((r) => {
+      if (!all && r.kind !== "signal" && otherOf.get(r.pin)?.kind !== "signal") return false;
+      if (onlyChanged && !differs(r)) return false;
+      if (!low) return true;
+      return [r.pin, r.net, r.to_net, ...r.to].some((x) => x && x.toLowerCase().includes(low));
+    });
+  }, [table, other, all, onlyChanged, q]); // eslint-disable-line react-hooks/exhaustive-deps
+  const changed = other ? (table?.rows ?? []).filter(differs).length : 0;
+
+  const choices = (wanted: string, set: (v: string) => void, placeholder: string) => (
+    <Select value={wanted} onChange={set} className="min-w-0 flex-1">
+      <option value="">{placeholder}</option>
+      {order.map((b) => (
+        <optgroup key={b} label={b}>
+          {parts.filter((p) => p.board === b).map((p) => <option key={p.id} value={p.id}>{b} {p.ref} · {p.n} pins{p.value ? ` · ${p.value}` : ""}</option>)}
+        </optgroup>
+      ))}
+    </Select>
+  );
+  const atlas = (board: string, hash: string) => {
+    const v = table?.versions[board];
+    return v ? `${openUrl(v.id)}#${hash}` : undefined;
+  };
+  const csv = () => {
+    if (!table) return;
+    const cell = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+    const src = `${table.source.board} ${table.source.ref}`, dst = `${table.target.board} ${table.target.ref}`;
+    const head = [`${src} pin`, "net", `${dst} pins`, "net there", ...(other ? [`${dst} pins at ${compare.replace("=", " ")}`] : []), "way", "kind"];
+    const lines = rows.map((r) => [r.pin, r.net ?? "", r.to.join(" "), r.to_net ?? "", ...(other ? [otherOf.get(r.pin)?.to.join(" ") ?? ""] : []),
+      r.hops.join(" | "), r.kind].map(cell).join(","));
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([[head.join(","), ...lines].join("\n")], { type: "text/csv" }));
+    a.download = `${table.source.board}-${table.source.ref}_to_${table.target.board}-${table.target.ref}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  };
+
+  const c = table?.counts ?? {};
+  return (
+    <section className="mt-4">
+      <div className={`${card} p-4`}>
+        <div className="flex flex-wrap items-center gap-2">
+          {choices(source, setSource, "From the pins of…")}
+          <ArrowRight size={16} className="shrink-0 text-zinc-400" />
+          {choices(target, setTarget, "…to the pins of")}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+          <span className="flex items-center gap-1.5 text-zinc-500"><ArrowLeftRight size={14} /> Compare with</span>
+          <Select value={compare} onChange={setCompare} className="w-56">
+            <option value="">no other version</option>
+            {order.map((b) => {
+              const now = info.boards[b].resolved?.label;
+              const others = (labels[b] ?? []).filter((l) => l !== now);
+              return others.length ? (
+                <optgroup key={b} label={b}>
+                  {others.map((l) => <option key={l} value={`${b}=${l}`}>{b} at {l}</option>)}
+                </optgroup>
+              ) : null;
+            })}
+          </Select>
+          <div className="ml-auto flex items-center gap-2">
+            <label className="flex h-9 items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 focus-within:border-zinc-400 dark:border-zinc-700 dark:bg-zinc-950">
+              <Search size={14} className="text-zinc-400" />
+              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter pins and nets" className="w-40 bg-transparent text-sm outline-none" />
+            </label>
+            <button className={quiet} onClick={csv} disabled={!table} title="Download the rows shown as CSV"><FileDown size={14} /> CSV</button>
+          </div>
+        </div>
+      </div>
+      {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
+      {!source && <p className="mt-6 text-center text-sm text-zinc-500">Pick a part, e.g. a sensor, and the part its pins should land on, e.g. an FPGA.</p>}
+      {source && target && !table && !error && <Skeleton className="mt-4 h-60" />}
+      {table && (
+        <>
+          <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+            <p>
+              <b className="font-semibold">{c.signal ?? 0}</b> of {table.source.ref}'s pins reach {table.target.ref}
+              <span className="text-zinc-500"> · {c.supply ?? 0} supply · {c.elsewhere ?? 0} end elsewhere · {c.unconnected ?? 0} not connected</span>
+            </p>
+            {other && <p className={changed ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-400"}>
+              {changed ? `${changed} pin${changed === 1 ? "" : "s"} land differently at ${compare.replace("=", " ")}` : `Same at ${compare.replace("=", " ")}`}
+            </p>}
+            <div className="ml-auto flex items-center gap-4 text-xs text-zinc-500">
+              {other && <label className="flex items-center gap-1.5"><input type="checkbox" checked={onlyChanged} onChange={(e) => setOnlyChanged(e.target.checked)} className="accent-zinc-900" /> Only differences</label>}
+              <label className="flex items-center gap-1.5"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} className="accent-zinc-900" /> All pins</label>
+            </div>
+          </div>
+          <div className={`${card} mt-3 overflow-x-auto`}>
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-zinc-100 text-xs text-zinc-500 dark:border-zinc-800">
+                <tr className="[&>th]:px-3 [&>th]:py-2.5 [&>th]:font-medium">
+                  <th className="w-16"><BoardChip name={table.source.board} order={order} /> {table.source.ref}</th>
+                  <th>Net</th>
+                  <th className="w-24"><BoardChip name={table.target.board} order={order} /> {table.target.ref}</th>
+                  <th>Net there</th>
+                  {other && <th className="w-28">at {compare.split("=")[1]}</th>}
+                  <th>Way</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
+                {rows.map((r) => {
+                  const o = otherOf.get(r.pin);
+                  const diff = differs(r);
+                  return (
+                    <tr key={r.pin} className={`align-top [&>td]:px-3 [&>td]:py-2 ${diff ? "bg-amber-500/[0.07]" : ""}`}>
+                      <td className="font-mono text-[13px] font-medium">{r.pin}</td>
+                      <td className="font-mono text-[13px]">
+                        {r.net ? <a href={atlas(table.source.board, `net=${encodeURIComponent(r.net)}`)} target="_blank" rel="noreferrer" className="hover:underline underline-offset-4">{r.net}</a> : <span className="text-zinc-400">–</span>}
+                      </td>
+                      <td className="font-mono text-[13px] font-semibold">
+                        {r.to.length ? r.to.join(" ") : <span className="font-sans text-xs font-normal text-zinc-400">{KIND_TEXT[r.kind]}</span>}
+                      </td>
+                      <td className="font-mono text-[13px]">
+                        {r.to_net ? <a href={atlas(table.target.board, `net=${encodeURIComponent(r.to_net)}`)} target="_blank" rel="noreferrer" className="hover:underline underline-offset-4">{r.to_net}</a> : null}
+                      </td>
+                      {other && (
+                        <td className={`font-mono text-[13px] ${diff ? "font-semibold text-amber-700 dark:text-amber-300" : "text-zinc-500"}`}>
+                          {o?.to.length ? o.to.join(" ") : <span className="font-sans text-xs font-normal">{o ? KIND_TEXT[o.kind] : "no such pin"}</span>}
+                        </td>
+                      )}
+                      <td className="max-w-md text-xs text-zinc-500">{r.hops.join(" → ")}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {rows.length === 0 && <p className="p-6 text-center text-sm text-zinc-500">No pins to show{onlyChanged ? ": nothing differs" : ""}.</p>}
+          </div>
+        </>
+      )}
+    </section>
   );
 }
 

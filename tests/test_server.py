@@ -68,6 +68,7 @@ def test_folder_pages_and_compare(settings: Settings):
     cmp = client.get(f"/compare?a={by_label['v1'].id}&b={by_label['v2'].id}")
     changes = page_data(cmp.text)["changes"]
     assert changes["since"] == "v1"
+    assert 'title^="Changes since"' in cmp.text and 'title^="Changes since"' not in opened.text  # opens the list
     assert changes["parts"]["added"] == ["R2"]
     assert changes["parts"]["changed"]["R1"] == [["value", "10k", "4k7"]]
     assert client.get(f"/compare?a={by_label['v1'].id}&b={by_label['v2'].id}").text == cmp.text  # cached
@@ -147,3 +148,48 @@ def test_settings_refuse_an_open_server(tmp_path: Path):
     s.client_id = s.client_secret = s.org = s.secret = s.public_url = ""
     with pytest.raises(SystemExit):
         create_app(s, poll=False)
+
+
+def test_add_projects_on_the_page(settings: Settings):
+    from boardatlas.server.sources import repo_name
+    assert repo_name("https://github.com/owner/board/releases") == "owner/board"
+    assert repo_name("owner/board.git") == "owner/board" and repo_name("not a repo") is None
+
+    client = TestClient(create_app(settings, poll=False))  # no GitHub token: repositories cannot be added
+    assert client.post("/api/sources", json={"repo": "owner/board"}).status_code == 409
+    assert client.get("/api/sources").json()["github"] is False
+
+    settings.github_token, settings.repos = "test-token", ["fixed/one"]  # made up; GitHub is mocked below
+    client = TestClient(create_app(settings, poll=False))
+    poller = client.app.state.poller
+    seen = {"owner/board": "Owner/Board", "fixed/one": "fixed/one"}
+    poller.gh = GitHub(settings, transport=httpx.MockTransport(lambda r: (
+        httpx.Response(200, json={"full_name": seen[r.url.path[7:].lower()]}) if r.url.path[7:].lower() in seen
+        else httpx.Response(404, json={}))))
+
+    r = client.post("/api/sources", json={"repo": "https://github.com/owner/board/releases"})
+    assert r.status_code == 200 and (r.json()["repo"], r.json()["fixed"]) == ("Owner/Board", False)
+    assert client.post("/api/sources", json={"repo": "owner/board"}).status_code == 409  # already watched
+    assert client.post("/api/sources", json={"repo": "nobody/missing"}).status_code == 422
+    assert client.post("/api/sources", json={"repo": "not a repo"}).status_code == 422
+    assert poller.repos.names() == ["fixed/one", "Owner/Board"]
+    assert [r["repo"] for r in client.get("/api/sources").json()["repos"]] == ["fixed/one", "Owner/Board"]
+    assert client.delete("/api/sources/fixed/one").status_code == 409  # from the settings
+    assert client.delete("/api/sources/Owner/Board").json() == {"ok": True}
+    assert client.delete("/api/sources/Owner/Board").status_code == 404 and poller.repos.names() == ["fixed/one"]
+
+    page = atlas("v3", {"R1": "10k"})
+    r = client.post("/api/upload", params={"project": "lab/sensor", "label": "v3 bench"}, content=page)
+    assert r.status_code == 200 and (r.json()["kind"], r.json()["label"], r.json()["uploaded"]) == ("file", "v3 bench", True)
+    assert client.post("/api/upload", params={"project": "lab/sensor"}, content=page).status_code == 409  # same file
+    assert client.post("/api/upload", params={"project": "lab/sensor"}, content=b"<html></html>").status_code == 422
+    assert client.post("/api/upload", params={"project": "../etc"}, content=page).status_code == 422
+    detail = client.get("/api/projects/lab/sensor").json()
+    assert [v["label"] for v in detail["versions"]] == ["v3 bench"] and detail["watched"] is None
+    assert client.get("/api/projects/fixed/one").status_code == 404  # watched, but nothing fetched yet
+    vid = detail["versions"][0]["id"]
+    file = settings.data / client.app.state.store.get(vid).file
+    assert client.delete(f"/api/versions/{vid}").json() == {"ok": True} and not file.exists()
+    assert client.get("/api/projects/lab/sensor").status_code == 404
+    assert scan_folder(client.app.state.store, settings) == 2  # versions from the folder are not removed here
+    assert all(client.delete(f"/api/versions/{v.id}").status_code == 409 for v in client.app.state.store.versions("demo/board"))

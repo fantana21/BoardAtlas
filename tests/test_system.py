@@ -79,6 +79,20 @@ def test_suggest_and_mappings():
     assert ranges(["1", "2", "3", "7", "G1"]) == "1–3, 7, G1"
 
 
+def test_pin_table():
+    table = joined().pin_table("SENSOR:U7", "MAIN:U1")
+    rows = {r["pin"]: r for r in table["rows"]}
+    assert rows["A1"]["to"] == ["1"] and rows["A1"]["kind"] == "signal" and rows["A1"]["to_net"] == "CLK_SRC"
+    assert rows["A1"]["hops"] == ["SENSOR J2.1 ⇄ MAIN J1.1", "MAIN R1"]
+    assert [r["board"] for r in rows["A1"]["route"]] == ["SENSOR", "MAIN", "MAIN"]
+    assert rows["B2"]["kind"] == "elsewhere" and rows["C1"]["kind"] == "supply"
+    assert table["counts"] == {"signal": 1, "elsewhere": 2, "supply": 1}
+    with pytest.raises(ValueError):
+        joined().pin_table("SENSOR:U99", "MAIN:U1")
+    with pytest.raises(ValueError):
+        joined().pin_table("U7", "MAIN:U1")
+
+
 def test_bad_files():
     with pytest.raises(ValueError):
         parse_system({"boards": {}})
@@ -107,6 +121,10 @@ def test_command_line(tmp_path: Path, capsys, monkeypatch):
     with pytest.raises(SystemExit) as e:
         cli.main()
     assert e.value.code == 1 and "cross over" in capsys.readouterr().out
+    monkeypatch.setattr("sys.argv", ["boardatlas-system", str(tmp_path / "stack.json"), "map", "SENSOR:U7", "MAIN:U1", "--csv"])
+    cli.main()
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("SENSOR:U7 pin,net,MAIN:U1 pins") and lines[1].startswith("A1,CLK,1,CLK_SRC,") and len(lines) == 2
 
 
 def test_server_systems(tmp_path: Path):
@@ -119,6 +137,9 @@ def test_server_systems(tmp_path: Path):
     store = client.app.state.store
     store.add("o/main", "v1", "release", "v1", "", "2026-01-01T00:00:00Z", "m", page(MAIN))
     store.add("o/sensor", "v1", "release", "v1", "", "2026-01-01T00:00:00Z", "s", page(SENSOR))
+    older = json.loads(json.dumps(SENSOR))  # an older sensor board: U7.A1 on the I2C data line instead of the clock
+    older["board"]["footprints"][1]["pads"][0][0] = older["board"]["nets"].index("SDA")
+    store.add("o/sensor", "v0", "release", "v0", "", "2025-06-01T00:00:00Z", "s0", page(older))
 
     r = client.post("/api/systems", json={"name": "Camera stack", "boards": {
         "MAIN": {"project": "o/main"}, "SENSOR": {"project": "o/sensor", "version": "release"}}})
@@ -137,6 +158,13 @@ def test_server_systems(tmp_path: Path):
     assert client.get(f"/api/systems/{slug}/trace", params={"start": "SENSOR:NOPE"}).status_code == 404
     assert any(i["kind"] == "pair" for i in client.get(f"/api/systems/{slug}/check").json())
     assert client.get(f"/api/systems/{slug}/find", params={"q": "data0_p"}).json()[0]["kind"] == "net"
+    m = client.get(f"/api/systems/{slug}/map", params={"source": "SENSOR:U7", "target": "MAIN:U1"}).json()
+    assert m["rows"][0]["to"] == ["1"] and m["versions"]["SENSOR"]["label"] == "v1"
+    old = client.get(f"/api/systems/{slug}/map", params={"source": "SENSOR:U7", "target": "MAIN:U1", "at": "SENSOR=v0"}).json()
+    assert old["rows"][0]["kind"] == "elsewhere" and old["versions"]["SENSOR"]["label"] == "v0"
+    assert client.get(f"/api/systems/{slug}/map", params={"source": "SENSOR:U7", "target": "MAIN:U1", "at": "NOPE=v0"}).status_code == 409
+    assert client.get(f"/api/systems/{slug}/map", params={"source": "SENSOR:U8", "target": "MAIN:U1"}).status_code == 404
+    assert client.get(f"/api/systems/{slug}").json()["boards"]["SENSOR"]["parts"][0][0] == "J2"
     assert [x["slug"] for x in client.get("/api/systems").json()] == [slug]
     assert client.get(f"/s/{slug}").status_code == 200
     assert client.delete(f"/api/systems/{slug}").json() == {"ok": True}

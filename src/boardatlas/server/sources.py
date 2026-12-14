@@ -3,11 +3,14 @@ needs no inbound access), and a folder (atlases copied there by hand)."""
 from __future__ import annotations
 
 import io
+import json
 import logging
+import re
 import threading
 import time
 import zipfile
 from datetime import datetime, timezone
+from pathlib import Path
 
 import httpx
 
@@ -28,6 +31,14 @@ class GitHub:
         r = self.http.get(path, params=params)
         r.raise_for_status()
         return r.json()
+
+    def repo(self, name: str) -> str | None:
+        """The repository's name as GitHub spells it, or None if the token cannot see it."""
+        r = self.http.get(f"/repos/{name}")
+        if r.status_code in (401, 403, 404):
+            return None
+        r.raise_for_status()
+        return r.json()["full_name"]
 
     def releases(self, store: Store, repo: str) -> int:
         """Viewer files attached to releases; returns how many were new."""
@@ -96,12 +107,70 @@ def scan_folder(store: Store, s: Settings) -> int:
     return added
 
 
+REPO = re.compile(r"(?:https?://github\.com/)?([A-Za-z0-9-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?(?:[/#?].*)?")
+
+
+def repo_name(text: str) -> str | None:
+    """owner/name from "owner/name" or a GitHub address; None if it is neither."""
+    m = REPO.fullmatch(text.strip())
+    return m.group(1) if m else None
+
+
+class Repos:
+    """The repositories the server watches: those in its settings (BOARDATLAS_REPOS) and those
+    added on the web page (kept in data/repos.json)."""
+
+    def __init__(self, s: Settings, data: Path):
+        self.s, self.file = s, data / "repos.json"
+        self._lock = threading.Lock()
+
+    def added(self) -> list[dict]:
+        try:
+            return json.loads(self.file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+
+    def all(self) -> list[dict]:
+        out = [{"repo": r, "by": "", "added": "", "fixed": True} for r in self.s.repos]
+        known = {r.lower() for r in self.s.repos}
+        return out + [{**r, "fixed": False} for r in self.added() if r["repo"].lower() not in known]
+
+    def names(self) -> list[str]:
+        return [r["repo"] for r in self.all()]
+
+    def find(self, repo: str) -> dict | None:
+        return next((r for r in self.all() if r["repo"].lower() == repo.lower()), None)
+
+    def add(self, repo: str, by: str) -> dict:
+        with self._lock:
+            if self.find(repo):
+                raise ValueError(f"{repo} is watched already")
+            entry = {"repo": repo, "by": by, "added": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            self._write(self.added() + [entry])
+        return {**entry, "fixed": False}
+
+    def remove(self, repo: str) -> None:
+        """Stop watching a repository added on the page (KeyError if it is not one)."""
+        with self._lock:
+            items = self.added()
+            left = [r for r in items if r["repo"].lower() != repo.lower()]
+            if len(left) == len(items):
+                raise KeyError(repo)
+            self._write(left)
+
+    def _write(self, items: list[dict]) -> None:
+        tmp = self.file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(items, indent=2), encoding="utf-8")
+        tmp.replace(self.file)
+
+
 class Poller:
     """Fetches new versions now and every few minutes, in a background thread."""
 
     def __init__(self, store: Store, s: Settings):
         self.store, self.s = store, s
-        self.gh = GitHub(s) if s.repos else None
+        self.repos = Repos(s, store.dir)
+        self.gh = GitHub(s) if s.github_token else None
         self.last: dict = {"at": None, "added": 0, "errors": []}
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -120,7 +189,7 @@ class Poller:
 
     def poll_once(self) -> None:
         added, errors = scan_folder(self.store, self.s), []
-        for repo in self.s.repos if self.gh else []:
+        for repo in self.repos.names() if self.gh else []:
             for what in (self.gh.releases, self.gh.artifacts):
                 try:
                     added += what(self.store, repo)

@@ -27,6 +27,13 @@ HTTPS to GitHub:
 - **A folder** (`BOARDATLAS_FOLDER`): `<folder>/<project>/<label>.html`.
 - **By hand:** `boardatlas-server add atlas.html --project owner/name --label v2`.
 
+The repositories are those in `BOARDATLAS_REPOS`, and those anyone signed in adds on the
+projects page (**Add project → From GitHub**, `owner/name` or the repository's address). The
+server checks that its token can read a repository before it watches it; repositories added on
+the page are kept in the data folder (`repos.json`) and can be removed there again, those from
+the settings cannot. **Add project → Upload an atlas** takes a viewer file as a version of a
+new or existing project; uploaded versions can be removed on the project's page.
+
 It looks every few minutes (`BOARDATLAS_POLL_MINUTES`); the projects page has a button to look
 at once.
 
@@ -58,8 +65,8 @@ reach it: only on your own computer.
 
 | Variable | |
 | --- | --- |
-| `BOARDATLAS_REPOS` | repositories to fetch from, `owner/name,owner/name` |
-| `GITHUB_TOKEN` | token that reads them (Contents and Actions: read) |
+| `BOARDATLAS_REPOS` | repositories to fetch from, `owner/name,owner/name` (more can be added on the page) |
+| `GITHUB_TOKEN` | token that reads them (Contents and Actions: read); without it, only folders and uploads |
 | `BOARDATLAS_BRANCHES` | branches whose CI artifacts count (default `main`) |
 | `BOARDATLAS_ARTIFACT` | the artifact's name (default `kicad-release-viewer`) |
 | `BOARDATLAS_ASSET_SUFFIX` | release files to take (default `_viewer.html`) |

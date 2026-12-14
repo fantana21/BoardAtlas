@@ -1,10 +1,11 @@
 import {
   ArrowLeftRight, ArrowRight, ChevronDown, ChevronRight, CircuitBoard, ExternalLink, FileText, GitBranch, GitCompare,
-  History, Layers, LogOut, Moon, RotateCw, Search, Sun, Tag, TriangleAlert,
+  History, Layers, LogOut, Moon, Plus, RotateCw, Search, Sun, Tag, Trash2, TriangleAlert, Upload,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AddProject } from "./AddProject";
 import { SystemPage, SystemsPage } from "./Systems";
-import { Link, Skeleton, usePath } from "./ui";
+import { Link, primary, quiet, Skeleton, usePath } from "./ui";
 import { usePref } from "../src/prefs";
 import {
   ago, api, compareUrl, openUrl, renderUrl, when, type Kind, type Me, type ProjectDetail, type ProjectSummary,
@@ -92,7 +93,7 @@ export function Portal() {
         {system ? <SystemPage key={system} slug={system} go={go} />
           : path === "/systems" ? <SystemsPage go={go} />
           : project ? <ProjectPage key={project} name={project} go={go} stamp={stamp} />
-          : <ProjectsPage go={go} stamp={stamp} status={status} />}
+          : <ProjectsPage go={go} stamp={stamp} status={status} onAdded={sync} />}
       </main>
 
       <footer className="mx-auto flex max-w-6xl items-center gap-2 px-5 pb-8 text-xs text-zinc-400 sm:px-8 dark:text-zinc-600">
@@ -174,8 +175,11 @@ function Render({ id, className = "" }: { id: number; className?: string }) {
 }
 
 // ------------------------------------------------------------------ projects
-function ProjectsPage({ go, stamp, status }: { go: (to: string) => void; stamp: number; status: Status | null }) {
+function ProjectsPage({ go, stamp, status, onAdded }: {
+  go: (to: string) => void; stamp: number; status: Status | null; onAdded: () => void;
+}) {
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
+  const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const search = useRef<HTMLInputElement>(null);
@@ -205,13 +209,15 @@ function ProjectsPage({ go, stamp, status }: { go: (to: string) => void; stamp: 
             {projects ? `${projects.length} board${projects.length === 1 ? "" : "s"} · ${versions} version${versions === 1 ? "" : "s"}` : " "}
           </p>
         </div>
-        <label className="flex h-9 w-full items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 text-sm shadow-xs focus-within:border-zinc-400 focus-within:ring-2 focus-within:ring-zinc-400/20 sm:w-72 dark:border-zinc-800 dark:bg-zinc-900 dark:focus-within:border-zinc-600">
+        <label className="ml-auto flex h-9 w-full items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 text-sm shadow-xs focus-within:border-zinc-400 focus-within:ring-2 focus-within:ring-zinc-400/20 sm:w-72 dark:border-zinc-800 dark:bg-zinc-900 dark:focus-within:border-zinc-600">
           <Search size={15} className="text-zinc-400" />
           <input ref={search} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a board"
                  className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-zinc-400" />
           <kbd className="rounded border border-zinc-200 px-1.5 font-mono text-[10px] text-zinc-400 dark:border-zinc-700">/</kbd>
         </label>
+        <button className={primary} onClick={() => setAdding(!adding)}><Plus size={15} /> Add project</button>
       </div>
+      {adding && <AddProject go={go} onClose={() => setAdding(false)} onAdded={onAdded} />}
 
       {status && status.errors.length > 0 && (
         <div className="mt-6 flex gap-3 rounded-xl border border-amber-300/60 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
@@ -255,7 +261,7 @@ function ProjectsPage({ go, stamp, status }: { go: (to: string) => void; stamp: 
           <Layers size={28} className="mx-auto text-zinc-400" />
           <p className="mt-3 font-medium">No atlases yet</p>
           <p className="mx-auto mt-1 max-w-sm text-sm text-zinc-500">
-            They appear here as soon as the server finds a release with a viewer file, or a viewer built by CI.
+            They appear here as soon as the server finds a release with a viewer file, or a viewer built by CI. Or add one: <b className="font-medium">Add project</b> watches a GitHub repository or takes an uploaded atlas.
           </p>
         </div>
       )}
@@ -273,10 +279,19 @@ function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => vo
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
+  const [uploading, setUploading] = useState(false);
+  const [bump, setBump] = useState(0);
 
   useEffect(() => {
     api.project(name).then(setDetail, (e) => setError(String(e)));
-  }, [name, stamp]);
+  }, [name, stamp, bump]);
+
+  const remove = async (v: Version) => {
+    if (!confirm(`Remove the uploaded version "${v.label}"? Its file is deleted from the server.`)) return;
+    await api.removeVersion(v.id);
+    if ((detail?.versions.length ?? 0) <= 1) go("/");
+    else setBump((n) => n + 1);
+  };
 
   const versions = detail?.versions ?? [];
   const shown = useMemo(() => versions.filter((v) => filter === "all" || v.kind === filter), [versions, filter]);
@@ -303,13 +318,27 @@ function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => vo
         </div>
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-2xl font-semibold tracking-tight">{detail.title}</h1>
-          <p className="mt-1 truncate font-mono text-xs text-zinc-500">{detail.project}</p>
+          <p className="mt-1 flex items-center gap-2 truncate text-xs text-zinc-500">
+            <span className="font-mono">{detail.project}</span>
+            {detail.watched && (
+              <a href={`https://github.com/${detail.watched.repo}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:text-zinc-900 dark:hover:text-zinc-100"
+                 title={detail.watched.fixed ? "Watched (server settings)" : `Watched, added ${detail.watched.by ? `by ${detail.watched.by} ` : ""}${ago(detail.watched.added)}`}>
+                <GitBranch size={12} /> on GitHub
+              </a>
+            )}
+          </p>
         </div>
+        <button className={quiet} onClick={() => setUploading(!uploading)} title="Upload an atlas file as a new version"><Upload size={14} /> Upload version</button>
         <a href={openUrl(latest.id)}
            className="inline-flex h-9 items-center gap-2 rounded-lg bg-zinc-900 px-4 text-sm font-medium text-white shadow-sm transition hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200">
           Open latest <ExternalLink size={14} />
         </a>
       </div>
+
+      {uploading && <AddProject go={go} project={detail.project} onClose={() => setUploading(false)} onAdded={() => {
+        setUploading(false);
+        setBump((n) => n + 1);
+      }} />}
 
       {versions.length > 1 && <CompareBar versions={versions} />}
 
@@ -344,6 +373,12 @@ function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => vo
                        className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100">
                       <GitCompare size={14} /> Changes since {older.kind === "commit" ? older.sha.slice(0, 7) || older.label : older.label}
                     </a>
+                  )}
+                  {v.uploaded && (
+                    <button title="Remove this uploaded version" onClick={() => remove(v)}
+                            className="grid size-8 place-items-center rounded-lg text-zinc-400 opacity-0 transition group-hover:opacity-100 hover:bg-zinc-100 hover:text-red-600 focus:opacity-100 dark:hover:bg-zinc-800">
+                      <Trash2 size={14} />
+                    </button>
                   )}
                   <a href={openUrl(v.id)}
                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium shadow-xs transition hover:border-zinc-300 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:border-zinc-600">

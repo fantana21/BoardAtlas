@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import html
 import json
 import os
+import re
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -21,7 +23,7 @@ from boardatlas.compare import compare, page_data, with_data
 from boardatlas.system import leaf, suggest
 
 from .config import Settings
-from .sources import Poller
+from .sources import Poller, repo_name
 from .store import Store, Version
 from .systems import Systems
 
@@ -58,8 +60,17 @@ PORTAL = Path(__file__).resolve().parent / "static" / "portal.html"
 
 
 def version_json(v: Version) -> dict:
-    return {k: getattr(v, k) for k in ("id", "project", "label", "kind", "ref", "sha", "created", "title", "atlas",
-                                       "size")}
+    return {**{k: getattr(v, k) for k in ("id", "project", "label", "kind", "ref", "sha", "created", "title", "atlas",
+                                          "size")}, "uploaded": v.source.startswith("upload:")}
+
+
+PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,79}(/[A-Za-z0-9._ -]{1,80}){0,2}")
+MAX_UPLOAD = 300 * 1024 * 1024
+# a compare page opens with its list of changes showing (the atlas's own viewer has it behind a
+# header button, closed); works with every viewer that has the list (0.1.4 on)
+OPEN_CHANGES = ("<script>(function(){var n=0,t=setInterval(function(){"
+                "var b=document.querySelector('button[title^=\"Changes since\"]');"
+                "if(b||++n>150){clearInterval(t);if(b)b.click();}},100);})();</script>")
 
 
 def render_png(page_text: str) -> bytes | None:
@@ -189,11 +200,81 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         if not versions:
             raise HTTPException(404, "No such project")
         return {"project": project, "title": versions[0].title or project,
-                "versions": [version_json(v) for v in versions]}
+                "versions": [version_json(v) for v in versions], "watched": poller.repos.find(project)}
 
     @app.get("/api/status")
     def api_status():
-        return {**poller.last, "sources": len(s.repos) + (1 if s.folder else 0)}
+        return {**poller.last, "sources": len(poller.repos.names()) + (1 if s.folder else 0)}
+
+    # ------------------------------------------------------------- adding projects on the page
+    @app.get("/api/sources")
+    def api_sources():
+        return {"github": poller.gh is not None, "branches": s.branches, "suffix": s.asset_suffix,
+                "artifact": s.artifact, "folder": bool(s.folder), "repos": poller.repos.all()}
+
+    @app.post("/api/sources")
+    async def api_watch(request: Request):
+        """Watch a GitHub repository: its releases' viewer files and its CI-built viewers."""
+        body = await request.json()
+        name = repo_name(str(body.get("repo", "")) if isinstance(body, dict) else "")
+        if not name:
+            raise HTTPException(422, "Give the repository as owner/name or its GitHub address")
+        if poller.gh is None:
+            raise HTTPException(409, "This server has no GitHub token (GITHUB_TOKEN), so it cannot read repositories")
+        if poller.repos.find(name):
+            raise HTTPException(409, f"{name} is watched already")
+        try:
+            full = poller.gh.repo(name)
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"GitHub did not answer: {e}")
+        if not full:
+            raise HTTPException(422, f"The server cannot see {name}: check the name, and that its token may read it")
+        try:
+            entry = poller.repos.add(full, user(request) or "")
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+        poller.poke()
+        return entry
+
+    @app.delete("/api/sources/{repo:path}")
+    def api_unwatch(repo: str):
+        """Stop watching a repository added on the page; the versions already fetched stay."""
+        entry = poller.repos.find(repo)
+        if entry is None:
+            raise HTTPException(404, "Not watched")
+        if entry["fixed"]:
+            raise HTTPException(409, "This repository is in the server's settings (BOARDATLAS_REPOS)")
+        poller.repos.remove(entry["repo"])
+        return {"ok": True}
+
+    @app.post("/api/upload")
+    async def api_upload(request: Request, project: str, label: str = ""):
+        """An atlas file uploaded on the page, as a version of a project (a new one or not)."""
+        project, label = project.strip().strip("/"), label.strip()[:80]
+        if not PROJECT.fullmatch(project):
+            raise HTTPException(422, "A project name is letters, digits, . _ - and spaces, at most three parts with /")
+        if int(request.headers.get("content-length") or 0) > MAX_UPLOAD:
+            raise HTTPException(413, "The file is larger than 300 MB")
+        body = await request.body()
+        source = "upload:" + hashlib.sha256(body).hexdigest()[:24]
+        if store.has(source):
+            raise HTTPException(409, "This file is here already")
+        try:
+            v = store.add(project, label or "upload", "file", label or "upload", "", "", source, body)
+        except ValueError:
+            raise HTTPException(422, "This is not a BoardAtlas page (a viewer HTML file made by boardatlas)")
+        return version_json(v)
+
+    @app.delete("/api/versions/{vid}")
+    def api_version_delete(vid: int):
+        """Remove an uploaded version (versions from GitHub or the folder would come back)."""
+        v = store.get(vid)
+        if v is None:
+            raise HTTPException(404, "No such version")
+        if not v.source.startswith("upload:"):
+            raise HTTPException(409, "Only uploaded versions can be removed here")
+        store.remove(vid)
+        return {"ok": True}
 
     @app.post("/api/refresh")
     def api_refresh():
@@ -207,11 +288,18 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         except KeyError:
             raise HTTPException(404, "No such system")
 
-    def _joined(slug: str):
+    def _joined(slug: str, at: str = ""):
+        """The system's boards joined; at="BOARD=label,..." reads some boards at other versions."""
         try:
-            return systems.joined(_system(slug))
+            wanted = dict(x.split("=", 1) for x in at.split(",") if "=" in x)
+            return systems.joined(systems.at(_system(slug), wanted))
         except ValueError as e:
             raise HTTPException(409, str(e))
+
+    def big_parts(board) -> list:
+        """The parts with the most pins (chips, sensors, connectors), to map pins between."""
+        parts = sorted(((ref, len(set(board.pads(ref))), board.value(ref)) for ref in board.fps), key=lambda p: (-p[1], p[0]))
+        return [list(p) for p in parts[:40] if p[1] >= 5]
 
     def system_json(slug: str) -> dict:
         system = _system(slug)
@@ -220,7 +308,8 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             name: {"project": b["project"], "version": b.get("version") or "latest",
                    "resolved": version_json(versions[name]) if versions.get(name) else None,
                    "connectors": [[ref, n, boards[name].value(ref)] for ref, n in boards[name].connectors()]
-                   if name in boards else []}
+                   if name in boards else [],
+                   "parts": big_parts(boards[name]) if name in boards else []}
             for name, b in system.boards.items()}}
 
     @app.get("/api/systems")
@@ -267,18 +356,28 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         return joined.check()
 
     @app.get("/api/systems/{slug}/trace")
-    def api_system_trace(slug: str, start: str):
-        joined, versions = _joined(slug)
+    def api_system_trace(slug: str, start: str, at: str = ""):
+        joined, versions = _joined(slug, at)
         try:
             result = joined.trace(start)
         except ValueError as e:
             raise HTTPException(404, str(e))
         return {**result, "versions": {n: v.id for n, v in versions.items() if v}}
 
+    @app.get("/api/systems/{slug}/map")
+    def api_system_map(slug: str, source: str, target: str, at: str = ""):
+        """Every pin of one part and where it lands on another, e.g. a sensor's pins on an FPGA."""
+        joined, versions = _joined(slug, at)
+        try:
+            table = joined.pin_table(source, target)
+        except ValueError as e:
+            raise HTTPException(404, str(e))
+        return {**table, "versions": {n: version_json(v) for n, v in versions.items() if v}}
+
     @app.get("/api/systems/{slug}/find")
-    def api_system_find(slug: str, q: str = ""):
+    def api_system_find(slug: str, q: str = "", at: str = ""):
         """Pins and nets to start a trace from, for the search box."""
-        joined, _ = _joined(slug)
+        joined, _ = _joined(slug, at)
         q = q.strip()
         if len(q) < 2:
             return []
@@ -311,11 +410,12 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             cached.write_bytes(png)
         return FileResponse(cached, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
-    def back_link(p: str, project: str, note: str = "") -> str:
+    def back_link(p: str, project: str, note: str = "", extra: str = "") -> str:
         # in the middle of the atlas's footer bar, over its usage hint, not over the views or panels
         bar = (f'<a href="/p/{esc(project)}" style="position:fixed;left:50%;transform:translateX(-50%);bottom:3px;'
                'z-index:9999;background:#18181b;color:#f4f4f5;border:1px solid #3f3f46;font:500 11px/1.7 system-ui;'
-               f'padding:0 10px;border-radius:999px;text-decoration:none;white-space:nowrap">← All versions{esc(note)}</a>')
+               f'padding:0 10px;border-radius:999px;text-decoration:none;white-space:nowrap">← All versions{esc(note)}</a>'
+               + extra)
         cut = p.rfind("</body>")
         return p[:cut] + bar + p[cut:] if cut >= 0 else p + bar
 
@@ -343,7 +443,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             new["changes"] = changes
             cached.write_text(with_data(new_page, new), encoding="utf-8")
         return HTMLResponse(back_link(cached.read_text(encoding="utf-8"), vb.project,
-                                      f" · {vb.label} since {va.label}"))
+                                      f" · {vb.label} since {va.label}", OPEN_CHANGES))
 
     @app.get("/api/versions")
     def api_versions():

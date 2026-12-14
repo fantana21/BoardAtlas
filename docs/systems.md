@@ -44,11 +44,17 @@ BoardAtlas suggests its contents.
 boardatlas-system stack.json suggest           # connectors that look mated
 boardatlas-system stack.json trace SENSOR:U1.A7   # a pin, or SENSOR:NET_NAME
 boardatlas-system stack.json check             # exit code 1 if a pin is worth a look
+boardatlas-system stack.json map SENSOR:U1 MAIN:U5   # every sensor pin and where it lands on U5
 ```
 
 `trace` prints the nets a pin or net reaches, as a tree: each net with its pins, under the net
 it was reached from, with the connector pins or the part in between. `--json` gives the same as
 data for scripts.
+
+**Map** lists every pin of one part and the pins of another part it reaches, across the boards:
+for example each sensor pin and the FPGA ball it ends on, with the net on both ends and the way
+between (connector pins, series parts). By default it shows the pins that get there; `--all`
+also lists supplies, pins that end elsewhere and unconnected pins, and `--csv` writes a table.
 
 **Suggest** pairs connectors on different boards with the same number of pins whose signal
 names agree pin by pin, straight through or turned around. Names may differ between boards
@@ -67,8 +73,12 @@ and the shorter one's words are all in the longer one. Supplies and grounds do n
 The server's **Systems** page does the same in the browser: create a system from projects,
 let it suggest the connections, change the pin mapping, and trace from a search box that finds
 pins and nets on every board. Each net and pin in a trace links into that board's atlas. The
-checks are listed under the connections. Export and import the system as the same JSON file,
+**Pin map** view shows the map above as a table you can filter and download; **Compare with**
+reads one board at another version (e.g. an older sensor board) and marks the pins that land
+differently. The checks are listed under the connections. Export and import the system as the same JSON file,
 for review or to keep it in a repository.
 
 The JSON API, for scripts: `GET /api/systems/<name>/trace?start=BOARD:PIN`, `.../check`,
-`.../suggest`, and `GET`/`PUT /api/systems/<name>` for the file.
+`.../map?source=BOARD:REF&target=BOARD:REF`, `.../suggest`, and `GET`/`PUT /api/systems/<name>`
+for the file. `trace`, `map` and `find` take `at=BOARD=label,...` to read boards at other
+versions.

@@ -26,7 +26,7 @@ import argparse
 import json
 import re
 import sys
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -274,6 +274,73 @@ class Joined:
         return {"start": {"board": board, "net": self.boards[board].nets[net], "pin": pin}, "nets": nets,
                 "boards": sorted({n["board"] for n in nets})}
 
+    def _reach(self, start: tuple[str, int], targets: dict[tuple[str, int], list[str]]) -> dict:
+        """From one net: the target pads it reaches, the shortest way to the first one, and
+        whether the way is a supply (a supply's name, or a net with very many pins)."""
+        came = {start: None}
+        queue, found, pins = deque([start]), [], 0
+        while queue:
+            node = queue.popleft()
+            pins += len(self.boards[node[0]].pins_of.get(node[1], []))
+            if node in targets:
+                found.append(node)
+            for other, via in self.links.get(node, []):
+                if other not in came:
+                    came[other] = (node, via)
+                    queue.append(other)
+        route, hops = [], []
+        if found:
+            node = found[0]
+            while node is not None:
+                route.append({"board": node[0], "net": self.boards[node[0]].nets[node[1]]})
+                step = came[node]
+                if step:
+                    v = step[1]
+                    hops.append(f"{v['from']['board']} {v['from']['ref']}.{v['from']['pad']} ⇄ {v['to']['board']} "
+                                f"{v['to']['ref']}.{v['to']['pad']}" if v["kind"] == "connector" else f"{v['board']} {v['ref']}")
+                node = step[0] if step else None
+            route.reverse()
+            hops.reverse()
+        supply = pins > 64 or any(is_power(self.boards[b].nets[n]) for b, n in came)
+        return {"to": sorted((p for node in found for p in targets[node]), key=_natural),
+                "to_net": self.boards[found[0][0]].nets[found[0][1]] if found else None,
+                "route": route, "hops": hops, "supply": supply}
+
+    def pin_table(self, source: str, target: str) -> dict:
+        """Every pin of one part and where it lands on another part, across the boards
+        (e.g. a sensor's pins on an FPGA): BOARD:REFERENCE for both."""
+        ends = []
+        for spec in (source, target):
+            if ":" not in spec:
+                raise ValueError(f"{spec!r}: name a part as BOARD:REFERENCE")
+            name, ref = spec.split(":", 1)
+            if name not in self.boards or ref not in self.boards[name].fps:
+                raise ValueError(f"{spec}: no such part")
+            ends.append((name, ref))
+        (sb, sref), (tb, tref) = ends
+        board, tboard = self.boards[sb], self.boards[tb]
+        targets: dict[tuple[str, int], list[str]] = defaultdict(list)
+        for pad in tboard.pads(tref):
+            net = tboard.net_of.get((tref, pad))
+            if net is not None:
+                targets[(tb, net)].append(pad)
+        rows, seen = [], {}
+        for pad in sorted(dict.fromkeys(board.pads(sref)), key=_natural):
+            net = board.net_of.get((sref, pad))
+            if net is None:
+                rows.append({"pin": pad, "net": None, "kind": "unconnected", "to": [], "to_net": None, "route": [], "hops": []})
+                continue
+            node = (sb, net)
+            if node not in seen:
+                seen[node] = self._reach(node, targets)
+            r = seen[node]
+            kind = "supply" if r["supply"] else "signal" if r["to"] else "elsewhere"
+            rows.append({"pin": pad, "net": board.nets[net], "kind": kind, "to": r["to"], "to_net": r["to_net"],
+                         "route": r["route"], "hops": r["hops"]})
+        counts = Counter(r["kind"] for r in rows)
+        return {"source": {"board": sb, "ref": sref, "value": board.value(sref)},
+                "target": {"board": tb, "ref": tref, "value": tboard.value(tref)}, "rows": rows, "counts": dict(counts)}
+
     def check(self) -> list[dict]:
         """Pins of the connections worth a look: connected on one side only, a differential pair
         whose halves cross over, power meeting a signal."""
@@ -417,6 +484,11 @@ def main() -> None:
     tr.add_argument("--json", action="store_true")
     ck = sub.add_parser("check", help="pins of the connections worth a look (exit code 1 if any)")
     ck.add_argument("--json", action="store_true")
+    mp = sub.add_parser("map", help="every pin of one part and where it lands on another (e.g. a sensor on an FPGA)")
+    mp.add_argument("source", help="BOARD:REFERENCE, e.g. SENSOR:U1")
+    mp.add_argument("target", help="BOARD:REFERENCE, e.g. MAIN:U5")
+    mp.add_argument("--all", action="store_true", help="also supplies and pins that end elsewhere")
+    mp.add_argument("--csv", action="store_true", help="as CSV")
     sg = sub.add_parser("suggest", help="connectors that look mated, not yet in the file")
     sg.add_argument("--json", action="store_true")
     args = ap.parse_args()
@@ -434,6 +506,25 @@ def main() -> None:
             print(f"{s['a']:>14} ↔ {s['b']:<14} {s['pins']:8} {s['score']:.0%} of {s['compared']} signal pins agree")
         return
     joined = Joined(system, boards)
+    if args.cmd == "map":
+        try:
+            table = joined.pin_table(args.source, args.target)
+        except ValueError as e:
+            sys.exit(str(e))
+        rows = [r for r in table["rows"] if args.all or r["kind"] == "signal"]
+        if args.csv:
+            import csv
+            w = csv.writer(sys.stdout)
+            w.writerow([f"{args.source} pin", "net", f"{args.target} pins", "net there", "via", "kind"])
+            for r in rows:
+                w.writerow([r["pin"], r["net"] or "", " ".join(r["to"]), r["to_net"] or "", " | ".join(r["hops"]), r["kind"]])
+            return
+        for r in rows:
+            print(f"{r['pin']:>6}  {r['net'] or '-':<28} → {' '.join(r['to']) or '-':<12} {r['to_net'] or '':<28} {r['kind']}")
+        c = table["counts"]
+        print(f"{c.get('signal', 0)} pins reach {args.target}; {c.get('supply', 0)} supply, {c.get('elsewhere', 0)} end "
+              f"elsewhere, {c.get('unconnected', 0)} unconnected" + ("" if args.all else " (--all lists them)"))
+        return
     if args.cmd == "trace":
         try:
             t = joined.trace(args.start)

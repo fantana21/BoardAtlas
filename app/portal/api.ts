@@ -13,6 +13,7 @@ export interface Version {
   title: string;
   atlas: string;
   size: number;
+  uploaded: boolean; // uploaded on the page (so it can be removed there)
 }
 
 export interface ProjectSummary {
@@ -23,10 +24,27 @@ export interface ProjectSummary {
   release: Version | null;
 }
 
+export interface Watched {
+  repo: string;
+  by: string; // who added it on the page
+  added: string;
+  fixed: boolean; // in the server's settings, not added on the page
+}
+
 export interface ProjectDetail {
   project: string;
   title: string;
   versions: Version[]; // newest first
+  watched: Watched | null; // the GitHub repository it comes from, if the server watches one
+}
+
+export interface Sources {
+  github: boolean; // the server has a token, so repositories can be added
+  branches: string[];
+  suffix: string;
+  artifact: string;
+  folder: boolean;
+  repos: Watched[];
 }
 
 export interface Status {
@@ -66,6 +84,14 @@ export const api = {
   project: (name: string) => call<ProjectDetail>(`/api/projects/${name}`),
   status: () => call<Status>("/api/status"),
   refresh: () => call<{ ok: boolean }>("/api/refresh", { method: "POST" }),
+  sources: () => call<Sources>("/api/sources"),
+  watch: (repo: string) => call<Watched>("/api/sources", json("POST", { repo })),
+  unwatch: (repo: string) => call<{ ok: boolean }>(`/api/sources/${repo}`, { method: "DELETE" }),
+  upload: (project: string, label: string, file: File) =>
+    call<Version>(`/api/upload?${new URLSearchParams({ project, label })}`, {
+      method: "POST", body: file, headers: { "Content-Type": "text/html" },
+    }),
+  removeVersion: (id: number) => call<{ ok: boolean }>(`/api/versions/${id}`, { method: "DELETE" }),
 };
 
 export const renderUrl = (id: number) => `/api/render/${id}`;
@@ -105,7 +131,11 @@ export interface SystemDefinition {
 export interface SystemInfo {
   slug: string;
   definition: SystemDefinition;
-  boards: Record<string, { project: string; version: string; resolved: Version | null; connectors: [string, number, string][] }>;
+  boards: Record<string, {
+    project: string; version: string; resolved: Version | null;
+    connectors: [string, number, string][]; // reference, pins, value
+    parts: [string, number, string][]; // the parts with the most pins
+  }>;
 }
 
 export interface SystemSummary {
@@ -168,6 +198,24 @@ export interface Found {
   net?: string;
 }
 
+export interface PinRow {
+  pin: string;
+  net: string | null;
+  kind: "signal" | "supply" | "elsewhere" | "unconnected";
+  to: string[];
+  to_net: string | null;
+  route: { board: string; net: string }[];
+  hops: string[];
+}
+
+export interface PinTable {
+  source: { board: string; ref: string; value: string };
+  target: { board: string; ref: string; value: string };
+  rows: PinRow[];
+  counts: Partial<Record<PinRow["kind"], number>>;
+  versions: Record<string, Version>;
+}
+
 const json = (method: string, body: unknown): RequestInit => ({
   method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 });
@@ -182,6 +230,11 @@ export const systemsApi = {
   check: (slug: string) => call<Issue[]>(`/api/systems/${slug}/check`),
   trace: (slug: string, start: string) => call<Trace>(`/api/systems/${slug}/trace?start=${encodeURIComponent(start)}`),
   find: (slug: string, q: string) => call<Found[]>(`/api/systems/${slug}/find?q=${encodeURIComponent(q)}`),
+  /** at: some boards at other versions, e.g. {SENSOR: "v2"} */
+  map: (slug: string, source: string, target: string, at: Record<string, string> = {}) =>
+    call<PinTable>(`/api/systems/${slug}/map?` + new URLSearchParams({
+      source, target, at: Object.entries(at).map(([b, v]) => `${b}=${v}`).join(","),
+    })),
 };
 
 /** "1, 2, 3, 7, G1" -> "1–3, 7, G1" */

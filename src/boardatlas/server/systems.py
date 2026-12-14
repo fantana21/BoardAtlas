@@ -87,6 +87,17 @@ class Systems:
                 self._boards.popitem(last=False)
         return b
 
+    @staticmethod
+    def at(system: System, at: dict[str, str] | None) -> System:
+        """The system with some boards at other versions (e.g. {"SENSOR": "v2"}), for comparing."""
+        if not at:
+            return system
+        unknown = [n for n in at if n not in system.boards]
+        if unknown:
+            raise ValueError("no board " + ", ".join(unknown))
+        boards = {n: {**b, "version": at.get(n) or b.get("version") or "latest"} for n, b in system.boards.items()}
+        return System(system.name, boards, system.connections, system.through)
+
     def resolve(self, system: System) -> tuple[dict[str, Board], dict[str, Version | None]]:
         versions = {name: self.version_of(b) for name, b in system.boards.items()}
         boards = {name: self.board(name, v) for name, v in versions.items() if v is not None}
