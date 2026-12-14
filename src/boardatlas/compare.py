@@ -32,10 +32,17 @@ def _auto_name(name: str) -> bool:
     return leaf.startswith(("Net-(", "unconnected-(")) or re.fullmatch(r"Net[A-Za-z]+\d+_\w+", leaf) is not None
 
 
-def _pads(data: dict) -> dict[str, str]:
-    """Pad ("REF.number") -> board net name, for connected pads."""
+def _pads(data: dict, refs: set[str]) -> dict[str, str]:
+    """Pad ("REF.number") -> board net name, for the connected pads of these parts."""
     nets = data["board"]["nets"]
-    return {f"{fp['ref']}.{p[1]}": nets[p[0]] for fp in data["board"]["footprints"] for p in fp["pads"] if p[0] >= 0}
+    return {f"{fp['ref']}.{p[1]}": nets[p[0]] for fp in data["board"]["footprints"] if fp["ref"] in refs
+            for p in fp["pads"] if p[0] >= 0}
+
+
+def _unnamed(footprints: list) -> set[str]:
+    """References that do not name one footprint: empty or "?" (logos, test pads), or used twice."""
+    seen = Counter(f["ref"] for f in footprints)
+    return {r for r, n in seen.items() if n > 1 or r in ("", "?")}
 
 
 def _length(data: dict, name: str, index: dict[str, int]) -> float | None:
@@ -45,7 +52,9 @@ def _length(data: dict, name: str, index: dict[str, int]) -> float | None:
 
 def compare(old: dict, new: dict) -> dict:
     """The changes from `old` to `new` (both as read_atlas gives them)."""
-    po, pn = old["parts"], new["parts"]
+    unnamed = _unnamed(old["board"]["footprints"]) | _unnamed(new["board"]["footprints"])
+    po = {r: p for r, p in old["parts"].items() if r not in unnamed}
+    pn = {r: p for r, p in new["parts"].items() if r not in unnamed}
     changed = {}
     for ref in sorted(po.keys() & pn.keys()):
         diff = [[k, po[ref].get(k, ""), pn[ref].get(k, "")] for k in sorted((po[ref].keys() | pn[ref].keys()) - {"side"})
@@ -53,10 +62,10 @@ def compare(old: dict, new: dict) -> dict:
         if diff:
             changed[ref] = diff
 
-    fo = {f["ref"]: f for f in old["board"]["footprints"]}
+    fo = {f["ref"]: f for f in old["board"]["footprints"] if f["ref"] not in unnamed}
     moved = []
     for f in new["board"]["footprints"]:
-        o = fo.get(f["ref"])
+        o = fo.get(f["ref"]) if f["ref"] not in unnamed else None
         if not o:
             continue
         what = []
@@ -71,11 +80,18 @@ def compare(old: dict, new: dict) -> dict:
         if what:
             moved.append([f["ref"], ", ".join(what)])
 
+    # footprints without a reference of their own: the same places, in any order, or not
+    def spots(data: dict) -> Counter:
+        return Counter((f["side"], round(f["x"], 2), round(f["y"], 2), round(f["rot"] % 360, 1))
+                       for f in data["board"]["footprints"] if f["ref"] in unnamed)
+    so, sn = spots(old), spots(new)
+    if so != sn:
+        moved.append(["(no reference)", f"{max(sum((sn - so).values()), sum((so - sn).values()))} placed differently"])
+
     # connections: each new net against the old net most of its pads were on; the pads of parts
-    # added or removed are left out (the parts are listed)
+    # added or removed, or without a reference of their own, are left out (the parts are listed)
     kept = po.keys() & pn.keys()
-    old_pad = {p: n for p, n in _pads(old).items() if p.rsplit(".", 1)[0] in kept}
-    new_pad = {p: n for p, n in _pads(new).items() if p.rsplit(".", 1)[0] in kept}
+    old_pad, new_pad = _pads(old, kept), _pads(new, kept)
     old_sets: dict[str, set] = {}
     for p, n in old_pad.items():
         old_sets.setdefault(n, set()).add(p)
