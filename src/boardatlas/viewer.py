@@ -957,6 +957,11 @@ def populated_board(pcb: Path, tmp: Path, standins: list | None = None) -> tuple
     pieces, last, added = [], 0, 0
     libs = model_dirs()
     text = OLD_ALIAS.sub(r'(model "${\1}/', text)
+    # the copy is elsewhere, so the project's own models are named by their full path (KiCad
+    # reads ${KIPRJMOD} and relative paths from where the board file is)
+    project = pcb.parent.resolve().as_posix()
+    text = text.replace('(model "${KIPRJMOD}/', f'(model "{project}/')
+    text = re.sub(r'\(model "(?![A-Za-z]:[/\\]|[/\\]|\$\{|kicad-embed://|:)([^"]+)"', lambda m: f'(model "{project}/{m.group(1)}"', text)
     for path in sorted(set(re.findall(r'\(model "([^"]+\.wrl)"', text, re.I))):  # VRML named, only STEP there
         if not model_found(path, pcb, libs, exact=True) and model_found(path[:-4] + ".step", pcb, libs, exact=True):
             text = text.replace(f'(model "{path}"', f'(model "{path[:-4]}.step"')

@@ -129,3 +129,24 @@ def test_stand_ins_only_for_placed_parts(tmp_path, monkeypatch):
     ref, x, y, length, width, height, angle, side, colour = standins[0]
     assert (x, y, angle, side) == (10, 20, 90, "F") and length > width and colour.startswith("#")
     assert out.read_text(encoding="utf-8").count("(model ") == 1
+
+
+def test_the_projects_own_models_stay_found_in_the_copy(tmp_path, monkeypatch):
+    """The stand-in copy is made elsewhere: models named from the project's folder still load."""
+    monkeypatch.setattr(viewer, "model_dirs", lambda: [])
+    project = tmp_path / "project"
+    (project / "models").mkdir(parents=True)
+    (project / "models" / "switch.step").write_text("ISO-10303-21;", encoding="utf-8")
+    pad = '(pad "1" smd rect (at {x} 0) (size 0.8 0.9) (layers "F.Cu"))'
+    board = "(kicad_pcb\n" + "".join(
+        f'\t(footprint "Lib:{name}" (layer "F.Cu") (at 10 20) (attr smd)\n\t\t(property "Reference" "{ref}")\n'
+        f'\t\t{pad.format(x=-1)} {pad.format(x=1)}\n\t\t(model "{model}")\n\t)\n'
+        for ref, name, model in [("SW1", "SW_DIP", "${KIPRJMOD}/models/switch.step"), ("SW2", "SW_DIP", "models/switch.step")]) + ")\n"
+    pcb = project / "b.kicad_pcb"
+    pcb.write_text(board, encoding="utf-8")
+    copy_dir = tmp_path / "elsewhere"
+    copy_dir.mkdir()
+    out, added = viewer.populated_board(pcb, copy_dir)
+    text = out.read_text(encoding="utf-8")
+    assert added == 0 and "${KIPRJMOD}" not in text
+    assert text.count(f'(model "{project.resolve().as_posix()}/models/switch.step")') == 2
