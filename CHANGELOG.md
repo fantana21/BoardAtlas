@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.7
+
+- **Lasting links:** a version opens at `/p/<project>/v/<label>` (a release's tag, an upload's
+  name) or `/p/<project>/c/<commit>`, the newest release at `/p/<project>/latest`, and two
+  compared at `/p/<project>/compare/<older>...<newer>`: addresses that name what they show and
+  keep working when a release file is built again. The numbered ones still work; a page opened
+  by one shows its lasting address.
+- **The address follows what is shown:** besides the sheet and the selection, in the changes
+  view the sheet or board side and layers, the overlay or one version, and the area; a link
+  opens on all of that.
+- **Picture diff, either version alone:** next to the overlay, a switch shows the older or the
+  newer version alone, at the same place and zoom; Space flips between the two. The frames
+  follow the version shown.
+- **Picture diff, nothing cut in two:** what only moved, or only got another value, is now
+  decided per piece (a label, a text, a symbol) as a whole, so no label is cut off at an edge
+  and no line gets specks. Texts and drawings dragged elsewhere are matched anywhere on the
+  sheet (bare lines and junction dots never, so rewiring shows); net labels put elsewhere also
+  when their other place is off screen. Each version's sheet is drawn once per redraw.
+- **Delete project:** a project added on the page (its repository watched there, or uploaded)
+  can be deleted on its page, with its versions, the atlases generated for it and their logs;
+  nothing on GitHub changes. Projects from the settings or the folder, and boards of a system,
+  stay.
+
 ## 0.2.6
 
 - **Picture diff, parts marked by what happened to them:** added framed green, removed red,
