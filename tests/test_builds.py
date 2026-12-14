@@ -66,8 +66,8 @@ class FakeGitHub:
 
     def __call__(self, r: httpx.Request) -> httpx.Response:
         path = r.url.path
-        if path == "/repos/o/b":
-            return httpx.Response(200, json={"full_name": "o/b"})
+        if path in ("/repos/o/b", "/repos/o/c"):
+            return httpx.Response(200, json={"full_name": path[7:]})
         older = {"c" * 40: "2026-01-15T09:00:00Z"}  # an older commit on main, also tagged v1
         if path in ("/repos/o/b/commits/main", f"/repos/o/b/commits/{self.head}"):
             return httpx.Response(200, json={"sha": self.head, "commit": {"committer": {"date": "2026-02-01T10:00:00Z"}}})
@@ -273,6 +273,22 @@ def test_settings_found_by_itself(server):
     poller.s.convert = 'python3 tools/convert.py "$DESIGN" "$OUT"'  # the server's command, for every board
     info = client.get("/api/repos/o/b/build").json()
     assert (info["missing"], info["use"]["convert"], info["recipe"]["convert"]) == ("", poller.s.convert, "")
+
+
+def test_a_project_added_on_the_page_is_deleted(server):
+    client, poller, fake = server
+    store = poller.store
+    assert client.post("/api/sources", json={"repo": "o/c"}).status_code == 200
+    v = store.add("o/c", "v1", "release", "v1", "c" * 40, "2026-01-20T08:00:00Z", "github:o/c:asset:1:x", tiny_atlas())
+    bid = store.build_add("o/c", "main", "c" * 40, "2026-01-15T09:00:00Z", "k", "failed", "it failed")
+    (poller.builder.dir / f"{bid}.log").write_text("log")
+    client.put("/api/repos/o/c/build", json={"design": "pcb/camera.kicad_pro"})
+    assert client.get("/api/projects/o/b").json()["deletable"] is False  # in the settings
+    assert client.get("/api/projects/o/c").json()["deletable"] is True
+    assert client.delete("/api/projects/o/c").json() == {"ok": True}
+    assert poller.repos.find("o/c") is None and store.versions("o/c") == [] and store.builds("o/c", limit=100) == []
+    assert not (store.dir / v.file).exists() and not (poller.builder.dir / f"{bid}.log").exists()
+    assert "o/c" not in json.loads((store.dir / "builds.json").read_text())
 
 
 def test_failures_are_kept_and_shown(server):

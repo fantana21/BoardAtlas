@@ -203,6 +203,18 @@ def test_add_projects_on_the_page(settings: Settings):
     assert scan_folder(client.app.state.store, settings) == 2  # versions from the folder are not removed here
     assert all(client.delete(f"/api/versions/{v.id}").status_code == 409 for v in client.app.state.store.versions("demo/board"))
 
+    # a project added on the page can be deleted; one from the settings or the folder cannot
+    up = client.post("/api/upload", params={"project": "lab/sensor", "label": "v4"}, content=atlas("v4", {"R1": "1k"})).json()
+    kept = settings.data / client.app.state.store.get(up["id"]).file
+    assert client.get("/api/projects/lab/sensor").json()["deletable"] is True
+    assert client.get("/api/projects/demo/board").json()["deletable"] is False  # its versions come from the folder
+    assert client.delete("/api/projects/demo/board").status_code == 409
+    assert client.delete("/api/projects/fixed/one").status_code == 409  # in the settings
+    assert client.delete("/api/projects/lab/sensor").json() == {"ok": True}
+    assert client.get("/api/projects/lab/sensor").status_code == 404 and not kept.exists()
+    assert client.delete("/api/projects/lab/sensor").status_code == 404
+    assert client.get("/api/log").json()[0]["text"] == "deleted, with 1 version"
+
 
 def test_logs_keep_links_and_codes_out():
     import logging

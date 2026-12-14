@@ -27,7 +27,7 @@ from boardatlas.system import PIN_COLUMNS, connection_pins, footprint_view, leaf
 
 from .config import Settings
 from .builds import DESIGNS, clean_recipe
-from .sources import Poller, repo_name
+from .sources import Poller, plural, repo_name
 from .store import Store, Version, preferred
 from .systems import Systems
 
@@ -206,8 +206,51 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         if not versions and not watched:
             raise HTTPException(404, "No such project")
         name = project if versions else watched["repo"]
+        why = why_kept(name)
         return {"project": name, "title": versions[0].title if versions and versions[0].title else name,
-                "versions": [version_json(v) for v in versions], "watched": watched}
+                "versions": [version_json(v) for v in versions], "watched": watched,
+                "deletable": not why, "why_kept": why}
+
+    def why_kept(project: str) -> str:
+        """Why a project cannot be deleted on the page ("" if it can: added on the page, by watching
+        its repository or uploading, and nothing would bring it back)."""
+        watched = poller.repos.find(project)
+        if watched and watched["fixed"]:
+            return "Its repository is in the server's settings (BOARDATLAS_REPOS)."
+        if any(v.source.startswith("folder:") for v in store.versions(project)):
+            return "Its versions come from the server's folder: they would come back."
+        used = [sy.name or slug for slug, sy in systems.list()
+                if any((b.get("project") or "").lower() == project.lower() for b in sy.boards.values())]
+        if used:
+            return f"It is a board of the system {', '.join(used)}: take it out there first."
+        return ""
+
+    @app.delete("/api/projects/{project:path}")
+    def api_project_delete(project: str, request: Request):
+        """Delete a project added on the page: no longer watched, and its versions, the atlases
+        generated here with their logs, its build settings and its comparisons are deleted from
+        the server (nothing on GitHub changes)."""
+        versions, watched = store.versions(project), poller.repos.find(project)
+        if not versions and not watched:
+            raise HTTPException(404, "No such project")
+        name = versions[0].project if versions else watched["repo"]
+        why = why_kept(name)
+        if why:
+            raise HTTPException(409, why)
+        if store.builds(name, status="running"):
+            raise HTTPException(409, "One of its atlases is being generated: delete it when that has ended")
+        if watched:
+            poller.repos.remove(watched["repo"])
+        for v in versions:
+            store.remove(v.id)
+            for f in [*(s.data / "compared").glob(f"{v.id}-*.html"), *(s.data / "compared").glob(f"*-{v.id}.v*.html"),
+                      *(s.data / "renders").glob(f"{v.id}.png"), *(s.data / "renders").glob(f"{v.id}-B.png")]:
+                f.unlink(missing_ok=True)
+        for bid in store.builds_forget(name):
+            (builder.dir / f"{bid}.log").unlink(missing_ok=True)
+        recipes.forget(name)
+        store.event_add("watch", f"deleted, with {plural(len(versions), 'version', 'versions')}", name, by=user(request) or "")
+        return {"ok": True}
 
     @app.get("/api/status")
     def api_status():

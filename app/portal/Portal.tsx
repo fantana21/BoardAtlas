@@ -1,6 +1,6 @@
 import {
   ArrowLeftRight, ArrowRight, ChevronDown, ChevronRight, CircuitBoard, ExternalLink, FileText, GitBranch, GitCompare,
-  History, Layers, LogOut, Moon, Plus, RotateCw, Search, Sun, Tag, TriangleAlert, Upload,
+  History, Layers, LogOut, Moon, Plus, RotateCw, Search, Sun, Tag, Trash2, TriangleAlert, Upload,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ExploreBanner, PullLog } from "./Activity";
@@ -290,6 +290,21 @@ function ProjectPage({ name, go, stamp, uploads }: { name: string; go: (to: stri
     api.project(name).then(setDetail, (e) => setError(String(e)));
   }, [name, stamp, bump]);
 
+  const deleteProject = async () => {
+    if (!detail) return;
+    const n = detail.versions.length;
+    const what = `${n === 1 ? "version is" : `${n} versions are`} deleted from this server, with the atlases generated here and their logs.`;
+    if (!confirm(`Delete the project ${detail.project}?\n\n` + (detail.watched
+      ? `It is no longer watched, and its ${what} Nothing on GitHub changes; it can be added again.`
+      : `Its ${what} This cannot be undone.`))) return;
+    try {
+      await api.deleteProject(detail.project);
+      go("/");
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const remove = async (v: Version) => {
     if (!confirm(v.built ? `Remove the generated atlas "${v.label}"? It is deleted from the server; the commit is not generated again by itself (Generate still can).`
       : `Remove the uploaded version "${v.label}"? Its file is deleted from the server.`)) return;
@@ -333,6 +348,12 @@ function ProjectPage({ name, go, stamp, uploads }: { name: string; go: (to: stri
             )}
           </p>
         </div>
+        {detail.deletable && (
+          <button className={`${quiet} hover:text-red-600 dark:hover:text-red-400`} onClick={deleteProject}
+                  title="Delete this project from the server: added on the page, it can go again">
+            <Trash2 size={14} /> Delete project
+          </button>
+        )}
         {uploads && <button className={quiet} onClick={() => setUploading(!uploading)} title="Upload an atlas file as a new version"><Upload size={14} /> Upload version</button>}
         {latest && (
           <a href={openUrl(latest.id)}

@@ -39,6 +39,8 @@ export interface ProjectDetail {
   title: string;
   versions: Version[]; // newest first
   watched: Watched | null; // the GitHub repository it comes from, if the server watches one
+  deletable: boolean; // added on the page (watched or uploaded), and nothing would bring it back
+  why_kept: string; // why it cannot be deleted, if so
 }
 
 export interface Sources {
@@ -93,6 +95,7 @@ export const api = {
   sources: () => call<Sources>("/api/sources"),
   watch: (repo: string) => call<Watched>("/api/sources", json("POST", { repo })),
   unwatch: (repo: string) => call<{ ok: boolean }>(`/api/sources/${repo}`, { method: "DELETE" }),
+  deleteProject: (name: string) => call<{ ok: boolean }>(`/api/projects/${name}`, { method: "DELETE" }),
   upload: (project: string, label: string, file: File) =>
     call<Version>(`/api/upload?${new URLSearchParams({ project, label })}`, {
       method: "POST", body: file, headers: { "Content-Type": "text/html" },

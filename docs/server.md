@@ -56,7 +56,10 @@ server checks that its token can read a repository before it watches it; reposit
 the page are kept in the data folder (`repos.json`) and can be removed there again, those from
 the settings cannot. With `BOARDATLAS_UPLOADS=1` (off at first), **Add project → Upload an
 atlas** takes a viewer file as a version of a new or existing project; uploaded versions can be
-removed on the project's page.
+removed on the project's page. A project added on the page (its repository watched there, or
+uploaded) can be deleted on its page, **Delete project**: it is no longer watched, and its
+versions, the atlases generated for it with their logs and its build settings are deleted from
+the server (nothing on GitHub changes). Projects from the settings or the folder stay.
 
 A release is shown at the time it was published on GitHub, not when its viewer file was
 attached. The commit list comes from the server's copy, renewed at each look, so it opens at once.

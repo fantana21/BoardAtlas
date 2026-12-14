@@ -94,6 +94,14 @@ class Recipes:
     def get(self, repo: str) -> dict:
         return {**DEFAULTS, **self._all().get(repo.lower(), {})}
 
+    def forget(self, repo: str) -> None:
+        with self._lock:
+            everything = self._all()
+            if everything.pop(repo.lower(), None) is not None:
+                tmp = self.file.with_suffix(".tmp")
+                tmp.write_text(json.dumps(everything, indent=2), encoding="utf-8")
+                tmp.replace(self.file)
+
     def set(self, repo: str, recipe: object) -> dict:
         clean = clean_recipe(recipe)
         with self._lock:

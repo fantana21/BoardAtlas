@@ -202,6 +202,14 @@ class Store:
             if not self._db.execute("select 1 from versions where file = ?", (row["file"],)).fetchone():
                 (self.dir / row["file"]).unlink(missing_ok=True)
 
+    def builds_forget(self, repo: str) -> list[int]:
+        """Forget a repository's builds (none may be running); returns their ids, for their logs."""
+        with self._lock:
+            ids = [r[0] for r in self._db.execute("select id from builds where repo = ? collate nocase", (repo,)).fetchall()]
+            self._db.execute("delete from builds where repo = ? collate nocase", (repo,))
+            self._db.commit()
+        return ids
+
     # ------------------------------------------------------------ builds (builds.py)
     def _builds(self, sql: str, *args) -> list[dict]:
         with self._lock:
