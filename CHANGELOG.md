@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.8
+
+- **Log tab:** what was pulled, and when moves from under the projects to a tab of its own
+  (`/log`), next to Projects and Systems.
+
 ## 0.2.7
 
 - **Lasting links:** a version opens at `/p/<project>/v/<label>` (a release's tag, an upload's
