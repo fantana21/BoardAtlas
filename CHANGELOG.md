@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.6
+
+- **Picture diff, parts marked by what happened to them:** added framed green, removed red,
+  changed (a value, ...) yellow, moved blue.
+  - A part that only moved on its sheet, or only changed a value, is drawn as it is now, not in
+    red and green; so is a text or label that was only dragged elsewhere (up to 25 mm). A part
+    that took over another one's reference counts as drawn differently and keeps red and green.
+  - A frame names what changed (e.g. `value: 220uF → 47uF`).
+  - When no sheet changed, the arrows step through all of them, the bar says so, and the view
+    opens on the board if that changed.
+  - On the board, moved parts are framed blue (dashed where they were).
+- The server makes its cached comparisons again when its viewer changes.
+- README: what the server does, and how to start it.
+
 ## 0.2.5
 
 - **Generating needs no setting up:** a board without a design in its settings uses its
