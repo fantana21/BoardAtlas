@@ -2,7 +2,8 @@
 
 One offline HTML file per KiCad project: schematic and board side by side, cross-probed,
 with search, BOM and ray-traced renders. Use it as a command-line tool or as a GitHub
-Action.
+Action, and, if you like, collect every version of every board on a
+[server](#server-optional) inside your network.
 
 The file opens in any current browser with no server, no internet connection and no
 KiCad, so it can travel with a release, a review or a production hand-over.
@@ -140,13 +141,35 @@ browser. See [docs/systems.md](docs/systems.md).
 
 ## Server (optional)
 
-Every version of every project's atlas in one place inside your network: open any version,
-compare any two (the changes listed, and the schematic and board of both overlaid as a
-picture diff), sign in with GitHub (members of one organisation). It fetches new versions
-from GitHub release files and CI artifacts itself, so it needs no inbound access; in its
-image with KiCad it can also build them from each new commit, without releases or GitHub
-Actions. Projects can be added (or found in the organisation) on the page. Runs in Docker; the atlas
-files stay exactly as above. Setup in [docs/server.md](docs/server.md).
+Every version of every board's atlas in one place inside your network, in Docker. The atlas
+files stay exactly as above; the server collects them, and can make them itself.
+
+- **Fetches by itself:** release files and CI artifacts of the watched repositories, every few
+  minutes, so it needs no inbound access. One fine-grained token reads the repositories.
+- **Projects** with a log of what was pulled and when: new releases and CI builds, atlases
+  generated on the server, and repositories it could not read.
+- **Releases and commits:** a project's releases, each with the changes since the one before,
+  and every commit of its branch. A commit without an atlas has **Generate**.
+- **Generates on the server** (the image with KiCad): a commit's atlas from its KiCad project,
+  or from an Altium project converted by a command of yours, with no release and no GitHub
+  Actions. Nothing is made unless asked, or switched on per board for each new commit.
+- **Open and compare:** any version on the server's own viewer; two versions compared, with
+  the changes listed (parts, connections, routing, copper pours, drawings) and the schematic
+  and board of both overlaid as a picture diff.
+- **Finds boards:** looks through the organisation's repositories the token can read and lists
+  those with atlases or a design, one click from being watched.
+- **Systems:** several projects' boards joined by their connectors, traced and checked in the
+  browser (above).
+- **Sign in with GitHub:** members of one organisation only. Uploading atlases on the page can
+  be switched on as well.
+
+```sh
+cp server/env.example server/.env   # fill in: repositories, token, sign-in
+docker compose -f server/compose.yaml up -d
+```
+
+It runs the published image `ghcr.io/fantana21/boardatlas-server` (`latest`, or
+`latest-kicad` to generate atlases too). Setup and settings in [docs/server.md](docs/server.md).
 
 ## How it works
 
