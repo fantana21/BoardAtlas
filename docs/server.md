@@ -27,7 +27,8 @@ the GitHub Action write; nothing about how they are made changes.
   older, green only in the newer; parts added framed green, removed red, changed (a value, ...)
   yellow and moved blue. On a sheet, a part that only moved or changed a value is drawn as it is
   now, not in red and green, and so is a text or label that was only dragged elsewhere. ‹ › step
-  through the changed sheets, or through all of them when no sheet changed) and the list: parts, connections, routing (also when only its shape, inner layers or
+  through the changed sheets, or through all of them when no sheet changed. **Overlay**, or
+  either version alone at the same place: Space flips between the two) and the list: parts, connections, routing (also when only its shape, inner layers or
   vias changed), copper pours, and drawings (sheets and board
   layers whose drawing changed, e.g. text, silkscreen, drill sizes). A drawing or a part in the
   list shows it in the picture.

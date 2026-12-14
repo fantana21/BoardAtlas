@@ -340,6 +340,23 @@ export function DiffView({ model, dark, onClose, show, focus }: {
   const old = window.KV_OLD!;
   const d = model.data;
   const [what, setWhat] = useState<"sch" | "pcb">("sch");
+  // both versions overlaid, or one of them alone (flipping between them shows what changed)
+  const [look, setLook] = useState<"both" | "old" | "new">("both");
+  useEffect(() => {
+    const typing = (t: EventTarget | null) => t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement;
+    const down = (e: KeyboardEvent) => {
+      if (e.key !== " " || typing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault(); // not a click of the button that has the focus
+      if (!e.repeat) setLook((l) => (l === "old" ? "new" : "old"));
+    };
+    const up = (e: KeyboardEvent) => e.key === " " && !typing(e.target) && e.preventDefault();
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+    };
+  }, []);
   const [side, setSide] = useState<Side>("F");
   const [layers, setLayers] = useState("cu,silk,edge");
 
@@ -541,17 +558,19 @@ export function DiffView({ model, dark, onClose, show, focus }: {
         }
         return ctx.getImageData(0, 0, W, H).data;
       };
-      const [o, n] = await Promise.all([paint(job.older), paint(job.newer)]);
+      const [o, n] = await Promise.all([look !== "new" ? paint(job.older) : null, look !== "old" ? paint(job.newer) : null]);
       if (!live) return;
-      if (moves.length && job.older && job.newer) await settle(o, n, W, H, view, moves, job.older, job.newer);
-      if (!live) return;
-      if (what === "sch" && job.older && job.newer) rematch(o, n, W, H, view);
+      if (o && n) {
+        if (moves.length && job.older && job.newer) await settle(o, n, W, H, view, moves, job.older, job.newer);
+        if (!live) return;
+        if (what === "sch" && job.older && job.newer) rematch(o, n, W, H, view);
+      }
       const el = canvas.current!;
       el.width = W;
       el.height = H;
       const ctx = el.getContext("2d")!;
       const out = ctx.createImageData(W, H);
-      blend(o, n, out.data, dark);
+      blend(o ?? n!, n ?? o!, out.data, dark); // one version alone: all of it as "in both"
       ctx.putImageData(out, 0, 0);
       setDrawn(view);
       setBusy(false);
@@ -560,7 +579,7 @@ export function DiffView({ model, dark, onClose, show, focus }: {
       live = false;
       clearTimeout(t);
     };
-  }, [view, size, job, dark, mirror, moves, what]);
+  }, [view, size, job, dark, mirror, moves, what, look]);
 
   // panning and zooming move the last picture at once; it is drawn again when they stop
   const drag = useRef<{ x: number; y: number; v: View } | null>(null);
@@ -572,38 +591,48 @@ export function DiffView({ model, dark, onClose, show, focus }: {
 
   // the parts that changed, framed (board: this side; sheets: the newer sheet's symbols)
   const frames = useMemo(() => {
-    const out: { box: Box; tone: string; dashed?: boolean; ref: string }[] = [];
+    // in: where a frame shows (both overlaid, the older alone, the newer alone)
+    type Frame = { box: Box; tone: string; dashed?: boolean; ref: string; in: string };
+    const out: Frame[] = [];
     const yellow = YELLOW.join(","), blue = BLUE.join(",");
+    const push = (f: Omit<Frame, "in">, where = "both new") => out.push({ ...f, in: where });
     const what_ = (ref: string) => (ch?.parts.changed[ref] ?? []).map(([k, a, b]) => `${k}: ${a || "–"} → ${b || "–"}`).join("\n");
     const flip = (b: Box): Box => (mirror ? [-b[2], b[1], -b[0], b[3]] : b);
     if (what === "pcb") {
       for (const f of d.board.footprints) {
         if (f.side !== side) continue;
-        if (added.has(f.ref)) out.push({ box: flip(f.box), tone: LOOK.light.added.join(","), ref: f.ref });
-        else if (changed.has(f.ref)) out.push({ box: flip(f.box), tone: yellow, ref: `${f.ref}\n${what_(f.ref)}` });
-        else if (moved.has(f.ref)) out.push({ box: flip(f.box), tone: blue, ref: `${f.ref}\nmoved` });
+        if (added.has(f.ref)) push({ box: flip(f.box), tone: LOOK.light.added.join(","), ref: f.ref });
+        else if (changed.has(f.ref)) push({ box: flip(f.box), tone: yellow, ref: `${f.ref}\n${what_(f.ref)}` });
+        else if (moved.has(f.ref)) push({ box: flip(f.box), tone: blue, ref: `${f.ref}\nmoved` });
       }
       for (const [ref, s, box] of old.footprints) {
         if (s !== side) continue;
-        if (removed.has(ref)) out.push({ box: flip(box), tone: LOOK.light.gone.join(","), dashed: true, ref });
-        else if (moved.has(ref)) out.push({ box: flip(box), tone: blue, dashed: true, ref: `${ref}\nwas here` });
+        if (removed.has(ref)) push({ box: flip(box), tone: LOOK.light.gone.join(","), dashed: true, ref }, "both old");
+        else if (moved.has(ref)) push({ box: flip(box), tone: blue, dashed: true, ref: `${ref}\nwas here` }, "both old");
+        else if (changed.has(ref)) push({ box: flip(box), tone: yellow, ref: `${ref}\n${what_(ref)}` }, "old");
       }
     } else {
       const n = pick.newer >= 0 ? d.schematic.sheets[pick.newer] : null;
       for (const [k, ref, box] of keyed(n?.symbols ?? [])) {
-        if (added.has(ref)) out.push({ box, tone: LOOK.light.added.join(","), ref });
+        if (added.has(ref)) push({ box, tone: LOOK.light.added.join(","), ref });
         else if (changed.has(ref) || shifted[at].has(k)) {
           const m = shifted[at].get(k);
           const went = m === undefined ? "" : m === "other" ? "drawn differently" : m ? "moved" : "moved from another sheet";
-          out.push({ box, tone: changed.has(ref) || m === "other" ? yellow : blue, ref: [ref, what_(ref), went].filter(Boolean).join("\n") });
+          push({ box, tone: changed.has(ref) || m === "other" ? yellow : blue, ref: [ref, what_(ref), went].filter(Boolean).join("\n") });
         }
       }
-      for (const [ref, x1, y1, x2, y2] of pick.older >= 0 ? old.sheets[pick.older].symbols ?? [] : []) {
-        if (removed.has(ref)) out.push({ box: [x1, y1, x2, y2], tone: LOOK.light.gone.join(","), dashed: true, ref });
+      for (const [k, ref, box] of keyed(pick.older >= 0 ? old.sheets[pick.older].symbols ?? [] : [])) {
+        const m = shifted[at].get(k);
+        if (removed.has(ref)) push({ box, tone: LOOK.light.gone.join(","), dashed: true, ref }, "both old");
+        else if (changed.has(ref) || m === "other") push({ box, tone: yellow, ref: [ref, what_(ref)].filter(Boolean).join("\n") }, "old");
+        else if (m) push({ box, tone: blue, ref: `${ref}\nmoved` }, "old");
       }
     }
-    return out;
-  }, [what, side, mirror, d, old, pick, at, ch, added, changed, moved, removed, shifted]);
+    return out.filter((f) => f.in.split(" ").includes(look));
+  }, [what, side, mirror, d, old, pick, at, ch, added, changed, moved, removed, shifted, look]);
+  const newer = old.newer || d.version || "this version";
+  const alone = look === "old" ? old.label : newer; // the version shown alone
+  const missing = (look === "old" && !job.older) || (look === "new" && !job.newer);
 
   const W = size[0] / dpr, H = size[1] / dpr;
   return (
@@ -659,10 +688,21 @@ export function DiffView({ model, dark, onClose, show, focus }: {
             </select>
           </>
         )}
+        <Segmented<"both" | "old" | "new"> value={look} onChange={setLook} options={[
+          { value: "both", label: "Overlay", title: "Both versions overlaid: what changed in red and green" },
+          { value: "old", label: old.label, title: `${old.label} alone (Space flips between the two)` },
+          { value: "new", label: newer, title: `${newer} alone (Space flips between the two)` },
+        ]} />
         <span className="ml-2 flex items-center gap-3 text-zinc-500">
-          <Legend rgb={dark ? LOOK.dark.same : LOOK.light.same} text="in both" />
-          <Legend rgb={LOOK.light.gone} text={`only in ${old.label}`} />
-          <Legend rgb={LOOK.light.added} text={`only in ${old.newer || d.version || "this version"}`} />
+          {look === "both" ? (
+            <>
+              <Legend rgb={dark ? LOOK.dark.same : LOOK.light.same} text="in both" />
+              <Legend rgb={LOOK.light.gone} text={`only in ${old.label}`} />
+              <Legend rgb={LOOK.light.added} text={`only in ${newer}`} />
+            </>
+          ) : (
+            <span>{alone} alone · <kbd className="rounded border border-zinc-300 px-1 dark:border-zinc-700">Space</kbd> flips</span>
+          )}
           <Legend rgb={YELLOW} text="part changed" frame />
           <Legend rgb={BLUE} text="part moved" frame />
         </span>
@@ -693,6 +733,11 @@ export function DiffView({ model, dark, onClose, show, focus }: {
         <canvas ref={canvas} className="absolute top-0 left-0 origin-top-left" style={{
           width: W, height: H, transform: `translate(${shift.tx}px, ${shift.ty}px) scale(${shift.k})`,
         }} />
+        {look !== "both" && (
+          <span className="pointer-events-none absolute top-3 left-3 z-10 rounded-md bg-zinc-900/85 px-2.5 py-1 text-sm font-semibold text-white shadow dark:bg-zinc-100/90 dark:text-zinc-900">
+            {alone}{missing ? (what === "sch" ? ": not on this sheet" : ": nothing here") : ""}
+          </span>
+        )}
         {view && (
           <svg className="pointer-events-none absolute inset-0" width={W} height={H} viewBox={`${view.x} ${view.y} ${size[0] / view.s} ${size[1] / view.s}`}>
             {frames.map((f, i) => (
