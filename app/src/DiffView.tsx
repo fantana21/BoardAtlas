@@ -1,4 +1,4 @@
-import { Maximize2, Minus, Plus, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Maximize2, Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { gunzipText, type Model } from "./data";
 import { compareUrl, onServer, useServerVersions, VersionSelect } from "./server";
@@ -114,10 +114,23 @@ export function DiffView({ model, dark, onClose, show, focus }: {
   const moved = useMemo(() => new Set((ch?.parts.moved ?? []).map(([r]) => r)), [ch]);
   const removed = useMemo(() => new Set(ch?.parts.removed ?? []), [ch]);
   const marks = (refs: string[]) => refs.filter((r) => added.has(r) || changed.has(r) || moved.has(r)).length;
-  const [sheet, setSheet] = useState(() => {
-    const first = sheets.findIndex((s) => s.newer >= 0 && marks(d.schematic.sheets[s.newer].symbols.map(([r]) => r)) > 0);
-    return Math.max(0, first);
-  });
+  // which sheets changed: their own drawing, or parts on them, or they are in one version only
+  const redrawn = useMemo(() => new Set((ch?.drawings ?? []).filter(([w]) => w[0] === "sheet" && w[1] !== "*").map(([w]) => w[1])), [ch]);
+  const changedSheets = useMemo(() => sheets.map((s) => s.newer < 0 || s.older < 0
+    || redrawn.has(d.schematic.sheets[s.newer].path) || marks(d.schematic.sheets[s.newer].symbols.map(([r]) => r)) > 0),
+  [sheets, redrawn, d]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [onlyChanged, setOnlyChanged] = useState(true);
+  const [sheet, setSheet] = useState(() => Math.max(0, changedSheets.indexOf(true)));
+  const step = (by: 1 | -1) => {
+    for (let i = sheet + by; i >= 0 && i < sheets.length; i += by) {
+      if (!onlyChanged || changedSheets[i]) return setSheet(i);
+    }
+  };
+  const canStep = (by: 1 | -1) => {
+    for (let i = sheet + by; i >= 0 && i < sheets.length; i += by) if (!onlyChanged || changedSheets[i]) return true;
+    return false;
+  };
+  const nChanged = changedSheets.filter(Boolean).length;
 
   // what is drawn: the two images, how they lie (mm), and the area to fit
   const pick = sheets[Math.min(sheet, sheets.length - 1)];
@@ -299,13 +312,26 @@ export function DiffView({ model, dark, onClose, show, focus }: {
         )}
         <Segmented<"sch" | "pcb"> value={what} onChange={setWhat} options={[{ value: "sch", label: "Schematic", title: "Schematic sheets" }, { value: "pcb", label: "Board", title: "Board sides" }]} />
         {what === "sch" ? (
-          <select value={sheet} onChange={(e) => setSheet(Number(e.target.value))}
-                  className="h-7 max-w-72 rounded-md border border-zinc-300 bg-white px-2 dark:border-zinc-700 dark:bg-zinc-900">
-            {sheets.map((s, i) => {
-              const n = s.newer >= 0 ? marks(d.schematic.sheets[s.newer].symbols.map(([r]) => r)) : 0;
-              return <option key={i} value={i}>{s.label}{s.older < 0 ? " (new)" : ""}{n ? ` · ${n} changed part${n === 1 ? "" : "s"}` : ""}</option>;
-            })}
-          </select>
+          <span className="flex items-center gap-1">
+            <button className="rounded p-1 enabled:hover:bg-zinc-200 disabled:opacity-30 dark:enabled:hover:bg-zinc-800" disabled={!canStep(-1)}
+                    title={onlyChanged ? "The changed sheet before" : "The sheet before"} onClick={() => step(-1)}><ChevronLeft size={15} /></button>
+            <select value={sheet} onChange={(e) => setSheet(Number(e.target.value))} title="The sheet shown (● changed)"
+                    className="h-7 max-w-72 rounded-md border border-zinc-300 bg-white px-2 dark:border-zinc-700 dark:bg-zinc-900">
+              {sheets.map((s, i) => {
+                const n = s.newer >= 0 ? marks(d.schematic.sheets[s.newer].symbols.map(([r]) => r)) : 0;
+                return (
+                  <option key={i} value={i}>
+                    {changedSheets[i] ? "● " : "\u2003"}{s.label}{s.older < 0 ? " (new)" : ""}{n ? ` · ${n} changed part${n === 1 ? "" : "s"}` : ""}
+                  </option>
+                );
+              })}
+            </select>
+            <button className="rounded p-1 enabled:hover:bg-zinc-200 disabled:opacity-30 dark:enabled:hover:bg-zinc-800" disabled={!canStep(1)}
+                    title={onlyChanged ? "The next changed sheet" : "The next sheet"} onClick={() => step(1)}><ChevronRight size={15} /></button>
+            <label className="ml-1 flex items-center gap-1 text-zinc-500" title="The arrows step through the changed sheets only">
+              <input type="checkbox" checked={onlyChanged} onChange={(e) => setOnlyChanged(e.target.checked)} /> changed only ({nChanged} of {sheets.length})
+            </label>
+          </span>
         ) : (
           <>
             <Segmented<Side> value={side} onChange={setSide} options={[{ value: "F", label: "Front", title: "Board front" }, { value: "B", label: "Back", title: "Board back (mirrored)" }]} />

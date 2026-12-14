@@ -140,6 +140,14 @@ def _routes(data: dict) -> dict[str, frozenset]:
     return {k: frozenset(v) for k, v in out.items()}
 
 
+def _layers(data: dict, name: str, index: dict[str, int]) -> tuple | None:
+    """A net's routed copper per layer (to 0.05 mm) and its via count, or None without the summary."""
+    c = data["board"].get("copper", {}).get(str(index.get(name, -1)))
+    if not c:
+        return None
+    return tuple(sorted((k, round(v / 0.05)) for k, v in c["len"].items() if v > 0.05)), c.get("vias", 0)
+
+
 def _lengths(data: dict) -> dict[str, float]:
     """Each net's track length (for atlases without the routed-copper summary)."""
     names, out = data["board"]["nets"], defaultdict(float)
@@ -249,8 +257,10 @@ def compare(old: dict, new: dict) -> dict:
             routing.append([name, round(a, 2), round(b, 2)])
         elif bool(a) != bool(b):
             routing.append([name, round(a or 0, 2), round(b or 0, 2)])
-        elif ro.get(was, frozenset()) != rn.get(name, frozenset()):
-            routing.append([name, round(a or 0, 2), round(b or 0, 2)])  # the same length, laid differently
+        elif ro.get(was, frozenset()) != rn.get(name, frozenset()) or _layers(old, was, oi) != _layers(new, name, ni):
+            # the same length, laid differently: other outer tracks, or other inner layers or vias (inner
+            # layers are known by their lengths and via count only)
+            routing.append([name, round(a or 0, 2), round(b or 0, 2)])
 
     # copper pours: per net and side, outlines that changed (with the areas before and after)
     renamed_to = dict(matched)

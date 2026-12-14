@@ -14,8 +14,9 @@ the GitHub Action write; nothing about how they are made changes.
 - **Changes:** two versions compared (on the project page, or **Changes** in a version, which
   takes the version before it). The view has a choice of both versions, the **picture diff**
   (both versions' schematic sheets and board sides overlaid: grey in both, red only in the
-  older, green only in the newer, the changed parts framed) and the list: parts, connections,
-  routing (also when only its shape changed), copper pours, and drawings (sheets and board
+  older, green only in the newer, the changed parts framed; ‹ › step through the changed
+  sheets) and the list: parts, connections, routing (also when only its shape, inner layers or
+  vias changed), copper pours, and drawings (sheets and board
   layers whose drawing changed, e.g. text, silkscreen, drill sizes). A drawing or a part in the
   list shows it in the picture.
 - **Builds:** the server can build atlases itself from a repository's commits, without releases

@@ -61,6 +61,12 @@ class Version:
     atlas: str
 
 
+def preferred(versions: list[Version]) -> Version | None:
+    """The version to show a project by: the newest with a label of its own (a release, else an
+    upload or file), a build of a branch only if there is nothing else. `versions` newest first."""
+    return next((v for kind in ("release", "file", "commit") for v in versions if v.kind == kind), None)
+
+
 class Store:
     def __init__(self, data_dir: Path):
         self.dir = data_dir

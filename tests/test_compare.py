@@ -65,3 +65,14 @@ def test_drawings_changed():
     assert changes == [[["sheet", "/"], 0, 1, ""],
                        [["board", "*", "*"], 1, 1, "1 circles (holes) Ø0.35 → Ø0.375 mm"],  # on every layer: once
                        [["board", "F", "silk"], 0, 1, ""]]  # invisible texts placed anew are no change
+
+
+def test_inner_layers_and_vias():
+    a, b = design(SIG, POUR), design(SIG, POUR)
+    a["board"]["copper"] = {"1": {"len": {"F.Cu": 7.0, "In2.Cu": 4.0}, "vias": 2}}
+    b["board"]["copper"] = {"1": {"len": {"F.Cu": 7.0, "In3.Cu": 4.0}, "vias": 2}}  # moved to another inner layer
+    assert compare(a, b)["routing"] == [["SIG", 11.0, 11.0]]
+    b["board"]["copper"] = {"1": {"len": {"F.Cu": 7.0, "In2.Cu": 4.0}, "vias": 4}}  # two more vias
+    assert compare(a, b)["routing"] == [["SIG", 11.0, 11.0]]
+    b["board"]["copper"] = {"1": {"len": {"F.Cu": 7.0, "In2.Cu": 4.01}, "vias": 2}}  # rounding: no change
+    assert compare(a, b)["routing"] == []

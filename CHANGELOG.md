@@ -9,10 +9,12 @@
   is switched on, else on request. Builds have logs and can be removed.
 - **Changes, one view:** comparing two versions shows the list of changes and a picture diff
   of the two versions' schematic sheets and board sides (in both: grey, only in the older:
-  red, only in the newer: green; the changed parts framed), with a choice of both versions.
+  red, only in the newer: green; the changed parts framed), with a choice of both versions
+  and arrows through the changed sheets.
   On the server every atlas opens on the server's own viewer, with a **Versions** button
   back, a choice of the project's versions, and one **Changes** button.
-- **Comparisons find more:** copper pours, routing laid differently at the same length, and
+- **Comparisons find more:** copper pours, routing laid differently at the same length (on
+  the outer layers by its tracks, on inner layers by length per layer and vias), and
   drawings that changed (sheets and board layers: text, silkscreen, drill sizes, said in words
   where simple, e.g. "251 circles (holes) Ø0.35 → Ø0.375 mm"); also in `--compare`.
 - **Connectors:** two more pin mappings, rows swapped and mirrored end to end. A check view
@@ -23,7 +25,8 @@
   sensor on an FPGA). `boardatlas-system map`.
 - **Projects on the page:** watch a GitHub repository or upload an atlas file; uploads can be
   removed. A system's boards can use any version the server has, chosen in one place at the
-  top of its page; "latest" is the latest tag (a release, else an upload, else a build).
+  top of its page; "latest" is the latest tag (a release, else an upload, else a build). Board
+  cards and pages show a board by that version too.
 
 ## 0.2.1
 

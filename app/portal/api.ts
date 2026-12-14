@@ -24,6 +24,7 @@ export interface ProjectSummary {
   count: number;
   newest: Version | null; // null: a watched repository with nothing fetched or built yet
   release: Version | null;
+  preferred: Version | null; // the version to show it by: the newest labelled one (release, else upload or file), else a build
 }
 
 export interface Watched {

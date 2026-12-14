@@ -27,7 +27,7 @@ from boardatlas.system import PIN_COLUMNS, connection_pins, footprint_view, leaf
 from .config import Settings
 from .builds import DESIGNS
 from .sources import Poller, repo_name
-from .store import Store, Version
+from .store import Store, Version, preferred
 from .systems import Systems
 
 GITHUB_WEB = os.environ.get("GITHUB_WEB", "https://github.com")
@@ -190,11 +190,13 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         for name, count, newest in store.projects():
             release = next((v for v in store.versions(name) if v.kind == "release"), None)
             out.append({"project": name, "title": newest.title or name, "count": count,
-                        "newest": version_json(newest), "release": version_json(release) if release else None})
+                        "newest": version_json(newest), "release": version_json(release) if release else None,
+                        "preferred": version_json(preferred(store.versions(name)))})
         have = {p["project"].lower() for p in out}
         for r in poller.repos.all():  # watched, nothing fetched or built yet
             if r["repo"].lower() not in have:
-                out.append({"project": r["repo"], "title": r["repo"], "count": 0, "newest": None, "release": None})
+                out.append({"project": r["repo"], "title": r["repo"], "count": 0, "newest": None, "release": None,
+                            "preferred": None})
         return out
 
     @app.get("/api/projects/{project:path}")

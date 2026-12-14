@@ -238,13 +238,13 @@ function ProjectsPage({ go, stamp, status, onAdded }: {
           <Link key={p.project} to={`/p/${p.project}`} go={go}
                 className="group flex flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white transition duration-200 hover:-translate-y-0.5 hover:border-zinc-300 hover:shadow-[0_12px_32px_-12px_rgb(0_0_0/0.18)] dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700 dark:hover:shadow-[0_12px_32px_-12px_rgb(0_0_0/0.7)]">
             <div className="relative aspect-[16/10] border-b border-zinc-100 bg-gradient-to-b from-zinc-50 to-zinc-100/60 dark:border-zinc-800 dark:from-zinc-900 dark:to-zinc-950">
-              {p.newest ? <Render id={p.newest.id} className="absolute inset-0 size-full p-5 transition duration-300 group-hover:scale-[1.03]" />
+              {p.preferred ? <Render id={p.preferred.id} className="absolute inset-0 size-full p-5 transition duration-300 group-hover:scale-[1.03]" />
                 : <div className="absolute inset-0 grid place-items-center text-zinc-300 dark:text-zinc-700"><CircuitBoard size={36} strokeWidth={1.25} /></div>}
             </div>
             <div className="flex flex-1 flex-col p-4">
               <div className="flex items-start justify-between gap-3">
                 <h2 className="leading-snug font-medium tracking-tight">{p.title}</h2>
-                {(p.release ?? p.newest) && <VersionBadge v={(p.release ?? p.newest)!} />}
+                {p.preferred && <VersionBadge v={p.preferred} />}
               </div>
               <p className="mt-0.5 truncate font-mono text-xs text-zinc-500">{p.project}</p>
               <div className="mt-auto flex items-center gap-1.5 pt-4 text-xs text-zinc-500">
@@ -312,7 +312,8 @@ function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => vo
   }
   if (!detail) return <div className="space-y-4"><Skeleton className="h-24" /><Skeleton className="h-16" /><Skeleton className="h-64" /></div>;
 
-  const latest = versions[0];
+  // shown by its newest labelled version (a release, else an upload or file), a build only if there is nothing else
+  const latest = (["release", "file", "commit"] as const).map((k) => versions.find((v) => v.kind === k)).find(Boolean);
   return (
     <>
       <BackLink to="/" go={go}>All boards</BackLink>
@@ -337,7 +338,7 @@ function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => vo
         {latest && (
           <a href={openUrl(latest.id)}
              className="inline-flex h-9 items-center gap-2 rounded-lg bg-zinc-900 px-4 text-sm font-medium text-white shadow-sm transition hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200">
-            Open latest <ExternalLink size={14} />
+            Open {latest.kind === "commit" ? "latest" : latest.label} <ExternalLink size={14} />
           </a>
         )}
       </div>

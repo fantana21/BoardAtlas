@@ -134,6 +134,13 @@ def test_builds_new_commits_once(server):
     r = client.post("/api/repos/o/b/build", json={})  # built anyway, on request
     assert r.status_code == 200 and r.json()["status"] == "queued"
     assert run_queued(poller)[0]["status"] == "done"
+    def shown() -> str:
+        return next(x for x in client.get("/api/projects").json() if x["project"] == "o/b")["preferred"]["label"]
+    assert shown() == "main · bbbbbbb"  # only builds: the newest build
+    page = open(poller.store.dir / poller.store.versions("o/b")[0].file, "rb").read()
+    up = client.post("/api/upload", params={"project": "o/b", "label": "rev B"}, content=page.replace(b"<html>", b"<html> "))
+    assert up.status_code == 200 and shown() == "rev B"  # a labelled version comes first, though older than a build
+    client.delete(f"/api/versions/{up.json()['id']}")
     versions = client.get("/api/projects/o/b").json()["versions"]
     assert [x["label"] for x in versions] == ["main · bbbbbbb", "main · aaaaaaa"] and all(x["built"] and x["removable"] for x in versions)
 

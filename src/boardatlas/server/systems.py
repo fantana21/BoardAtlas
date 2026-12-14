@@ -11,7 +11,7 @@ from pathlib import Path
 from boardatlas.compare import page_data
 from boardatlas.system import Board, Joined, System, parse_system
 
-from .store import Store, Version
+from .store import Store, Version, preferred
 
 
 class Systems:
@@ -69,7 +69,7 @@ class Systems:
         versions = self.store.versions(board["project"])
         wanted = board.get("version") or "latest"
         if wanted == "latest":
-            return next((v for kind in ("release", "file", "commit") for v in versions if v.kind == kind), None)
+            return preferred(versions)
         if wanted == "newest":
             return versions[0] if versions else None
         if wanted == "release":
