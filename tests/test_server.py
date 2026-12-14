@@ -199,3 +199,16 @@ def test_add_projects_on_the_page(settings: Settings):
     assert client.get("/api/projects/lab/sensor").status_code == 404
     assert scan_folder(client.app.state.store, settings) == 2  # versions from the folder are not removed here
     assert all(client.delete(f"/api/versions/{v.id}").status_code == 409 for v in client.app.state.store.versions("demo/board"))
+
+
+def test_logs_keep_links_and_codes_out():
+    import logging
+    import logging.config
+    from boardatlas.server.__main__ import Redacted, quiet_logs
+    config = quiet_logs()
+    assert logging.getLogger("httpx").getEffectiveLevel() == logging.WARNING  # its lines carry signed download links
+    logging.config.dictConfig(config)  # uvicorn's configuration, with the filter found by its name
+    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                               ("10.0.0.9:5000", "GET", "/auth/callback?code=abc123&state=xyz", "1.1", 307), None)
+    assert Redacted().filter(record)
+    assert record.getMessage() == '10.0.0.9:5000 - "GET /auth/callback?code=…&state=… HTTP/1.1" 307'

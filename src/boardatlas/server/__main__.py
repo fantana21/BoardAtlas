@@ -6,10 +6,37 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import logging
+import re
 import sys
 import time
 from pathlib import Path
+
+
+class Redacted(logging.Filter):
+    """Keeps sign-in codes out of the access log: GitHub's sign-in comes back as
+    /auth/callback?code=...&state=..., and uvicorn logs the whole path."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(re.sub(r"\b(code|state)=[^&\s]+", r"\1=…", a) if isinstance(a, str) else a
+                                for a in record.args)
+        return True
+
+
+def quiet_logs() -> dict:
+    """The server's logging: its own lines and one per request, but not the HTTP client's (its
+    request lines carry GitHub's signed, temporary download links); returns uvicorn's log
+    configuration with sign-in codes taken out of the access log."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    from uvicorn.config import LOGGING_CONFIG
+    config = copy.deepcopy(LOGGING_CONFIG)
+    config.setdefault("filters", {})["redacted"] = {"()": "boardatlas.server.__main__.Redacted"}
+    config["handlers"]["access"]["filters"] = ["redacted"]
+    return config
 
 
 def main() -> None:
@@ -43,7 +70,9 @@ def main() -> None:
 
     import uvicorn
     from .web import create_app
-    uvicorn.run(create_app(), host=args.host, port=args.port, proxy_headers=True, log_level="info")
+    log_config = quiet_logs()
+    uvicorn.run(create_app(), host=args.host, port=args.port, proxy_headers=True, log_level="info",
+                log_config=log_config)
 
 
 if __name__ == "__main__":
