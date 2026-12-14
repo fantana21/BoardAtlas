@@ -54,6 +54,7 @@ class Explorer:
         dismissed = {r.lower() for r in st.get("dismissed", [])}
         repos = [{**r, "watched": r["repo"].lower() in watched} for r in st.get("repos", [])]
         return {"org": self.org(), "at": st.get("at"), "looked": st.get("looked", 0), "hidden": st.get("hidden", 0),
+                "private": st.get("private", 0),
                 "error": st.get("error", ""), "daily": st.get("daily", True), "running": self.running, "repos": repos,
                 "unwatched": [r["repo"] for r in repos if not r["watched"] and r["repo"].lower() not in dismissed]}
 
@@ -111,6 +112,7 @@ class Explorer:
         with self._lock:
             st = self._read()
             st.update({"at": stamp(), "org": org, "looked": looked, "hidden": looked - len(found), "error": error,
+                       "private": sum(1 for r in repos if r.get("private")),
                        "repos": sorted(found, key=lambda x: x["repo"].lower())})
             self._write(st)
         log.info("explore: %d of %d repositories in %s have boards", len(found), looked, org)

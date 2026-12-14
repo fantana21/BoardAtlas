@@ -66,16 +66,24 @@ export function Commits({ repo, versions, onChanged, onRemove }: {
   const [error, setError] = useState<string | null>(null);
   const atlases = versions.filter((v) => v.kind === "commit");
   const known = useRef(new Set<string>());
+  const renewing = useRef(false);
 
   const load = async (upTo = pages) => {
     if (!repo) return;
     try {
       const all: Commit[] = [];
+      const seen = new Set<string>();
       let last = null;
+      let stale = false;
       for (let p = 1; p <= upTo; p++) {
         last = await api.commits(repo, p);
-        all.push(...last.commits);
+        all.push(...last.commits.filter((c) => !seen.has(c.sha) && seen.add(c.sha))); // pages shift when new commits come
+        stale ||= !last.fresh;
         if (!last.more) break;
+      }
+      if (stale && !renewing.current) { // the server's copy, renewed now: look again in a moment
+        renewing.current = true;
+        setTimeout(() => { renewing.current = false; load(upTo); }, 3000);
       }
       // an atlas that is new since the last look: the versions above have it too
       const made = all.flatMap((c) => c.versions.map((v) => `${c.sha}:${v.id}`));
@@ -89,12 +97,12 @@ export function Commits({ repo, versions, onChanged, onRemove }: {
       setError(message(e));
     }
   };
-  useEffect(() => {
-    if (open && repo && commits === null) {
+  useEffect(() => { // loaded with the page, not when opened: GitHub can take seconds
+    if (repo && commits === null) {
       load();
       api.build(repo).then(setInfo, () => setInfo(null));
     }
-  }, [open, repo]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [repo]); // eslint-disable-line react-hooks/exhaustive-deps
   const busy = commits?.some((c) => c.build && (c.build.status === "queued" || c.build.status === "running"));
   useEffect(() => {
     if (!open || !busy) return;
@@ -102,8 +110,8 @@ export function Commits({ repo, versions, onChanged, onRemove }: {
     return () => clearInterval(t);
   }, [open, busy, pages]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const canGenerate = !!info && !info.why_not && !!info.recipe.design;
-  const whyNot = !info ? "" : info.why_not || (!info.recipe.design ? "Set up generating first: under “Generated on this server”, which design file" : "");
+  const canGenerate = !!info && !info.why_not && !info.missing;
+  const whyNot = !info ? "" : info.why_not || info.missing;
   const generate = async (c: Commit) => {
     if (!repo) return;
     try {

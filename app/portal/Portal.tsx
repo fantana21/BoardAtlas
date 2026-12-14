@@ -95,7 +95,7 @@ export function Portal() {
       <main className="mx-auto max-w-6xl px-5 pt-8 pb-16 sm:px-8">
         {system ? <SystemPage key={system} slug={system} go={go} />
           : path === "/systems" ? <SystemsPage go={go} />
-          : project ? <ProjectPage key={project} name={project} go={go} stamp={stamp} />
+          : project ? <ProjectPage key={project} name={project} go={go} stamp={stamp} uploads={!!status?.uploads} />
           : <ProjectsPage go={go} stamp={stamp} status={status} onAdded={sync} syncing={syncing} />}
       </main>
 
@@ -221,7 +221,7 @@ function ProjectsPage({ go, stamp, status, onAdded, syncing }: {
         <button className={primary} onClick={() => setAdding(!adding)}><Plus size={15} /> Add project</button>
       </div>
       {!adding && <ExploreBanner onReview={() => setAdding(true)} />}
-      {adding && <AddProject go={go} onClose={() => setAdding(false)} onAdded={onAdded} />}
+      {adding && <AddProject go={go} onClose={() => setAdding(false)} onAdded={onAdded} uploads={!!status?.uploads} />}
 
       {status && status.errors.length > 0 && (
         <div className="mt-6 flex gap-3 rounded-xl border border-amber-300/60 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
@@ -266,7 +266,7 @@ function ProjectsPage({ go, stamp, status, onAdded, syncing }: {
           <Layers size={28} className="mx-auto text-zinc-400" />
           <p className="mt-3 font-medium">No atlases yet</p>
           <p className="mx-auto mt-1 max-w-sm text-sm text-zinc-500">
-            They appear here as soon as the server finds a release with a viewer file, or a viewer built by CI. Or add one: <b className="font-medium">Add project</b> watches a GitHub repository or takes an uploaded atlas.
+            They appear here as soon as the server finds a release with a viewer file, or a viewer built by CI. Or add one: <b className="font-medium">Add project</b> finds them in the organisation or watches a GitHub repository{status?.uploads ? ", or takes an uploaded atlas" : ""}.
           </p>
         </div>
       )}
@@ -280,7 +280,7 @@ function ProjectsPage({ go, stamp, status, onAdded, syncing }: {
 
 // ------------------------------------------------------------------ one project: its versions
 
-function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => void; stamp: number }) {
+function ProjectPage({ name, go, stamp, uploads }: { name: string; go: (to: string) => void; stamp: number; uploads: boolean }) {
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -333,7 +333,7 @@ function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => vo
             )}
           </p>
         </div>
-        <button className={quiet} onClick={() => setUploading(!uploading)} title="Upload an atlas file as a new version"><Upload size={14} /> Upload version</button>
+        {uploads && <button className={quiet} onClick={() => setUploading(!uploading)} title="Upload an atlas file as a new version"><Upload size={14} /> Upload version</button>}
         {latest && (
           <a href={openUrl(latest.id)}
              className="inline-flex h-9 items-center gap-2 rounded-lg bg-zinc-900 px-4 text-sm font-medium text-white shadow-sm transition hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200">
@@ -342,7 +342,7 @@ function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => vo
         )}
       </div>
 
-      {uploading && <AddProject go={go} project={detail.project} onClose={() => setUploading(false)} onAdded={() => {
+      {uploading && uploads && <AddProject go={go} project={detail.project} uploads onClose={() => setUploading(false)} onAdded={() => {
         setUploading(false);
         setBump((n) => n + 1);
       }} />}
@@ -353,7 +353,7 @@ function ProjectPage({ name, go, stamp }: { name: string; go: (to: string) => vo
       <Commits key={detail.project} repo={detail.watched?.repo ?? null} versions={versions} onChanged={() => setBump((n) => n + 1)} onRemove={remove} />
       {versions.length === 0 && (
         <p className="mt-6 rounded-2xl border border-dashed border-zinc-300 p-8 text-center text-sm text-zinc-500 dark:border-zinc-700">
-          No versions yet. They come from releases with a viewer file and from CI builds{detail.watched ? ", or the server builds them (below)" : ""}; or upload one.
+          No versions yet. They come from releases with a viewer file and from CI builds{detail.watched ? ", or the server generates them (below)" : ""}{uploads ? "; or upload one" : ""}.
         </p>
       )}
       {detail.watched && <BuildsPanel repo={detail.watched.repo} onBuilt={() => setBump((n) => n + 1)} />}

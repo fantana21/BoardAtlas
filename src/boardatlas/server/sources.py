@@ -101,9 +101,14 @@ class GitHub:
         for rel in self.json(f"/repos/{repo}/releases", per_page=100):
             if rel.get("draft"):
                 continue
+            when = rel.get("published_at") or rel.get("created_at") or ""  # the release's time, not its file's
             for asset in rel.get("assets", []):
                 source = f"github:{repo}:asset:{asset['id']}:{asset['updated_at']}"  # replaced files count anew
-                if not asset["name"].endswith(self.s.asset_suffix) or store.has(source):
+                if not asset["name"].endswith(self.s.asset_suffix):
+                    continue
+                if store.has(source):
+                    if when:  # fetched by an older server, with its file's time
+                        store.set_created(source, when)
                     continue
                 r = self.http.get(f"/repos/{repo}/releases/assets/{asset['id']}",
                                   headers={"Accept": "application/octet-stream"})
@@ -111,7 +116,7 @@ class GitHub:
                 head = self.head(repo, rel["tag_name"])  # the tag's commit, to place the release among the commits
                 try:
                     store.add(repo, rel["tag_name"], "release", rel["tag_name"], head[0] if head else "",
-                              asset["updated_at"], source, r.content)
+                              when or asset["updated_at"], source, r.content)
                     added += 1
                 except ValueError as e:
                     log.warning("%s", e)
@@ -241,6 +246,9 @@ class Poller:
         self.builder = Builder(store, s, self.recipes, lambda: self.gh)
         self.explorer = Explorer(store.dir, s, self.repos.names, lambda: self.gh)
         self.last: dict = {"at": None, "added": 0, "errors": []}
+        self._pages: dict[tuple, tuple[float, list]] = {}  # (repo, branch, page) -> (when, commits): the server's copy
+        self._renewing: set[tuple] = set()
+        self._pages_lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="boardatlas-poller", daemon=True)
@@ -258,6 +266,53 @@ class Poller:
         """Fetch now instead of at the next interval."""
         self._wake.set()
 
+    # ---------------------------------------------------------------- the commit lists
+    def branch(self, repo: str) -> str:
+        return (self.recipes.get(repo)["branches"] or self.s.branches or ["main"])[0]
+
+    def _fetch_page(self, key: tuple) -> list:
+        commits = self.gh.commits(key[0], key[1], page=key[2])
+        with self._pages_lock:
+            self._pages[key] = (time.time(), commits)
+        return commits
+
+    def commit_page(self, repo: str, branch: str, page: int) -> tuple[list, bool]:
+        """A page of a branch's commits, and whether it is fresh. The server keeps a copy, renewed
+        at each check of the repositories (the first page) or when asked a minute later: then the
+        copy answers at once and is renewed in the background (GitHub can take seconds)."""
+        key = (repo, branch, page)
+        with self._pages_lock:
+            hit = self._pages.get(key)
+        if hit is None:
+            return self._fetch_page(key), True
+        if time.time() - hit[0] < 60:
+            return hit[1], True
+        with self._pages_lock:
+            if key in self._renewing:
+                return hit[1], False
+            self._renewing.add(key)
+
+        def renew():
+            try:
+                self._fetch_page(key)
+            except Exception as e:  # noqa: BLE001 - the copy stays
+                log.warning("%s: commits: %s", repo, unsigned(str(e)))
+            finally:
+                with self._pages_lock:
+                    self._renewing.discard(key)
+        threading.Thread(target=renew, name="boardatlas-commits", daemon=True).start()
+        return hit[1], False
+
+    def look_after(self, repo: str) -> None:
+        """At each check: renew the copy of the newest commits, and place releases fetched before
+        their commit was noted."""
+        self._fetch_page((repo, self.branch(repo), 1))
+        for v in self.store.versions(repo):
+            if v.kind == "release" and not v.sha:
+                head = self.gh.head(repo, v.ref)
+                if head:
+                    self.store.set_sha(v.id, head[0])
+
     def poll_once(self) -> None:
         before = self.store.max_version_id()
         added, errors = scan_folder(self.store, self.s), []
@@ -273,6 +328,10 @@ class Poller:
             except Exception as e:
                 errors.append(f"{repo}: builds: {unsigned(str(e))}")
                 log.warning("%s: builds: %s", repo, unsigned(str(e)))
+            try:
+                self.look_after(repo)
+            except Exception as e:  # noqa: BLE001 - only the copy of the commit list is older
+                log.warning("%s: commits: %s", repo, unsigned(str(e)))
         self.last = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "added": added, "errors": errors}
         if added:
             log.info("%d new version(s)", added)

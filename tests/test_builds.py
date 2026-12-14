@@ -7,13 +7,14 @@ import json
 import shutil
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from boardatlas.server.builds import clean_recipe
+from boardatlas.server.builds import clean_recipe, pick_design
 from boardatlas.server.config import Settings
 from boardatlas.server.sources import GitHub
 from boardatlas.server.web import create_app
@@ -56,6 +57,10 @@ class FakeGitHub:
         self.head = "a" * 40
         self.changed = ["hw/board.kicad_pcb"]
         self.fail_releases = False
+        self.releases: list = []  # o/b's releases
+        self.asset = b""
+        self.listed = 0  # how often o/b's commits were listed
+        self.old_files: dict = {}  # the files of the older commit c..., if not the same
         self.files = {"hw/board.kicad_pro": "{}", "hw/board.kicad_pcb": "(kicad_pcb)", "alt/Board.PrjPcb": "[Design]",
                       "tools/convert.py": CONVERT, "README.md": "hi"}
 
@@ -69,6 +74,7 @@ class FakeGitHub:
         if path in ("/repos/o/b/commits/v1", "/repos/o/b/commits/" + "c" * 40):
             return httpx.Response(200, json={"sha": "c" * 40, "commit": {"committer": {"date": older["c" * 40]}}})
         if path == "/repos/o/b/commits":
+            self.listed += 1
             listed = [(self.head, "2026-02-01T10:00:00Z", "Route the sensor data"), ("c" * 40, older["c" * 40], "First board\n\nwith details")]
             page = int(r.url.params.get("page", "1"))
             return httpx.Response(200, json=[] if page > 1 else [
@@ -76,11 +82,16 @@ class FakeGitHub:
         if path.startswith("/repos/o/b/compare/"):
             return httpx.Response(200, json={"files": [{"filename": f} for f in self.changed]})
         if path.startswith("/repos/o/b/tarball/"):
-            return httpx.Response(200, content=tarball(self.files))
+            older = path.endswith("c" * 40) and self.old_files
+            return httpx.Response(200, content=tarball(self.old_files if older else self.files))
         if path == "/repos/o/b/git/trees/main":
             return httpx.Response(200, json={"tree": [{"path": p, "type": "blob"} for p in self.files]})
         if path in ("/repos/o/b/releases", "/repos/o/b/actions/artifacts") and self.fail_releases:
             return httpx.Response(500, json={"message": "Server Error"})  # two troubles in one pass: one entry
+        if path == "/repos/o/b/releases":
+            return httpx.Response(200, json=self.releases)
+        if path.startswith("/repos/o/b/releases/assets/"):
+            return httpx.Response(200, content=self.asset)
         if path.endswith("/releases") and path.startswith("/repos/o/"):
             return httpx.Response(200, json=[])
         if path.endswith("/actions/artifacts") and path.startswith("/repos/o/"):
@@ -96,6 +107,7 @@ class FakeGitHub:
 def server(tmp_path: Path):
     s = Settings()
     s.data, s.repos, s.no_auth, s.github_token, s.folder = tmp_path / "data", ["o/b"], True, "test-token", None  # made up
+    s.uploads = True
     client = TestClient(create_app(s, poll=False))
     poller = client.app.state.poller
     fake = FakeGitHub()
@@ -116,8 +128,8 @@ def run_queued(poller) -> list[dict]:
 
 def test_settings_are_checked():
     assert clean_recipe({"on": True, "design": "hw/a.kicad_pro", "branches": "main, dev"})["branches"] == ["main", "dev"]
-    for bad in ({"on": True}, {"on": True, "design": "alt/a.PrjPcb"}, {"design": "../x.kicad_pro"},
-                {"design": "hw/a.txt"}, {"branches": ["no spaces"]}, "not an object"):
+    assert clean_recipe({"on": True})["design"] == ""  # the design can be found by itself (below)
+    for bad in ({"design": "../x.kicad_pro"}, {"design": "hw/a.txt"}, {"branches": ["no spaces"]}, "not an object"):
         with pytest.raises(ValueError):
             clean_recipe(bad)
 
@@ -180,6 +192,7 @@ def test_every_commit_listed_and_generated_on_request(server):
         json.dumps({"title": "T", "version": "v1", "parts": {}, "board": {"nets": [], "footprints": []}}).encode())).decode() + '";</script></html>'
     store.add("o/b", "v1", "release", "v1", "", "2026-01-16T00:00:00Z", "rel-v1", page.encode())  # fetched before commits were noted
 
+    poller.look_after("o/b")  # at each check
     listing = client.get("/api/repos/o/b/commits").json()
     assert [(c["sha"][:1], c["title"], c["author"]) for c in listing["commits"]] == \
         [("a", "Route the sensor data", "A. Designer"), ("c", "First board", "A. Designer")]
@@ -201,6 +214,65 @@ def test_every_commit_listed_and_generated_on_request(server):
     assert [v["label"] for v in made] == ["main · aaaaaaa"]
     assert client.post("/api/repos/o/b/build", json={"sha": "not a sha"}).status_code == 422
     assert client.get("/api/repos/o/b/commits", params={"page": 2}).json()["commits"] == []
+
+
+def tiny_atlas(version: str = "v1") -> bytes:
+    import base64
+    import gzip
+    data = {"title": "T", "version": version, "parts": {}, "board": {"nets": [], "footprints": []}}
+    return ('<html><script>window.KV_DATA="' + base64.b64encode(gzip.compress(json.dumps(data).encode())).decode()
+            + '";</script></html>').encode()
+
+
+def test_release_time_and_the_commit_copy(server):
+    client, poller, fake = server
+    store = poller.store
+    fake.releases = [{"tag_name": "v1", "published_at": "2026-01-20T08:00:00Z",
+                      "assets": [{"id": 7, "name": "b_viewer.html", "updated_at": "2026-02-10T00:00:00Z"}]}]
+    fake.asset = tiny_atlas()
+    poller.poll_once()
+    v = next(v for v in store.versions("o/b") if v.kind == "release")
+    assert (v.created, v.sha) == ("2026-01-20T08:00:00Z", "c" * 40)  # the release's time (not its file's), its commit
+    store.set_created(v.source, "2026-02-10T00:00:00Z")  # as an older server kept it
+    poller.poll_once()
+    assert store.get(v.id).created == "2026-01-20T08:00:00Z"  # corrected
+
+    # the commit list: the server's copy, renewed at each check, answers at once
+    calls = fake.listed
+    r = client.get("/api/repos/o/b/commits").json()
+    assert r["fresh"] is True and len(r["commits"]) == 2 and fake.listed == calls
+    key = ("o/b", "main", 1)
+    poller._pages[key] = (0.0, poller._pages[key][1])  # an old copy
+    r = client.get("/api/repos/o/b/commits").json()
+    assert r["fresh"] is False and len(r["commits"]) == 2  # still at once, renewed in the background
+    for _ in range(100):
+        if poller._pages[key][0] > 0:
+            break
+        time.sleep(0.02)
+    assert fake.listed == calls + 1 and client.get("/api/repos/o/b/commits").json()["fresh"] is True
+
+
+def test_settings_found_by_itself(server):
+    client, poller, fake = server
+    assert pick_design(["hw/a.kicad_pro", "hw/old/b.kicad_pro"]) == "hw/a.kicad_pro"
+    assert pick_design(["01 Altium/Board.PrjPCB", "07 Docs/x/a.kicad_pro", "07 Docs/x/t/b.kicad_pro"]) == "01 Altium/Board.PrjPCB"
+    assert pick_design(["hw/a.kicad_pro", "alt/b.PrjPcb"]) == "" and pick_design(["README.md"]) == ""
+    info = client.get("/api/repos/o/b/build").json()  # o/b has two designs as near its top: pick one
+    assert info["use"]["design"] == "" and "Pick the design" in info["missing"]
+    assert client.put("/api/repos/o/b/build", json={"on": True}).status_code == 422
+
+    del fake.files["alt/Board.PrjPcb"]
+    poller.builder._found.clear()  # (looked up again after an hour)
+    info = client.get("/api/repos/o/b/build").json()
+    assert (info["recipe"]["design"], info["use"]["design"], info["missing"]) == ("", "hw/board.kicad_pro", "")
+    assert client.post("/api/repos/o/b/build", json={"sha": "a" * 40}).json()["status"] == "queued"  # nothing to set up
+    assert run_queued(poller)[0]["status"] == "done"
+
+    client.put("/api/repos/o/b/build", json={"design": "alt/Board.PrjPcb"})  # Altium: converted first
+    assert "BOARDATLAS_CONVERT" in client.get("/api/repos/o/b/build").json()["missing"]
+    poller.s.convert = 'python3 tools/convert.py "$DESIGN" "$OUT"'  # the server's command, for every board
+    info = client.get("/api/repos/o/b/build").json()
+    assert (info["missing"], info["use"]["convert"], info["recipe"]["convert"]) == ("", poller.s.convert, "")
 
 
 def test_failures_are_kept_and_shown(server):
@@ -234,6 +306,24 @@ def test_altium_design_is_converted_first(server):
     data = page_data(poller.store.page(poller.store.get(b["version"])))
     assert data["made from"].replace("\\", "/").endswith("converted/board.kicad_pro")
     assert json.loads(Path(poller.store.dir / "builds.json").read_text())["o/b"]["render"] is False
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="the conversion command runs in bash")
+def test_an_older_commit_with_todays_tools(server):
+    client, poller, fake = server
+    python = sys.executable.replace("\\", "/")
+    for f in ("hw/board.kicad_pro", "hw/board.kicad_pcb"):  # only the Altium design: found by itself
+        del fake.files[f]
+    fake.old_files = {"Board.PrjPcb": "[Design]", "README.md": "older"}  # no tools yet, the design elsewhere
+    poller.s.convert = f'"{python}" "$NEWEST/tools/convert.py"'  # the server's command, with today's tools
+    poller.builder._found.clear()
+    info = client.get("/api/repos/o/b/build").json()
+    assert (info["use"]["design"], info["missing"]) == ("alt/Board.PrjPcb", "")
+    assert client.post("/api/repos/o/b/build", json={"sha": "c" * 40}).status_code == 200
+    [b] = run_queued(poller)
+    log = client.get(f"/api/builds/{b['id']}/log").text
+    assert b["status"] == "done", log
+    assert "The design in this commit: Board.PrjPcb" in log and "as $NEWEST (aaaaaaa)" in log
 
 
 def test_the_pull_log(server):

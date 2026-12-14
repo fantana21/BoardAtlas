@@ -145,7 +145,7 @@ compare any two (the changes listed, and the schematic and board of both overlai
 picture diff), sign in with GitHub (members of one organisation). It fetches new versions
 from GitHub release files and CI artifacts itself, so it needs no inbound access; in its
 image with KiCad it can also build them from each new commit, without releases or GitHub
-Actions. Projects can be added and atlases uploaded on the page. Runs in Docker; the atlas
+Actions. Projects can be added (or found in the organisation) on the page. Runs in Docker; the atlas
 files stay exactly as above. Setup in [docs/server.md](docs/server.md).
 
 ## How it works

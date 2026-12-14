@@ -26,7 +26,7 @@ from boardatlas.compare import compare, diff_page, drawing_changes, on_viewer, p
 from boardatlas.system import PIN_COLUMNS, connection_pins, footprint_view, leaf, mate, suggest
 
 from .config import Settings
-from .builds import DESIGNS
+from .builds import DESIGNS, clean_recipe
 from .sources import Poller, repo_name
 from .store import Store, Version, preferred
 from .systems import Systems
@@ -212,7 +212,8 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
     @app.get("/api/status")
     def api_status():
         day = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 86400))
-        return {**poller.last, "sources": len(poller.repos.names()) + (1 if s.folder else 0), "new_24h": store.new_since(day)}
+        return {**poller.last, "sources": len(poller.repos.names()) + (1 if s.folder else 0), "new_24h": store.new_since(day),
+                "uploads": s.uploads}
 
     # ------------------------------------------------------------- finding boards in the organisation
     explorer = poller.explorer
@@ -311,19 +312,27 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         return entry["repo"]
 
     def first_branch(name: str) -> str:
-        return (recipes.get(name)["branches"] or s.branches or ["main"])[0]
+        return poller.branch(name)
 
     @app.get("/api/repos/{repo:path}/build")
     def api_build(repo: str):
         name = watched_repo(repo)
-        return {"repo": name, "why_not": builder.why_not(), "recipe": recipes.get(name), "branches": s.branches,
+        recipe = recipes.get(name)
+        use = builder.fill(name, recipe) if not builder.why_not() else recipe
+        # recipe: the board's own settings; use: what a build uses (with the design found by itself
+        # and the server's convert command where they name none); missing: why it cannot, or ""
+        return {"repo": name, "why_not": builder.why_not(), "recipe": recipe, "use": use,
+                "missing": builder.missing(use), "convert_default": s.convert, "branches": s.branches,
                 "minutes": s.build_minutes, "builds": store.builds(name, limit=20)}
 
     @app.put("/api/repos/{repo:path}/build")
     async def api_build_save(repo: str, request: Request):
         name = watched_repo(repo)
         try:
-            recipe = recipes.set(name, await request.json())
+            recipe = clean_recipe(await request.json())
+            if recipe["on"] and builder.missing(builder.fill(name, recipe)):
+                raise ValueError(builder.missing(builder.fill(name, recipe)))
+            recipe = recipes.set(name, recipe)
         except ValueError as e:
             raise HTTPException(422, str(e))
         if recipe["on"]:
@@ -360,16 +369,10 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             raise HTTPException(409, "This server has no GitHub token")
         branch = branch or first_branch(name)
         try:
-            commits = poller.gh.commits(name, branch, page=max(1, page))
-            versions = store.versions(name)
-            for v in versions:  # releases fetched before their commit was noted: look it up once
-                if v.kind == "release" and not v.sha:
-                    head = poller.gh.head(name, v.ref)
-                    if head:
-                        store.set_sha(v.id, head[0])
-                        v.sha = head[0]
+            commits, fresh = poller.commit_page(name, branch, max(1, page))
         except httpx.HTTPError as e:
             raise HTTPException(502, f"GitHub did not answer: {e}")
+        versions = store.versions(name)
         made: dict[str, list] = {}
         for v in versions:
             if v.sha:
@@ -377,7 +380,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         latest_build: dict[str, dict] = {}
         for b in store.builds(name, limit=1000):  # newest first
             latest_build.setdefault(b["sha"], b)
-        return {"branch": branch, "page": max(1, page), "more": len(commits) == 30,
+        return {"branch": branch, "page": max(1, page), "more": len(commits) == 30, "fresh": fresh,
                 "commits": [{**c, "versions": made.get(c["sha"], []), "build": latest_build.get(c["sha"])} for c in commits]}
 
     @app.get("/api/repos/{repo:path}/designs")
@@ -402,7 +405,10 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
 
     @app.post("/api/upload")
     async def api_upload(request: Request, project: str, label: str = ""):
-        """An atlas file uploaded on the page, as a version of a project (a new one or not)."""
+        """An atlas file uploaded on the page, as a version of a project (a new one or not); only
+        if the server allows it (BOARDATLAS_UPLOADS=1)."""
+        if not s.uploads:
+            raise HTTPException(403, "Uploading is switched off on this server (BOARDATLAS_UPLOADS=1 switches it on)")
         project, label = project.strip().strip("/"), label.strip()[:80]
         if not PROJECT.fullmatch(project):
             raise HTTPException(422, "A project name is letters, digits, . _ - and spaces, at most three parts with /")

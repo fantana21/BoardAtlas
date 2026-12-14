@@ -57,6 +57,7 @@ export interface Status {
   errors: string[];
   sources: number;
   new_24h: number; // versions that arrived in the last 24 hours
+  uploads: boolean; // atlases can be uploaded on the page (BOARDATLAS_UPLOADS)
 }
 
 export interface Me {
@@ -138,7 +139,10 @@ export interface Build {
 export interface BuildInfo {
   repo: string;
   why_not: string; // "" when the server can build
-  recipe: Recipe;
+  recipe: Recipe; // the board's own settings
+  use: Recipe; // what a build uses: with the design found by itself and the server's convert command where they name none
+  missing: string; // what the settings lack to build, "" if nothing
+  convert_default: string; // the server's command that converts Altium designs (BOARDATLAS_CONVERT)
   branches: string[]; // the server's default branches
   minutes: number;
   builds: Build[]; // newest first
@@ -160,6 +164,7 @@ export interface CommitPage {
   branch: string;
   page: number;
   more: boolean; // there are older commits
+  fresh: boolean; // false: the server's copy, renewed in the background now
   commits: Commit[];
 }
 
@@ -194,6 +199,7 @@ export interface Explore {
   at: string | null;
   looked: number;
   hidden: number; // repositories without atlases or a design
+  private: number; // of those looked through: private ones (the token was given them); the rest are public
   error: string;
   daily: boolean;
   running: boolean;

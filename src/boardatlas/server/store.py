@@ -102,6 +102,13 @@ class Store:
         with self._lock:
             return [Version(**dict(r)) for r in self._db.execute(sql, args).fetchall()]
 
+    def set_created(self, source: str, created: str) -> None:
+        """Correct a version's time (a release's, which was once its file's)."""
+        with self._lock:
+            if self._db.execute("update versions set created = ? where source = ? and created != ?",
+                                (created, source, created)).rowcount:
+                self._db.commit()
+
     def has(self, source: str) -> bool:
         with self._lock:
             return self._db.execute("select 1 from versions where source = ?", (source,)).fetchone() is not None

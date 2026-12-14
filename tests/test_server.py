@@ -183,6 +183,9 @@ def test_add_projects_on_the_page(settings: Settings):
     assert client.delete("/api/sources/Owner/Board").status_code == 404 and poller.repos.names() == ["fixed/one"]
 
     page = atlas("v3", {"R1": "10k"})
+    assert client.get("/api/status").json()["uploads"] is False
+    assert client.post("/api/upload", params={"project": "lab/sensor"}, content=page).status_code == 403  # off at first
+    settings.uploads = True  # BOARDATLAS_UPLOADS=1
     r = client.post("/api/upload", params={"project": "lab/sensor", "label": "v3 bench"}, content=page)
     assert r.status_code == 200 and (r.json()["kind"], r.json()["label"], r.json()["uploaded"]) == ("file", "v3 bench", True)
     assert client.post("/api/upload", params={"project": "lab/sensor"}, content=page).status_code == 409  # same file

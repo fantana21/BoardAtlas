@@ -12,8 +12,9 @@ type Tab = "find" | "github" | "upload";
 
 /** Adding a project on the page: watch a GitHub repository, or upload an atlas file.
  *  project: upload a new version of this one (the upload tab, with the name filled in). */
-export function AddProject({ go, project, onClose, onAdded, start = "find" }: {
+export function AddProject({ go, project, onClose, onAdded, start = "find", uploads = false }: {
   go: (to: string) => void; project?: string; onClose: () => void; onAdded: () => void; start?: Tab;
+  uploads?: boolean; // the server allows uploading (BOARDATLAS_UPLOADS)
 }) {
   const [tab, setTab] = useState<Tab>(project ? "upload" : start);
   const [sources, setSources] = useState<Sources | null>(null);
@@ -31,7 +32,7 @@ export function AddProject({ go, project, onClose, onAdded, start = "find" }: {
       {!project && (
         <div className="mt-4 flex w-fit items-center gap-1 rounded-xl bg-zinc-100 p-1 dark:bg-zinc-800/70">
           {([["find", "Find in the organisation", <Search size={14} />], ["github", "One repository", <GitBranch size={14} />],
-             ["upload", "Upload an atlas", <Upload size={14} />]] as const).map(([t, label, icon]) => (
+             ["upload", "Upload an atlas", <Upload size={14} />]] as const).filter(([t]) => t !== "upload" || uploads).map(([t, label, icon]) => (
             <button key={t} onClick={() => setTab(t)}
                     className={`inline-flex h-8 items-center gap-2 rounded-lg px-3 text-sm font-medium transition ${tab === t
                       ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100" : "text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"}`}>
@@ -105,7 +106,8 @@ function FindInOrg({ sources, reload, onAdded }: { sources: Sources | null; relo
       <div className="flex flex-wrap items-center gap-3">
         <p className="m-0 flex-[1_1_24rem] text-sm text-zinc-500">
           {state.running ? `Looking through the repositories of ${state.org} the server's token can read…`
-            : state.at ? `Looked through the ${state.looked} repositories of ${state.org} the server's token can read, ${ago(state.at)}.`
+            : state.at ? `Looked through the ${state.looked} repositories of ${state.org} the server's token can read, ${ago(state.at)}: `
+              + `${state.private} private ${state.private === 1 ? "one" : "ones"} the token was given, and ${state.looked - state.private} public ${state.looked - state.private === 1 ? "one" : "ones"}, which any token can read.`
               : `Not looked yet: the server looks through the repositories of ${state.org} that its token can read.`}
           {" "}A repository counts when it has atlases (in releases or CI runs) or a design BoardAtlas can build: a KiCad or an Altium project.
         </p>
@@ -137,7 +139,7 @@ function FindInOrg({ sources, reload, onAdded }: { sources: Sources | null; relo
           <input type="checkbox" checked={state.daily} onChange={(e) => api.exploreSettings({ daily: e.target.checked }).then(setState)} className="size-4 accent-zinc-900" />
           Look every day, and point out new ones on the projects page
         </label>
-        <span className="flex-[1_1_20rem] text-xs">Only what the token can read is looked through: to find more, give the token more repositories on GitHub (nothing changes on the server).</span>
+        <span className="flex-[1_1_20rem] text-xs">Private repositories are looked through only when the token was given them on GitHub; to find more, give it more (nothing changes on the server).</span>
       </div>
     </div>
   );

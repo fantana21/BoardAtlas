@@ -58,11 +58,18 @@ def clean_recipe(r: object) -> dict:
         raise ValueError(f"Not a branch name: {bad[0]}")
     out = {"on": bool(r.get("on")), "design": design, "convert": str(r.get("convert") or "").strip()[:1000],
            "title": str(r.get("title") or "").strip()[:120], "branches": branches[:10], "render": bool(r.get("render", True))}
-    if out["on"] and not out["design"]:
-        raise ValueError("Pick the design file to build")
-    if out["on"] and is_altium(out["design"]) and not out["convert"]:
-        raise ValueError("An Altium design needs a command that converts it to a KiCad project")
     return out
+
+
+def pick_design(files: list[str]) -> str:
+    """The design to build when a board's settings name none: the one design file nearest the
+    top of the repository ("" if there is none, or several as near)."""
+    designs = [f for f in files if f.lower().endswith(DESIGNS)]
+    if not designs:
+        return ""
+    top = min(len(PurePosixPath(f).parts) for f in designs)
+    nearest = [f for f in designs if len(PurePosixPath(f).parts) == top]
+    return nearest[0] if len(nearest) == 1 else ""
 
 
 def recipe_key(recipe: dict) -> str:
@@ -125,6 +132,7 @@ class Builder:
         self.kicad = shutil.which("kicad-cli")
         self._wake, self._stop = threading.Event(), threading.Event()
         self._proc: subprocess.Popen | None = None
+        self._found: dict[str, tuple[float, str]] = {}  # repository -> (when, the design found in it)
         self._thread = threading.Thread(target=self._loop, name="boardatlas-builder", daemon=True)
         for b in store.builds(status="running"):
             store.build_set(b["id"], status="failed", finished=now(), note="The server stopped during this build")
@@ -138,6 +146,47 @@ class Builder:
             return "This server has no GitHub token (GITHUB_TOKEN), so it cannot read repositories."
         if not self.kicad:
             return "This server has no KiCad (kicad-cli): run the server image with KiCad to build here."
+        return ""
+
+    # ---------------------------------------------------------------- the settings a build uses
+    def found(self, repo: str) -> str:
+        """The design found in a repository by itself (looked up again after an hour)."""
+        hit = self._found.get(repo.lower())
+        if hit and time.time() - hit[0] < 3600:
+            return hit[1]
+        gh = self.github()
+        if gh is None:
+            return ""
+        try:
+            design = pick_design(gh.files(repo, (self.recipes.get(repo)["branches"] or self.s.branches or ["main"])[0]))
+        except Exception as e:  # noqa: BLE001 - GitHub's trouble: keep what was found before
+            log.warning("%s: looking for its design: %s", repo, e)
+            return hit[1] if hit else ""
+        self._found[repo.lower()] = (time.time(), design)
+        return design
+
+    def fill(self, repo: str, recipe: dict) -> dict:
+        """Settings with what they leave out filled in: the design found in the repository, and
+        the server's command that converts an Altium design (BOARDATLAS_CONVERT)."""
+        out = dict(recipe)
+        if not out["design"]:
+            out["design"] = self.found(repo)
+        if is_altium(out["design"]) and not out["convert"]:
+            out["convert"] = self.s.convert
+        return out
+
+    def use(self, repo: str) -> dict:
+        """The settings a build of the repository uses."""
+        return self.fill(repo, self.recipes.get(repo))
+
+    @staticmethod
+    def missing(recipe: dict) -> str:
+        """What the settings lack to build, or ""."""
+        if not recipe["design"]:
+            return "Pick the design file to build in the settings: the repository has none, or several as near its top."
+        if is_altium(recipe["design"]) and not recipe["convert"]:
+            return ("An Altium design needs a command that converts it to a KiCad project: in the settings, or for every"
+                    " board as BOARDATLAS_CONVERT on the server.")
         return ""
 
     def start(self) -> None:
@@ -158,6 +207,9 @@ class Builder:
         returns how many were queued."""
         recipe, gh = self.recipes.get(repo), self.github()
         if not recipe["on"] or self.why_not():
+            return 0
+        recipe = self.fill(repo, recipe)
+        if self.missing(recipe):
             return 0
         key, queued = recipe_key(recipe), 0
         for branch in recipe["branches"] or self.s.branches:
@@ -187,9 +239,9 @@ class Builder:
         why = self.why_not()
         if why:
             raise ValueError(why)
-        recipe = self.recipes.get(repo)
-        if not recipe["design"]:
-            raise ValueError("Set up the build first: which design file to build")
+        recipe = self.use(repo)
+        if self.missing(recipe):
+            raise ValueError(self.missing(recipe))
         head = self.github().head(repo, sha or branch)
         if head is None:
             raise ValueError(f"No commit {sha[:7]} in {repo}" if sha else f"No branch {branch} in {repo}")
@@ -243,7 +295,7 @@ class Builder:
                 shutil.rmtree(work, ignore_errors=True)
 
     def _build(self, b: dict, work: Path, out, say) -> int:
-        recipe, repo, sha = self.recipes.get(b["repo"]), b["repo"], b["sha"]
+        recipe, repo, sha = self.use(b["repo"]), b["repo"], b["sha"]
         deadline = time.monotonic() + self.s.build_minutes * 60
         say(f"{repo}, {b['branch']} at {sha}")
 
@@ -254,6 +306,13 @@ class Builder:
         archive.unlink()
 
         design = src / recipe["design"]
+        if recipe["design"] and not design.is_file() and not self.recipes.get(repo)["design"]:
+            # found by itself at the newest commit: an older one may keep its design elsewhere
+            here = pick_design([p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file()])
+            if here:
+                say(f"The design in this commit: {here}")
+                recipe = self.fill(repo, {**self.recipes.get(repo), "design": here})
+                design = src / here
         if not recipe["design"] or not design.is_file():
             raise BuildError(f"{recipe['design'] or 'The design file'} is not in this commit")
         home, tmp = work / "home", work / "tmp"
@@ -270,11 +329,21 @@ class Builder:
         if is_altium(recipe["design"]):
             converted = work / "kicad"
             converted.mkdir()
+            newest = src  # $NEWEST: the branch's newest files, to convert an older commit with today's tools
+            if "NEWEST" in recipe["convert"]:
+                head = self.github().head(repo, b["branch"])
+                if head and head[0] != sha:
+                    say(f"Fetching the files of the newest commit too, as $NEWEST ({head[0][:7]})")
+                    archive = work / "newest.tar.gz"
+                    self.github().tarball(repo, head[0], archive)
+                    newest = self._unpack(archive, work / "newest")
+                    archive.unlink()
             say(f"Converting the Altium design: {recipe['convert']}")
             cmd = ["bash", "-c", recipe["convert"]]
             if shutil.which("xvfb-run"):  # KiCad's schematic importer needs a display
                 cmd = ["xvfb-run", "-a", "-s", "-screen 0 1600x1000x24"] + cmd
-            self._exec(cmd, src, {**env, "DESIGN": str(design), "OUT": str(converted)}, out, deadline, "The conversion")
+            self._exec(cmd, src, {**env, "DESIGN": str(design), "OUT": str(converted), "NEWEST": str(newest)},
+                       out, deadline, "The conversion")
             found = sorted(converted.rglob("*.kicad_pro"))
             if not found:
                 raise BuildError("The conversion wrote no .kicad_pro into $OUT")

@@ -51,8 +51,15 @@ The repositories are those in `BOARDATLAS_REPOS`, and those anyone signed in add
 projects page (**Add project → From GitHub**, `owner/name` or the repository's address). The
 server checks that its token can read a repository before it watches it; repositories added on
 the page are kept in the data folder (`repos.json`) and can be removed there again, those from
-the settings cannot. **Add project → Upload an atlas** takes a viewer file as a version of a
-new or existing project; uploaded versions can be removed on the project's page.
+the settings cannot. With `BOARDATLAS_UPLOADS=1` (off at first), **Add project → Upload an
+atlas** takes a viewer file as a version of a new or existing project; uploaded versions can be
+removed on the project's page.
+
+A release is shown at the time it was published on GitHub, not when its viewer file was
+attached. The commit list comes from the server's copy, renewed at each look, so it opens at once.
+
+Looking through the organisation covers the private repositories the token was given and all
+public ones (any token can read those).
 
 It looks every few minutes (`BOARDATLAS_POLL_MINUTES`); the projects page has a button to look
 at once.
@@ -60,19 +67,23 @@ at once.
 ## Generated on this server
 
 With the server image that has KiCad (`BOARDATLAS_TAG=latest-kicad`, a few GB), the server can make
-the atlases itself: set it up on a watched repository's page under **Generated on this server**.
+the atlases itself, with no setting up: it uses the repository's design file nearest its top. Its
+settings, on a watched repository's page under **Generated on this server**, change that:
 
 - **Design:** the `.kicad_pro` to build, or an Altium `.PrjPcb`. The page lists the ones in the
-  repository.
+  repository; empty, the one nearest the top (if two are as near, pick one).
 - **Convert with** (Altium only): a command of the repository's own that converts the design to
-  a KiCad project. It runs in bash in the repository's folder, with `$DESIGN` (the Altium
-  project) and `$OUT` (where to write the KiCad project), on a virtual display for KiCad's
-  schematic importer. For example
-  `python3 tools/altium_to_kicad.py "$DESIGN" --out "$OUT"`.
+  a KiCad project; empty, the server's `BOARDATLAS_CONVERT`, for every board. It runs in bash in
+  the repository's folder, with `$DESIGN` (the Altium project), `$OUT` (where to write the
+  KiCad project) and `$NEWEST` (the repository's files at the branch's newest commit, so that
+  commits from before the script existed are converted with today's), on a virtual display for
+  KiCad's schematic importer. For example
+  `python3 "$NEWEST/tools/altium_to_kicad.py" "$DESIGN" --out "$OUT"`. A design found by itself
+  that an older commit keeps elsewhere is looked for again in that commit.
 - **Title**, **branches** (default `BOARDATLAS_BRANCHES`), **pictures** (KiCad's ray-traced
   pictures, a few minutes per build).
 
-Saving the settings makes nothing yet. **Generate** on a commit (in the project's commit list)
+Nothing is made by itself at first. **Generate** on a commit (in the project's commit list)
 makes that commit's atlas; **Generate newest** the branch's newest. With **Also each new commit,
 by itself** switched on (it starts off) the server makes each branch's newest commit when it
 finds one, unless nothing changed in the design's folder since the last one, or CI built that
@@ -142,6 +153,8 @@ Every release publishes the server's images to the GitHub container registry:
 | `BOARDATLAS_IMAGE` | only for building from a checkout (`compose.build.yaml`): `server` (default) or `kicad` |
 | `BOARDATLAS_BUILDS` | `0`: no builds, even in the image with KiCad |
 | `BOARDATLAS_BUILD_MINUTES` | at most this long per build (default 60) |
+| `BOARDATLAS_CONVERT` | the command that converts an Altium design to KiCad when a board's settings name none (`$DESIGN`, `$OUT`) |
+| `BOARDATLAS_UPLOADS` | `1`: atlases can be uploaded on the page (default off) |
 | `BOARDATLAS_POLL_MINUTES` | minutes between fetches (default 5) |
 | `BOARDATLAS_URL` | the address people open (for the sign-in) |
 | `BOARDATLAS_ORG` | GitHub organisation whose members may sign in |

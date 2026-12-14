@@ -48,7 +48,8 @@ export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => vo
 
   if (!info) return error ? <p className="mt-10 text-sm text-red-600">{error}</p> : null;
   const r = info.recipe;
-  const ready = !!r.design;
+  const ready = !info.missing;
+  const found = !r.design && info.use.design; // the design found by itself
   const save = async (next: Recipe) => {
     setError(null);
     try {
@@ -86,7 +87,8 @@ export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => vo
         <h2 className="text-sm font-semibold">Generated on this server</h2>
         <span className="text-xs text-zinc-500">
           {r.on ? `on request, and each new commit on ${(r.branches.length ? r.branches : info.branches).join(", ")} that changes the design`
-            : ready ? "only when you click Generate on a commit" : "not set up"}
+            : ready ? "only when you click Generate on a commit" : "needs a setting"}
+          {found && ready && <> · <span className="font-mono">{info.use.design}</span> (found by itself)</>}
         </span>
         <div className="ml-auto flex items-center gap-2">
           {ready && !info.why_not && (
@@ -101,7 +103,8 @@ export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => vo
       </div>
       {info.why_not && <p className="mb-3 rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">{info.why_not}</p>}
       {error && <p className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
-      {(editing || !ready) && <RecipeForm repo={repo} recipe={r} defaults={info.branches} minutes={info.minutes}
+      {(editing || (!ready && !info.why_not)) && <RecipeForm repo={repo} recipe={r} use={info.use} convertDefault={info.convert_default}
+                                          missing={info.missing} defaults={info.branches} minutes={info.minutes}
                                           onSave={save} onCancel={ready ? () => setEditing(false) : undefined} />}
       {info.builds.length > 0 && (
         <ul className={`${card} divide-y divide-zinc-100 dark:divide-zinc-800`}>
@@ -138,16 +141,17 @@ export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => vo
   );
 }
 
-function RecipeForm({ repo, recipe, defaults, minutes, onSave, onCancel }: {
-  repo: string; recipe: Recipe; defaults: string[]; minutes: number; onSave: (r: Recipe) => void; onCancel?: () => void;
+function RecipeForm({ repo, recipe, use, convertDefault, missing, defaults, minutes, onSave, onCancel }: {
+  repo: string; recipe: Recipe; use: Recipe; convertDefault: string; missing: string; defaults: string[]; minutes: number;
+  onSave: (r: Recipe) => void; onCancel?: () => void;
 }) {
-  const [r, setR] = useState<Recipe>(recipe);
+  const [r, setR] = useState<Recipe>({ ...recipe, design: recipe.design || use.design });
   const [designs, setDesigns] = useState<string[] | null>(null);
   const [looked, setLooked] = useState<string | null>(null);
   useEffect(() => {
     api.designs(repo).then((d) => {
       setDesigns(d);
-      if (!recipe.design && d.length) setR((x) => ({ ...x, design: d.find((f) => f.endsWith(".kicad_pro")) ?? d[0] }));
+      if (!recipe.design && !use.design && d.length) setR((x) => ({ ...x, design: d[0] })); // the nearest the top first
     }, (e) => {
       setDesigns([]);
       setLooked(message(e));
@@ -163,12 +167,7 @@ function RecipeForm({ repo, recipe, defaults, minutes, onSave, onCancel }: {
 
   return (
     <div className={`${card} mb-3 grid gap-4 p-5`}>
-      {!recipe.design && (
-        <p className="text-sm text-zinc-500">
-          The server can make this repository's atlases itself, from any commit: no release and no GitHub Actions needed.
-          Say which design to use; then Generate on a commit makes its atlas.
-        </p>
-      )}
+      {missing && <p className="text-sm text-zinc-500">{missing}</p>}
       {label("Design", looked ?? (designs && designs.length === 0 ? "No .kicad_pro or .PrjPcb found on the default branch." : "A KiCad project, or an Altium project that a command of the repository converts first."),
         designs && designs.length > 0 ? (
           <span className="relative block">
@@ -185,7 +184,8 @@ function RecipeForm({ repo, recipe, defaults, minutes, onSave, onCancel }: {
       {altium && label("Convert with",
         <>Runs in the repository's folder, in bash, with a virtual display for KiCad's schematic importer. <code>$DESIGN</code> is the Altium project; write the KiCad project into <code>$OUT</code>.</>,
         <input value={r.convert} onChange={(e) => setR({ ...r, convert: e.target.value })}
-               placeholder='python3 scripts/convert.py "$DESIGN" --out "$OUT"' className={`${field} w-full font-mono`} />)}
+               placeholder={convertDefault ? `empty: the server's, ${convertDefault}` : 'python3 scripts/convert.py "$DESIGN" --out "$OUT"'}
+               className={`${field} w-full font-mono`} />)}
       {label("Title", "Shown in the atlas; empty: the title of the versions before.",
         <input value={r.title} onChange={(e) => setR({ ...r, title: e.target.value })} placeholder="e.g. Sensor board" className={`${field} w-full`} />)}
       {label("Branches", `Whose newest commits are built; empty: ${defaults.join(", ")}.`,
@@ -197,7 +197,7 @@ function RecipeForm({ repo, recipe, defaults, minutes, onSave, onCancel }: {
         </span>)}
       <div className="flex justify-end gap-2">
         {onCancel && <button className={quiet} onClick={onCancel}>Cancel</button>}
-        <button className={primary} disabled={!r.design || (altium && !r.convert.trim())} onClick={() => onSave(r)}>Save</button>
+        <button className={primary} disabled={!r.design || (altium && !r.convert.trim() && !convertDefault)} onClick={() => onSave(r)}>Save</button>
       </div>
     </div>
   );
