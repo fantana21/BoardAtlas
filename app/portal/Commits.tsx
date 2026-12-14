@@ -39,9 +39,9 @@ export function Releases({ versions, onRemove }: { versions: Version[]; onRemove
               {v.sha && <span className="font-mono text-xs text-zinc-500">{v.sha.slice(0, 7)}</span>}
               <span className="text-sm text-zinc-500" title={when(v.created)}>{ago(v.created)}</span>
               <div className="ml-auto flex items-center gap-1.5">
-                {before && <a href={compareUrl(before.id, v.id)} className={quietLink}><GitCompare size={14} /> Changes since {before.label}</a>}
+                {before && <a href={compareUrl(before, v)} className={quietLink}><GitCompare size={14} /> Changes since {before.label}</a>}
                 <RemoveButton v={v} onRemove={onRemove} />
-                <a href={openUrl(v.id)} className={openCls}>Open <ArrowRight size={13} /></a>
+                <a href={openUrl(v)} className={openCls}>Open <ArrowRight size={13} /></a>
               </div>
             </li>
           );
@@ -153,7 +153,7 @@ export function Commits({ repo, versions, onChanged, onRemove }: {
               <span className="text-sm text-zinc-500" title={when(v.created)}>{ago(v.created)}</span>
               <div className="ml-auto flex items-center gap-1.5">
                 <RemoveButton v={v} onRemove={onRemove} />
-                <a href={openUrl(v.id)} className={openCls}>Open <ArrowRight size={13} /></a>
+                <a href={openUrl(v)} className={openCls}>Open <ArrowRight size={13} /></a>
               </div>
             </li>
           ))}
@@ -181,7 +181,7 @@ export function Commits({ repo, versions, onChanged, onRemove }: {
                   <span className={`min-w-0 flex-[1_1_16rem] truncate text-sm ${v ? "" : "text-zinc-500"}`} title={c.title}>{c.title}</span>
                   <span className="text-xs whitespace-nowrap text-zinc-500" title={when(c.date)}>{c.author ? `${c.author} · ` : ""}{ago(c.date)}</span>
                   <div className="ml-auto flex items-center gap-1.5">
-                    {v && <><RemoveButton v={v} onRemove={onRemove} /><a href={openUrl(v.id)} className={openCls}>Open <ArrowRight size={13} /></a></>}
+                    {v && <><RemoveButton v={v} onRemove={onRemove} /><a href={openUrl(v)} className={openCls}>Open <ArrowRight size={13} /></a></>}
                     {!v && running && (
                       <>
                         <span className="inline-flex items-center gap-1.5 text-xs text-sky-600 dark:text-sky-400"><Loader2 size={13} className="animate-spin" /> {b!.status === "queued" ? "waiting…" : "generating…"}</span>

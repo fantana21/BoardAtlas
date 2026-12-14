@@ -212,6 +212,9 @@ def test_every_commit_listed_and_generated_on_request(server):
     assert run_queued(poller)[0]["status"] == "done"
     made = client.get("/api/repos/o/b/commits").json()["commits"][0]["versions"]
     assert [v["label"] for v in made] == ["main · aaaaaaa"]
+    assert (made[0]["name"], made[0]["link"]) == ("aaaaaaa", "/p/o/b/c/aaaaaaa")  # a commit by its hash
+    assert '"label": "main \\u00b7 aaaaaaa"' in client.get("/p/o/b/c/aaaaaaa").text
+    assert '"label": "v1"' in client.get("/p/o/b/latest").text  # the newest release
     assert client.post("/api/repos/o/b/build", json={"sha": "not a sha"}).status_code == 422
     assert client.get("/api/repos/o/b/commits", params={"page": 2}).json()["commits"] == []
 

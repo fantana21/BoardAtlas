@@ -16,6 +16,8 @@ export interface Version {
   uploaded: boolean; // uploaded on the page
   built: boolean; // built by the server itself
   removable: boolean; // an upload or a server build: can be removed on the page
+  name: string; // its lasting name (a label, a commit's hash), "" if it has none
+  link: string; // its lasting address (else by the server's number)
 }
 
 export interface ProjectSummary {
@@ -211,8 +213,16 @@ export interface Explore {
 }
 
 export const renderUrl = (id: number, side: "F" | "B" = "F") => `/api/render/${id}${side === "B" ? "?side=B" : ""}`;
-export const openUrl = (id: number) => `/v/${id}`;
-export const compareUrl = (older: number, newer: number) => `/compare?a=${older}&b=${newer}`;
+// a version's address: its lasting one if it is known (the viewer shows that one anyway)
+export const openUrl = (v: number | Version) => (typeof v === "number" ? `/v/${v}` : v.link || `/v/${v.id}`);
+export function compareUrl(older: number | Version, newer: number | Version): string {
+  if (typeof older !== "number" && typeof newer !== "number" && older.name && newer.name) {
+    const path = newer.project.split("/").map(encodeURIComponent).join("/");
+    return `/p/${path}/compare/${encodeURIComponent(older.name)}...${encodeURIComponent(newer.name)}`;
+  }
+  const id = (v: number | Version) => (typeof v === "number" ? v : v.id);
+  return `/compare?a=${id(older)}&b=${id(newer)}`;
+}
 
 const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
 const STEPS: [Intl.RelativeTimeFormatUnit, number][] = [

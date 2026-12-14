@@ -369,7 +369,7 @@ export function selectBoardNet(m: Model, b: number, origin: Origin): Selection {
 
 // ------------------------------------------------------------------ links
 // The address keeps the page and the selection (#page=20&part=IC3&net=GND), so a link opens the same view.
-export function linkHash(m: Model, sel: Selection | null, sheet: number): string {
+export function linkHash(m: Model, sel: Selection | null, sheet: number, extra: string[] = []): string {
   const p: string[] = [];
   const add = (key: string, value: string) => p.push(`${key}=${encodeURIComponent(value).replace(/%2F/g, "/")}`);
   const root = m.data.schematic.sheets.findIndex((s) => s.parent === -1);
@@ -389,7 +389,23 @@ export function linkHash(m: Model, sel: Selection | null, sheet: number): string
     }
     for (const b of sel.boardNets) if (!coveredBoard.has(b)) add("net", m.data.board.nets[b]);
   }
+  p.push(...extra); // the changes view's (key=value, encoded)
   return p.length ? `#${p.join("&")}` : "";
+}
+
+/** A link's keys, each with its first value (decoded). */
+export function hashParams(hash: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const part of hash.replace(/^#/, "").split("&")) {
+    const i = part.indexOf("=");
+    if (i < 0) continue;
+    try {
+      if (!out.has(part.slice(0, i))) out.set(part.slice(0, i), decodeURIComponent(part.slice(i + 1)));
+    } catch {
+      /* not a link of ours */
+    }
+  }
+  return out;
 }
 
 export function parseLink(m: Model, hash: string): { sheet: number | null; selection: Selection | null } {

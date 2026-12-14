@@ -356,7 +356,7 @@ function ProjectPage({ name, go, stamp, uploads }: { name: string; go: (to: stri
         )}
         {uploads && <button className={quiet} onClick={() => setUploading(!uploading)} title="Upload an atlas file as a new version"><Upload size={14} /> Upload version</button>}
         {latest && (
-          <a href={openUrl(latest.id)}
+          <a href={openUrl(latest)}
              className="inline-flex h-9 items-center gap-2 rounded-lg bg-zinc-900 px-4 text-sm font-medium text-white shadow-sm transition hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200">
             Open {latest.kind === "commit" ? "latest" : latest.label} <ExternalLink size={14} />
           </a>
@@ -399,7 +399,7 @@ function CompareBar({ versions }: { versions: Version[] }) {
         <ArrowLeftRight size={14} />
       </button>
       <Select value={newer} onChange={setNewer} versions={versions} label={label} />
-      <a href={older === newer ? undefined : compareUrl(older, newer)} aria-disabled={older === newer}
+      <a href={older === newer ? undefined : compareUrl(versions.find((v) => v.id === older) ?? older, versions.find((v) => v.id === newer) ?? newer)} aria-disabled={older === newer}
          className={`ml-auto inline-flex h-9 items-center gap-2 rounded-lg px-4 text-sm font-medium transition ${older === newer ? "pointer-events-none bg-zinc-100 text-zinc-400 dark:bg-zinc-800" : "bg-zinc-900 text-white hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"}`}>
         Show changes <ArrowRight size={14} />
       </a>

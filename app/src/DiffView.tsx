@@ -447,10 +447,12 @@ interface View {
 // ------------------------------------------------------------------ the view
 /** The older and the newer version's schematic sheet or board side overlaid: what both have in
  *  grey, what only the older has in red, what only the newer has in green. */
-export function DiffView({ model, dark, onClose, show, focus }: {
+export function DiffView({ model, dark, onClose, show, focus, opened, onLink }: {
   model: Model; dark: boolean; onClose: () => void;
   show?: { where: string[]; seq: number } | null; // a changed drawing to show: ["sheet", path] or ["board", side, layer]
   focus?: { ref: string; seq: number } | null; // a part to zoom to, on the board
+  opened?: Map<string, string>; // the link the page was opened with: what to show first
+  onLink?: (parts: string[]) => void; // what is shown, for the address (key=value)
 }) {
   const old = window.KV_OLD!;
   const d = model.data;
@@ -630,6 +632,7 @@ export function DiffView({ model, dark, onClose, show, focus }: {
   }, [dpr]);
 
   const pending = useRef<Box | null>(null); // an area to show once the drawing in question is up
+  const pendingView = useRef<[number, number, number] | null>(null); // a link's area: left, top, width (mm)
   const fit = useCallback((box?: Box) => {
     if (!size[0]) return;
     const [x1, y1, x2, y2] = box ?? job.fit;
@@ -637,10 +640,36 @@ export function DiffView({ model, dark, onClose, show, focus }: {
     setView({ x: (x1 + x2) / 2 - size[0] / 2 / s, y: (y1 + y2) / 2 - size[1] / 2 / s, s });
   }, [job, size]);
   useEffect(() => {
+    const pv = pendingView.current;
+    if (pv && size[0]) {
+      pendingView.current = null;
+      setView({ x: pv[0], y: pv[1], s: size[0] / pv[2] });
+      return;
+    }
     const box = pending.current;
     pending.current = null;
     fit(box ?? undefined);
   }, [job.key, size[0] > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // a link opens on what it shows: schematic sheet or board side and layers, one version or both, the area
+  useEffect(() => {
+    if (!opened) return;
+    const w = opened.get("diff");
+    if (w === "pcb" || w === "sch") setWhat(w);
+    const sh = opened.get("dsheet");
+    if (sh) {
+      const i = sheets.findIndex((s) => (s.newer >= 0 ? d.schematic.sheets[s.newer].path : old.sheets[s.older].path) === sh);
+      if (i >= 0) setSheet(i);
+    }
+    const sd = opened.get("side");
+    if (sd === "F" || sd === "B") setSide(sd);
+    const ly = opened.get("layers");
+    if (ly && /^[a-z,]+$/.test(ly)) setLayers(ly);
+    const lk = opened.get("look");
+    if (lk === "old" || lk === "new") setLook(lk);
+    const v = (opened.get("view") ?? "").split(",").map(Number);
+    if (v.length === 3 && v.every(Number.isFinite) && v[2] > 0) pendingView.current = [v[0], v[1], v[2]];
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // the list of changes asks for a drawing or a part
   useEffect(() => {
@@ -671,6 +700,18 @@ export function DiffView({ model, dark, onClose, show, focus }: {
       setSide(s);
     }
   }, [focus?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // the address follows what is shown (once it is drawn: not at every step of a drag)
+  useEffect(() => {
+    if (!onLink) return;
+    const enc = (s: string) => encodeURIComponent(s).replace(/%2F/g, "/");
+    const parts = [`diff=${what}`];
+    if (what === "sch") parts.push(`dsheet=${enc(pick.newer >= 0 ? d.schematic.sheets[pick.newer].path : old.sheets[pick.older].path)}`);
+    else parts.push(`side=${side}`, `layers=${layers}`);
+    if (look !== "both") parts.push(`look=${look}`);
+    if (drawn && size[0]) parts.push(`view=${[drawn.x, drawn.y, size[0] / drawn.s].map((n) => n.toFixed(1)).join(",")}`);
+    onLink(parts);
+  }, [what, pick, side, layers, look, drawn]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const srv = onServer();
   const versions = useServerVersions();

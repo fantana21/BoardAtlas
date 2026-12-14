@@ -34,6 +34,13 @@ the GitHub Action write; nothing about how they are made changes.
   list shows it in the picture.
 - **Generated on this server:** the server can make atlases itself from a repository's commits,
   without releases or GitHub Actions (below).
+- **Lasting links:** a version's address names it, so it can be shared and keeps working when a
+  release file is built again: `/p/<owner>/<name>/v/<label>` (a release's tag, an upload's
+  name), `/p/<owner>/<name>/c/<commit>` (CI's or the server's atlas of a commit),
+  `/p/<owner>/<name>/latest` (the newest release) and `/p/<owner>/<name>/compare/<older>...<newer>`.
+  The address follows what is shown (the sheet, the selected part or net, and in the changes
+  view the sheet or board side, the overlay or one version, and the area), so copying it shares
+  that view. Addresses with the server's numbers (`/v/12`, `/compare?a=..&b=..`) still work.
 - **Sign in with GitHub:** only members of one GitHub organisation get in.
 - **Systems:** several projects' boards joined by their connectors: trace a pin across the
   boards and check the connections ([systems.md](systems.md)).

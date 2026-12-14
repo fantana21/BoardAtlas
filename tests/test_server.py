@@ -80,6 +80,16 @@ def test_folder_pages_and_compare(settings: Settings):
     api = client.get("/api/versions").json()
     assert {v["label"] for v in api} == {"v1", "v2"}
 
+    # lasting links, by name instead of the server's numbers
+    listed = {v["label"]: v for v in client.get("/api/projects/demo/board").json()["versions"]}
+    assert (listed["v1"]["name"], listed["v1"]["link"]) == ("v1", "/p/demo/board/v/v1")
+    assert client.get("/p/demo/board/v/v1").text == opened.text  # the same page as /v/<number>
+    assert '"label": "v2"' in client.get("/p/demo/board/latest").text  # no release: the version shown for the project
+    assert client.get("/p/demo/board/compare/v1...v2").text == cmp.text
+    gone = client.get("/p/demo/board/v/v9")
+    assert gone.status_code == 404 and "has no version v9" in gone.text
+    assert '<div id="root">' in client.get("/p/demo/board").text  # the project's page, as before
+
 
 def test_rebuilt_release_replaces_the_old_file(tmp_path: Path):
     store = Store(tmp_path)

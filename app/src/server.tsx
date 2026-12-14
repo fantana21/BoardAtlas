@@ -7,19 +7,22 @@ export interface ServerVersion {
   label: string;
   kind: "release" | "commit" | "file";
   created: string;
+  name?: string; // its lasting name (a label, a commit's hash), if it has one
+  link?: string; // its lasting address on the server
 }
 
 /** On a page of the BoardAtlas server: where it is (else null, e.g. an atlas file opened as is). */
 export const onServer = () => window.KV_SERVER ?? null;
 
 let listed: Promise<ServerVersion[]> | null = null;
+let known: ServerVersion[] = [];
 /** The project's versions, newest first. */
 export function serverVersions(): Promise<ServerVersion[]> {
   const s = onServer();
   if (!s) return Promise.resolve([]);
   listed ??= fetch(`/api/projects/${s.project.split("/").map(encodeURIComponent).join("/")}`, { credentials: "same-origin" })
     .then((r) => (r.ok ? r.json() : { versions: [] }))
-    .then((j) => j.versions as ServerVersion[])
+    .then((j) => (known = j.versions as ServerVersion[]))
     .catch(() => []);
   return listed;
 }
@@ -32,9 +35,27 @@ export function useServerVersions(): ServerVersion[] {
   return versions;
 }
 
-export const viewUrl = (id: number) => `/v/${id}`;
-export const compareUrl = (older: number, newer: number) => `/compare?a=${older}&b=${newer}`;
-export const projectUrl = () => `/p/${onServer()!.project}`;
+const projectPath = () => onServer()!.project.split("/").map(encodeURIComponent).join("/");
+// lasting addresses, by the versions' names (else the server's numbers)
+export const viewUrl = (id: number) => known.find((v) => v.id === id)?.link ?? `/v/${id}`;
+export function compareUrl(older: number, newer: number): string {
+  const a = known.find((v) => v.id === older)?.name, b = known.find((v) => v.id === newer)?.name;
+  return a && b ? `/p/${projectPath()}/compare/${encodeURIComponent(a)}...${encodeURIComponent(b)}` : `/compare?a=${older}&b=${newer}`;
+}
+export const projectUrl = () => `/p/${projectPath()}`;
+
+/** The address bar shows this page's lasting address, not the server's numbers (a link to the
+ *  latest release stays one). */
+export function lastingAddress(): void {
+  const s = onServer();
+  if (!s) return;
+  serverVersions().then(() => {
+    if (/\/latest\/?$/.test(location.pathname)) return;
+    const url = s.compare ? compareUrl(s.compare.a, s.compare.b) : viewUrl(s.id);
+    const here = decodeURIComponent(location.pathname + location.search);
+    if (decodeURIComponent(url) !== here) history.replaceState(history.state, "", url + location.hash);
+  });
+}
 
 /** The version to compare a version with: the one before it of the same kind (the release
  *  before a release), else the one just before it. */

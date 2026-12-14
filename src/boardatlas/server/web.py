@@ -63,11 +63,55 @@ def page(title: str, message: str, action: tuple[str, str] | None = None) -> HTM
 PORTAL = Path(__file__).resolve().parent / "static" / "portal.html"
 
 
-def version_json(v: Version) -> dict:
+HEX = re.compile(r"[0-9a-f]{7,40}")
+
+
+def find_version(versions: list[Version], ref: str) -> Version | None:
+    """A project's version (versions: newest first) by a name that lasts: "latest" (the newest
+    release, else the version the project is shown by), a label (a release's tag, an upload's
+    name), or a commit (7 to 40 hex digits: CI's atlas of it, else one made here, else a release)."""
+    if not versions:
+        return None
+    if ref == "latest":
+        return next((v for v in versions if v.kind == "release"), None) or preferred(versions)
+    same = [v for v in versions if v.label == ref] or [v for v in versions if v.label.lower() == ref.lower()]
+    if same:
+        return same[0]
+    if HEX.fullmatch(ref.lower()):
+        hits = [v for v in versions if v.sha.startswith(ref.lower())]
+        for good in (lambda v: v.kind == "commit" and not v.source.startswith("build:"), lambda v: v.kind == "commit",
+                     lambda v: True):
+            hit = next((v for v in hits if good(v)), None)
+            if hit:
+                return hit
+    return None
+
+
+def names_of(versions: list[Version]) -> dict[int, str]:
+    """Each version's lasting name (a commit's short hash, else its label), where that name finds
+    it (a version with the label of a newer one has none: it keeps its number)."""
+    out = {}
+    for v in versions:
+        for name in ([v.sha[:7]] if v.kind == "commit" and v.sha else []) + [v.label]:
+            if name and name != "latest" and "..." not in name and find_version(versions, name) is v:
+                out[v.id] = name
+                break
+    return out
+
+
+def project_path(project: str) -> str:
+    return "/".join(quote(x, safe="") for x in project.split("/"))
+
+
+def version_json(v: Version, names: dict[int, str] | None = None) -> dict:
+    name = (names or {}).get(v.id, "")
+    link = (f"/v/{v.id}" if not name else f"/p/{project_path(v.project)}/c/{name}" if v.kind == "commit" and HEX.fullmatch(name)
+            else f"/p/{project_path(v.project)}/v/{quote(name, safe='')}")
     return {**{k: getattr(v, k) for k in ("id", "project", "label", "kind", "ref", "sha", "created", "title", "atlas",
                                           "size")}, "uploaded": v.source.startswith("upload:"),
             "built": v.source.startswith("build:"),  # built by this server
-            "removable": v.source.startswith(("upload:", "build:"))}  # can be removed on the page
+            "removable": v.source.startswith(("upload:", "build:")),  # can be removed on the page
+            "name": name, "link": link}  # its lasting name and link (else its number)
 
 
 PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,79}(/[A-Za-z0-9._ -]{1,80}){0,2}")
@@ -171,6 +215,22 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
 
     @app.get("/p/{project:path}")
     def project_page(project: str):
+        """A project's page; with a lasting name after it a version (…/v/<label>, …/c/<commit>,
+        …/latest: the newest release) or two compared (…/compare/<older>...<newer>)."""
+        for pattern in (r"(?P<p>.+?)/latest", r"(?P<p>.+?)/v/(?P<ref>.+)", r"(?P<p>.+?)/c/(?P<ref>[0-9a-fA-F]{7,40})",
+                        r"(?P<p>.+?)/compare/(?P<a>.+?)\.\.\.(?P<b>.+)"):
+            m = re.fullmatch(pattern, project)
+            versions = store.versions(m["p"]) if m else []
+            if not versions:
+                continue
+            refs = [m["a"], m["b"]] if "a" in m.groupdict() else [m.groupdict().get("ref") or "latest"]
+            found = [find_version(versions, r) for r in refs]
+            missing = [r for r, v in zip(refs, found) if v is None]
+            if missing:
+                gone = page("Not found", f"{m['p']} has no version {missing[0]}.", ("All versions", f"/p/{project_path(m['p'])}"))
+                gone.status_code = 404
+                return gone
+            return compared(found[0].id, found[1].id) if len(found) == 2 else show(found[0])
         return portal()
 
     @app.get("/s/{slug}")
@@ -190,9 +250,10 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         out = []
         for name, count, newest in store.projects():
             release = next((v for v in store.versions(name) if v.kind == "release"), None)
+            names = names_of(store.versions(name))
             out.append({"project": name, "title": newest.title or name, "count": count,
-                        "newest": version_json(newest), "release": version_json(release) if release else None,
-                        "preferred": version_json(preferred(store.versions(name)))})
+                        "newest": version_json(newest, names), "release": version_json(release, names) if release else None,
+                        "preferred": version_json(preferred(store.versions(name)), names)})
         have = {p["project"].lower() for p in out}
         for r in poller.repos.all():  # watched, nothing fetched or built yet
             if r["repo"].lower() not in have:
@@ -206,9 +267,9 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         if not versions and not watched:
             raise HTTPException(404, "No such project")
         name = project if versions else watched["repo"]
-        why = why_kept(name)
+        why, names = why_kept(name), names_of(versions)
         return {"project": name, "title": versions[0].title if versions and versions[0].title else name,
-                "versions": [version_json(v) for v in versions], "watched": watched,
+                "versions": [version_json(v, names) for v in versions], "watched": watched,
                 "deletable": not why, "why_kept": why}
 
     def why_kept(project: str) -> str:
@@ -297,7 +358,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             for vid in r["versions"]:
                 if vid not in labels:
                     v = store.get(vid)
-                    labels[vid] = version_json(v) if v else None
+                    labels[vid] = version_json(v, names_of(store.versions(v.project))) if v else None
             r["versions"] = [labels[vid] for vid in r["versions"] if labels.get(vid)]
         return rows
 
@@ -416,10 +477,11 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         except httpx.HTTPError as e:
             raise HTTPException(502, f"GitHub did not answer: {e}")
         versions = store.versions(name)
+        names = names_of(versions)
         made: dict[str, list] = {}
         for v in versions:
             if v.sha:
-                made.setdefault(v.sha, []).append(version_json(v))
+                made.setdefault(v.sha, []).append(version_json(v, names))
         latest_build: dict[str, dict] = {}
         for b in store.builds(name, limit=1000):  # newest first
             latest_build.setdefault(b["sha"], b)
@@ -466,7 +528,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         except ValueError:
             raise HTTPException(422, "This is not a BoardAtlas page (a viewer HTML file made by boardatlas)")
         store.event_add("upload", f"uploaded as {v.label}", project, [v.id], by=user(request) or "")
-        return version_json(v)
+        return version_json(v, names_of(store.versions(v.project)))
 
     def forget_version(vid: int) -> None:
         store.remove(vid)
@@ -531,7 +593,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         boards, versions = systems.resolve(system)
         return {"slug": slug, "definition": system.to_json(), "boards": {
             name: {"project": b["project"], "version": b.get("version") or "latest",
-                   "resolved": version_json(versions[name]) if versions.get(name) else None,
+                   "resolved": version_json(versions[name], names_of(store.versions(versions[name].project))) if versions.get(name) else None,
                    "connectors": [[ref, n, boards[name].value(ref)] for ref, n in boards[name].connectors()]
                    if name in boards else [],
                    "parts": big_parts(boards[name]) if name in boards else []}
@@ -597,7 +659,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             table = joined.pin_table(source, target)
         except ValueError as e:
             raise HTTPException(404, str(e))
-        return {**table, "versions": {n: version_json(v) for n, v in versions.items() if v}}
+        return {**table, "versions": {n: version_json(v, names_of(store.versions(v.project))) for n, v in versions.items() if v}}
 
     @app.get("/api/systems/{slug}/pins.csv")
     def api_system_pins(slug: str, at: str = ""):
@@ -676,11 +738,14 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         v = store.get(vid)
         if not v:
             raise HTTPException(404, "No such version")
-        page = store.page(v)
+        return show(v)
+
+    def show(v: Version) -> HTMLResponse:
+        atlas = store.page(v)
         try:
-            return HTMLResponse(on_viewer(page, server_script(v)))
+            return HTMLResponse(on_viewer(atlas, server_script(v)))
         except ValueError:  # not laid out as expected: the page as it is
-            return HTMLResponse(page)
+            return HTMLResponse(atlas)
 
     viewer = hashlib.sha256(TEMPLATE.read_bytes()).hexdigest()[:10]  # comparisons made on another viewer are made again
 
@@ -706,6 +771,11 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
 
     @app.get("/api/versions")
     def api_versions():
-        return [version_json(v) for name, _, _ in store.projects() for v in store.versions(name)]
+        out = []
+        for name, _, _ in store.projects():
+            versions = store.versions(name)
+            names = names_of(versions)
+            out += [version_json(v, names) for v in versions]
+        return out
 
     return app

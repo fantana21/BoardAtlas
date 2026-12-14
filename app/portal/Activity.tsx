@@ -87,7 +87,7 @@ export function PullLog({ go, stamp, onSync, syncing }: { go: (to: string) => vo
                   </span>
                   <span className="ml-auto flex items-center gap-3 text-xs">
                     {e.kind === "failed" && e.build && <a href={buildLogUrl(e.build)} target="_blank" rel="noreferrer" className="text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100">Log</a>}
-                    {e.versions.length === 1 && v && <a href={openUrl(v.id)} className="inline-flex items-center gap-1 font-medium hover:underline underline-offset-4">Open <ArrowRight size={12} /></a>}
+                    {e.versions.length === 1 && v && <a href={openUrl(v)} className="inline-flex items-center gap-1 font-medium hover:underline underline-offset-4">Open <ArrowRight size={12} /></a>}
                     {e.versions.length > 1 && (
                       <Link to={`/p/${e.project}`} go={go} className="inline-flex items-center gap-1 font-medium hover:underline underline-offset-4">All {e.versions.length} <ArrowRight size={12} /></Link>
                     )}

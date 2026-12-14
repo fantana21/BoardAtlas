@@ -636,7 +636,7 @@ function BoardsPanel({ info, order, busy, onSave }: {
                 </Select>
               </div>
               <p className={`mt-2 text-xs ${b.resolved ? "text-zinc-500" : "text-red-600"}`}>
-                {b.resolved ? <>Using <a className="font-medium hover:underline" href={openUrl(b.resolved.id)} target="_blank" rel="noreferrer">{b.resolved.kind === "commit" ? `${b.resolved.ref} ${b.resolved.sha.slice(0, 7)}` : b.resolved.label}</a> · {b.connectors.length} connectors</> : "No such version"}
+                {b.resolved ? <>Using <a className="font-medium hover:underline" href={openUrl(b.resolved)} target="_blank" rel="noreferrer">{b.resolved.kind === "commit" ? `${b.resolved.ref} ${b.resolved.sha.slice(0, 7)}` : b.resolved.label}</a> · {b.connectors.length} connectors</> : "No such version"}
               </p>
             </div>
           );

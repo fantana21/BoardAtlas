@@ -6,8 +6,8 @@ import { BomPanel } from "./BomPanel";
 import { ChangesPanel } from "./ChangesPanel";
 import { ChecksPanel } from "./ChecksPanel";
 import { canDiff, DiffView } from "./DiffView";
-import { before, compareUrl, onServer, projectUrl, useServerVersions, VersionSelect, viewUrl } from "./server";
-import { linkHash, loadModel, parseLink, type Marker, type Model, type Selection } from "./data";
+import { before, compareUrl, lastingAddress, onServer, projectUrl, useServerVersions, VersionSelect, viewUrl } from "./server";
+import { hashParams, linkHash, loadModel, parseLink, type Marker, type Model, type Selection } from "./data";
 import { Inspector } from "./Inspector";
 import { SchematicPane } from "./SchematicPane";
 import { SearchBox } from "./SearchBox";
@@ -41,6 +41,9 @@ export function App() {
   const [diffFocus, setDiffFocus] = useState<{ ref: string; seq: number } | null>(null);
   const srv = onServer();
   const versions = useServerVersions();
+  const [opened] = useState(() => hashParams(location.hash)); // the link this page was opened with
+  const [diffLink, setDiffLink] = useState<string[]>([]); // the changes view's part of the address
+  useEffect(lastingAddress, []);
 
   useEffect(() => {
     if (typeof DecompressionStream === "undefined") {
@@ -52,7 +55,7 @@ export function App() {
         const link = parseLink(m, location.hash);
         setSelection(link.selection);
         setStart(link.sheet);
-        if (m.data.changes && window.KV_SERVER?.compare) setDock("changes"); // a comparison opens on its changes
+        if (m.data.changes && window.KV_SERVER?.compare && opened.get("diff") !== "off") setDock("changes"); // a comparison opens on its changes
       }
       setModel(m);
     }, (e) => setError(String(e)));
@@ -61,9 +64,10 @@ export function App() {
   // the address follows the page and the selection; a link typed or pasted into it is followed
   useEffect(() => {
     if (!model || page === null) return;
-    const hash = linkHash(model, selection, page);
+    const diff = dock === "changes" && canDiff() ? diffLink : srv?.compare ? ["diff=off"] : [];
+    const hash = linkHash(model, selection, page, diff);
     if (hash !== location.hash) history.replaceState(null, "", hash || location.pathname + location.search);
-  }, [model, selection, page]);
+  }, [model, selection, page, dock, diffLink]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!model) return;
@@ -225,7 +229,8 @@ export function App() {
                                 vector={pcbVector} onToggleVector={() => setPcbVector(!pcbVector)}
                                 look={boardLook} onLook={setBoardLook} />} />
           {dock === "changes" && d.changes && canDiff() && (
-            <DiffView model={model} dark={dark} show={diffShow} focus={diffFocus} onClose={() => setDock(null)} />
+            <DiffView model={model} dark={dark} show={diffShow} focus={diffFocus} onClose={() => setDock(null)}
+                      opened={opened} onLink={setDiffLink} />
           )}
           {bom && (
             <div className="absolute inset-y-0 right-0 z-30">
