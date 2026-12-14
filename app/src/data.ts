@@ -84,6 +84,9 @@ export interface Data {
     // rewired: [net, pads joined, pads left, old name if it changed]
     nets: { rewired: [string, string[], string[], string?][]; renamed: [string, string][]; added: string[]; removed: string[] };
     routing: [string, number, number][]; // net, old and new routed length
+    pours?: [string, string, number, number][]; // net, side, area before and after (mm²)
+    // drawings that changed: where (["sheet", path] or ["board", side, layer]; "*": most of them), shapes gone, added
+    drawings?: [string[], number, number, string?][]; // ... and the change in words, if simple
   };
 }
 
@@ -113,6 +116,8 @@ declare global {
     KV_DATA?: string;
     KV_SVGS?: string[];
     KV_IMGS?: string[];
+    // put in by the BoardAtlas server: which project and version this is, on a comparison both versions
+    KV_SERVER?: { project: string; id: number; label: string; compare?: { a: number; b: number } };
   }
 }
 

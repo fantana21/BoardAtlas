@@ -35,7 +35,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from boardatlas import __version__
-from boardatlas.compare import compare, is_empty, markdown as changes_markdown, read_atlas
+from boardatlas.compare import compare, drawing_changes, is_empty, markdown as changes_markdown, read_atlas, svgs_of
 from boardatlas.kicad import KiCadCli, child, children, find_kicad_bin, log, parse_sexpr
 
 TEMPLATE = Path(__file__).resolve().parent / "template" / "index.html"
@@ -1027,7 +1027,9 @@ def main() -> None:
         **({"checks": checks} if checks else {}),
     }
     if args.compare:
-        changes = compare(read_atlas(args.compare), data)
+        old = read_atlas(args.compare)
+        changes = compare(old, data)
+        changes["drawings"] = drawing_changes(old, svgs_of(args.compare.read_text(encoding="utf-8")), data, svgs)
         data["changes"] = changes
         log(f"compared with {args.compare.name}: " + ("no changes" if is_empty(changes) else "changes listed in the page"))
         if args.changes:

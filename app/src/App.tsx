@@ -1,4 +1,4 @@
-import { Blend, Check, Columns2, CircuitBoard, GitCompare, Link, ListChecks, Loader2, Moon, Rows2, ScanSearch, ShieldAlert, Sun, Tag } from "lucide-react";
+import { ArrowLeft, Check, Columns2, CircuitBoard, GitCompare, Link, ListChecks, Loader2, Moon, Rows2, ScanSearch, ShieldAlert, Sun, Tag } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePref } from "./prefs";
 import { BoardPane, type BoardLook, type BoardMode } from "./BoardPane";
@@ -6,6 +6,7 @@ import { BomPanel } from "./BomPanel";
 import { ChangesPanel } from "./ChangesPanel";
 import { ChecksPanel } from "./ChecksPanel";
 import { canDiff, DiffView } from "./DiffView";
+import { before, compareUrl, onServer, projectUrl, useServerVersions, VersionSelect, viewUrl } from "./server";
 import { linkHash, loadModel, parseLink, type Marker, type Model, type Selection } from "./data";
 import { Inspector } from "./Inspector";
 import { SchematicPane } from "./SchematicPane";
@@ -35,7 +36,11 @@ export function App() {
   const [copied, setCopied] = useState(false);
   const [dock, setDock] = useState<"checks" | "changes" | null>(null); // the panel beside the views
   const [marker, setMarker] = useState<Marker | null>(null); // a check's finding being shown
-  const [diff, setDiff] = useState(false); // the picture diff of a comparison, over the views
+  // the changes view: the list beside the views, and (on the server) the picture diff over them
+  const [diffShow, setDiffShow] = useState<{ where: string[]; seq: number } | null>(null);
+  const [diffFocus, setDiffFocus] = useState<{ ref: string; seq: number } | null>(null);
+  const srv = onServer();
+  const versions = useServerVersions();
 
   useEffect(() => {
     if (typeof DecompressionStream === "undefined") {
@@ -47,6 +52,7 @@ export function App() {
         const link = parseLink(m, location.hash);
         setSelection(link.selection);
         setStart(link.sheet);
+        if (m.data.changes && window.KV_SERVER?.compare) setDock("changes"); // a comparison opens on its changes
       }
       setModel(m);
     }, (e) => setError(String(e)));
@@ -101,15 +107,29 @@ export function App() {
     <div className="flex h-screen flex-col bg-zinc-100 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-zinc-200 bg-white px-4 dark:border-zinc-800 dark:bg-zinc-900">
         <div className="flex min-w-0 items-center gap-2.5">
+          {srv && (
+            <a href={projectUrl()} title="Back to all versions of this board"
+               className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 px-2.5 text-xs font-medium text-zinc-600 hover:border-zinc-300 hover:text-zinc-900 dark:border-zinc-700 dark:text-zinc-300 dark:hover:text-zinc-100">
+              <ArrowLeft size={14} /> Versions
+            </a>
+          )}
           <span className="flex size-8 items-center justify-center rounded-lg bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow">
             <CircuitBoard size={17} />
           </span>
           <div className="min-w-0 leading-tight">
             <div className="truncate text-sm font-semibold">{d.title}</div>
-            <div className="truncate text-[11px] text-zinc-500">
-              {d.version ? <span className="mr-1.5 rounded bg-sky-500/15 px-1.5 font-medium text-sky-700 dark:text-sky-300">{d.version}</span> : null}
-              generated {d.generated}
-            </div>
+            {srv ? (
+              <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
+                <VersionSelect value={srv.id} versions={versions} title="Show another version"
+                               onChange={(id) => id !== srv.id && (location.href = viewUrl(id) + location.hash)} />
+                <span className="truncate">generated {d.generated}</span>
+              </div>
+            ) : (
+              <div className="truncate text-[11px] text-zinc-500">
+                {d.version ? <span className="mr-1.5 rounded bg-sky-500/15 px-1.5 font-medium text-sky-700 dark:text-sky-300">{d.version}</span> : null}
+                generated {d.generated}
+              </div>
+            )}
           </div>
         </div>
         <div className="flex flex-1 justify-center px-2">
@@ -157,19 +177,27 @@ export function App() {
               </span>
             </IconButton>
           )}
-          {d.changes && (
-            <IconButton title={`Changes since ${d.changes.since || "the earlier version"}`} active={dock === "changes"} onClick={() => {
-              setDock(dock === "changes" ? null : "changes");
-              setBom(false);
-            }}>
-              <GitCompare size={15} />
-            </IconButton>
-          )}
-          {d.changes && canDiff() && (
-            <IconButton title={`Picture diff: the schematic and board of ${window.KV_OLD!.label} and this version overlaid`} active={diff} onClick={() => setDiff(!diff)}>
-              <Blend size={15} />
-            </IconButton>
-          )}
+          {(d.changes || srv) && (() => {
+            // on the server, a version's changes are always the server's own comparison (with the picture
+            // diff), not a list the atlas may carry from when it was built
+            const listed = !!d.changes && (!srv || !!srv.compare);
+            const prev = srv && !listed ? before(versions, srv.id) : undefined;
+            return (
+              <IconButton active={dock === "changes"} disabled={!listed && !prev}
+                          title={listed ? `Changes since ${d.changes!.since || "the earlier version"}: the list, and the schematic and board overlaid`
+                            : prev ? `Changes since ${prev.label}` : "No earlier version to compare with"}
+                          onClick={() => {
+                            if (!listed) {
+                              if (srv && prev) location.href = compareUrl(prev.id, srv.id);
+                              return;
+                            }
+                            setDock(dock === "changes" ? null : "changes");
+                            setBom(false);
+                          }}>
+                <GitCompare size={15} /><span className="text-[11px] font-medium">Changes</span>
+              </IconButton>
+            );
+          })()}
           <IconButton title="Bill of materials" active={bom} onClick={() => {
             setBom(!bom);
             setDock(null);
@@ -196,7 +224,9 @@ export function App() {
                                 autoZoom={autoZoom} rotation={rotation} onRotate={() => setRotation((rotation + 90) % 360)}
                                 vector={pcbVector} onToggleVector={() => setPcbVector(!pcbVector)}
                                 look={boardLook} onLook={setBoardLook} />} />
-          {diff && <DiffView model={model} dark={dark} onClose={() => setDiff(false)} />}
+          {dock === "changes" && d.changes && canDiff() && (
+            <DiffView model={model} dark={dark} show={diffShow} focus={diffFocus} onClose={() => setDock(null)} />
+          )}
           {bom && (
             <div className="absolute inset-y-0 right-0 z-30">
               <BomPanel model={model} selection={selection} onSelect={select} onClose={() => setBom(false)} />
@@ -211,9 +241,9 @@ export function App() {
           }} />
         )}
         {dock === "changes" && d.changes && <ChangesPanel model={model} onSelect={(s) => {
-          setDiff(false);
           select(s);
-        }} onClose={() => setDock(null)} onDiff={canDiff() ? () => setDiff(true) : undefined} />}
+          if (canDiff() && s.refs.length === 1) setDiffFocus({ ref: s.refs[0], seq: Date.now() }); // shown in the picture diff
+        }} onClose={() => setDock(null)} onShowDrawing={canDiff() ? (where) => setDiffShow({ where, seq: Date.now() }) : undefined} />}
       </main>
 
       <footer className="flex h-7 shrink-0 items-center gap-4 border-t border-zinc-200 bg-white px-4 text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">

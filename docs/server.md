@@ -8,12 +8,16 @@ the GitHub Action write; nothing about how they are made changes.
 - **Versions:** every release's viewer file and every viewer CI built on the watched branches.
   A release file built again replaces the one before. CI artifacts expire on GitHub after a
   while; the server keeps its copy.
-- **Open** any version: the atlas as it is, with a link back to the versions.
-- **Compare** any two versions of a project: the newer one opens with its **Changes** panel
-  listing what changed since the older one (parts, connections, routing), as `--compare` does,
-  and a **picture diff**: both versions' schematic sheets and board sides overlaid, what both
-  have in grey, what only the older has in red, what only the newer has in green, the changed
-  parts framed. Comparison pages use the server's own viewer, whatever viewer the atlases carry.
+- **Open** any version, on the server's own viewer whatever viewer the atlas was made with: a
+  **Versions** button back to the project, a choice of the project's versions to switch to,
+  and one **Changes** button.
+- **Changes:** two versions compared (on the project page, or **Changes** in a version, which
+  takes the version before it). The view has a choice of both versions, the **picture diff**
+  (both versions' schematic sheets and board sides overlaid: grey in both, red only in the
+  older, green only in the newer, the changed parts framed) and the list: parts, connections,
+  routing (also when only its shape changed), copper pours, and drawings (sheets and board
+  layers whose drawing changed, e.g. text, silkscreen, drill sizes). A drawing or a part in the
+  list shows it in the picture.
 - **Builds:** the server can build atlases itself from a repository's commits, without releases
   or GitHub Actions (below).
 - **Sign in with GitHub:** only members of one GitHub organisation get in.

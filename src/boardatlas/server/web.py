@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from starlette.middleware.sessions import SessionMiddleware
 
 from boardatlas import __version__
-from boardatlas.compare import compare, diff_page, page_data
+from boardatlas.compare import compare, diff_page, drawing_changes, on_viewer, page_data, svgs_of
 from boardatlas.system import PIN_COLUMNS, connection_pins, footprint_view, leaf, mate, suggest
 
 from .config import Settings
@@ -71,13 +71,6 @@ def version_json(v: Version) -> dict:
 
 PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,79}(/[A-Za-z0-9._ -]{1,80}){0,2}")
 MAX_UPLOAD = 300 * 1024 * 1024
-# a compare page opens with its list of changes showing (the atlas's own viewer has it behind a
-# header button, closed); works with every viewer that has the list (0.1.4 on)
-OPEN_CHANGES = ("<script>(function(){var n=0,t=setInterval(function(){"
-                "var b=document.querySelector('button[title^=\"Changes since\"]');"
-                "if(b||++n>150){clearInterval(t);if(b)b.click();}},100);})();</script>")
-
-
 def render_png(page_text: str, side: str = "F") -> bytes | None:
     """The ray-traced picture of a board side inside an atlas page, if it has one (the back as
     seen from below)."""
@@ -539,21 +532,23 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             cached.write_bytes(png)
         return FileResponse(cached, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
-    def back_link(p: str, project: str, note: str = "", extra: str = "") -> str:
-        # in the middle of the atlas's footer bar, over its usage hint, not over the views or panels
-        bar = (f'<a href="/p/{esc(project)}" style="position:fixed;left:50%;transform:translateX(-50%);bottom:3px;'
-               'z-index:9999;background:#18181b;color:#f4f4f5;border:1px solid #3f3f46;font:500 11px/1.7 system-ui;'
-               f'padding:0 10px;border-radius:999px;text-decoration:none;white-space:nowrap">← All versions{esc(note)}</a>'
-               + extra)
-        cut = p.rfind("</body>")
-        return p[:cut] + bar + p[cut:] if cut >= 0 else p + bar
+    def server_script(v: Version, compared: dict | None = None) -> str:
+        """Tells the viewer where it is: the project and version, on a comparison both versions
+        (for its back button, its version choice and its changes view)."""
+        info = {"project": v.project, "id": v.id, "label": v.label, **({"compare": compared} if compared else {})}
+        return "<script>window.KV_SERVER=" + json.dumps(info).replace("</", "<\\/") + ";</script>"
 
     @app.get("/v/{vid}", response_class=HTMLResponse)
     def view(vid: int):
+        """A version on the server's own viewer (with a way back and to the other versions)."""
         v = store.get(vid)
         if not v:
             raise HTTPException(404, "No such version")
-        return HTMLResponse(back_link(store.page(v), v.project))
+        page = store.page(v)
+        try:
+            return HTMLResponse(on_viewer(page, server_script(v)))
+        except ValueError:  # not laid out as expected: the page as it is
+            return HTMLResponse(page)
 
     @app.get("/compare", response_class=HTMLResponse)
     def compared(a: int, b: int):
@@ -568,11 +563,12 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             new, old = page_data(new_page), page_data(old_page)
             new.pop("changes", None)
             changes = compare(old, new)
+            changes["drawings"] = drawing_changes(old, svgs_of(old_page), new, svgs_of(new_page))
             changes["since"] = va.label  # the server's names for the two, not what the files carry
             new["changes"] = changes
-            cached.write_text(diff_page(new_page, old_page, new, va.label, vb.label), encoding="utf-8")
-        return HTMLResponse(back_link(cached.read_text(encoding="utf-8"), vb.project,
-                                      f" · {vb.label} since {va.label}", OPEN_CHANGES))
+            cached.write_text(diff_page(new_page, old_page, new, va.label, vb.label,
+                                        server_script(vb, {"a": a, "b": b})), encoding="utf-8")
+        return HTMLResponse(cached.read_text(encoding="utf-8"))
 
     @app.get("/api/versions")
     def api_versions():

@@ -28,8 +28,9 @@ BoardAtlas suggests its contents.
 
 - **boards:** a short name for each board, and its atlas file (relative to the system file). On
   the server a board is a project instead: `{"project": "owner/name", "version": "latest"}`,
-  where the version is `latest` (newest of any kind), `release` (newest release) or a label
-  such as a tag.
+  where the version is `latest` (the latest tagged version: the newest release, else the newest
+  upload, else the newest build), `newest` (builds included), `release` (releases only) or a
+  label such as a tag.
 - **connections:** `BOARD.REFERENCE` on both ends. `pins` says how the pins meet:
   - `direct` (the default): pin n to pin n, as mated board-to-board connectors and most flat
     cables do;

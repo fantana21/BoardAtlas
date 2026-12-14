@@ -7,10 +7,14 @@
   or GitHub Actions. An Altium design is converted first by a command of the repository's
   own. Set up per repository on its page; new commits are built by themselves only once that
   is switched on, else on request. Builds have logs and can be removed.
-- **Picture diff:** comparison pages overlay the two versions' schematic sheets and board
-  sides (in both: grey, only in the older: red, only in the newer: green) and frame the
-  changed parts. They use the server's own viewer, whatever viewer the atlases carry, and
-  open with the list of changes showing.
+- **Changes, one view:** comparing two versions shows the list of changes and a picture diff
+  of the two versions' schematic sheets and board sides (in both: grey, only in the older:
+  red, only in the newer: green; the changed parts framed), with a choice of both versions.
+  On the server every atlas opens on the server's own viewer, with a **Versions** button
+  back, a choice of the project's versions, and one **Changes** button.
+- **Comparisons find more:** copper pours, routing laid differently at the same length, and
+  drawings that changed (sheets and board layers: text, silkscreen, drill sizes, said in words
+  where simple, e.g. "251 circles (holes) Ø0.35 → Ø0.375 mm"); also in `--compare`.
 - **Connectors:** two more pin mappings, rows swapped and mirrored end to end. A check view
   per connection shows both connectors in the ray-traced pictures with pin 1 marked, how well
   each mapping fits, and the pins. `boardatlas-system mate` and `pins`; a pins CSV of every
@@ -19,7 +23,7 @@
   sensor on an FPGA). `boardatlas-system map`.
 - **Projects on the page:** watch a GitHub repository or upload an atlas file; uploads can be
   removed. A system's boards can use any version the server has, chosen in one place at the
-  top of its page.
+  top of its page; "latest" is the latest tag (a release, else an upload, else a build).
 
 ## 0.2.1
 

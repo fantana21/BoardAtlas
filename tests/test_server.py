@@ -62,13 +62,14 @@ def test_folder_pages_and_compare(settings: Settings):
     assert client.get(f"/api/render/{by_label['v1'].id}").status_code == 404  # made-up atlases have no picture
     assert client.post("/api/refresh").json() == {"ok": True}
 
-    opened = client.get(f"/v/{by_label['v1'].id}")
-    assert opened.status_code == 200 and 'href="/p/demo/board"' in opened.text and "All versions" in opened.text
+    opened = client.get(f"/v/{by_label['v1'].id}")  # on the server's viewer, which is told where it is
+    assert opened.status_code == 200 and f'window.KV_SERVER={{"project": "demo/board", "id": {by_label["v1"].id}, "label": "v1"}}' in opened.text
+    assert page_data(opened.text)["version"] == "v1"
 
     cmp = client.get(f"/compare?a={by_label['v1'].id}&b={by_label['v2'].id}")
     changes = page_data(cmp.text)["changes"]
     assert changes["since"] == "v1"
-    assert 'title^="Changes since"' in cmp.text and 'title^="Changes since"' not in opened.text  # opens the list
+    assert f'"compare": {{"a": {by_label["v1"].id}, "b": {by_label["v2"].id}}}' in cmp.text  # opens the changes view
     older = json.loads(cmp.text.split("window.KV_OLD=", 1)[1].split(";</script>", 1)[0])  # the older drawings, for the picture diff
     assert older["label"] == "v1" and [f[0] for f in older["footprints"]] == ["R1"] and older["svgs"] == []
     assert '<div id="root">' in cmp.text and "<!--KV_DATA-->" not in cmp.text  # on this package's viewer

@@ -626,8 +626,9 @@ function BoardsPanel({ info, order, busy, onSave }: {
               <p className="mt-1 truncate font-mono text-[11px] text-zinc-500">{b.project}</p>
               <div className="mt-3 flex items-center gap-2">
                 <Select value={b.version} onChange={(v) => setVersion(name, v)} className="flex-1">
-                  <option value="latest">Latest of any kind</option>
-                  <option value="release">Latest release</option>
+                  <option value="latest">Latest tag (release, else upload, else build)</option>
+                  <option value="newest">Newest, builds included</option>
+                  <option value="release">Latest release only</option>
                   {groups.map(([title, labels]) => (
                     <optgroup key={title} label={title}>{labels.map((l) => <option key={l} value={l}>{l}</option>)}</optgroup>
                   ))}

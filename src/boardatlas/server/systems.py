@@ -63,11 +63,14 @@ class Systems:
 
     # -------------------------------------------------------------- the boards' atlases
     def version_of(self, board: dict) -> Version | None:
-        """The version a board names: "latest" (newest of any kind), "release" (newest release)
-        or a label (e.g. a tag)."""
+        """The version a board names: "latest" (the latest tagged version: the newest release,
+        else the newest upload or file, else the newest build), "newest" (builds included),
+        "release" (the newest release only) or a label (e.g. a tag)."""
         versions = self.store.versions(board["project"])
         wanted = board.get("version") or "latest"
         if wanted == "latest":
+            return next((v for kind in ("release", "file", "commit") for v in versions if v.kind == kind), None)
+        if wanted == "newest":
             return versions[0] if versions else None
         if wanted == "release":
             return next((v for v in versions if v.kind == "release"), None)

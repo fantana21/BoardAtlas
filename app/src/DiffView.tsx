@@ -1,6 +1,7 @@
 import { Maximize2, Minus, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { gunzipText, type Model } from "./data";
+import { compareUrl, onServer, useServerVersions, VersionSelect } from "./server";
 import { Segmented } from "./ui";
 
 type Box = [number, number, number, number];
@@ -83,7 +84,11 @@ interface View {
 // ------------------------------------------------------------------ the view
 /** The older and the newer version's schematic sheet or board side overlaid: what both have in
  *  grey, what only the older has in red, what only the newer has in green. */
-export function DiffView({ model, dark, onClose }: { model: Model; dark: boolean; onClose: () => void }) {
+export function DiffView({ model, dark, onClose, show, focus }: {
+  model: Model; dark: boolean; onClose: () => void;
+  show?: { where: string[]; seq: number } | null; // a changed drawing to show: ["sheet", path] or ["board", side, layer]
+  focus?: { ref: string; seq: number } | null; // a part to zoom to, on the board
+}) {
   const old = window.KV_OLD!;
   const d = model.data;
   const [what, setWhat] = useState<"sch" | "pcb">("sch");
@@ -158,13 +163,51 @@ export function DiffView({ model, dark, onClose }: { model: Model; dark: boolean
     return () => ro.disconnect();
   }, [dpr]);
 
-  const fit = useCallback(() => {
+  const pending = useRef<Box | null>(null); // an area to show once the drawing in question is up
+  const fit = useCallback((box?: Box) => {
     if (!size[0]) return;
-    const [x1, y1, x2, y2] = job.fit;
+    const [x1, y1, x2, y2] = box ?? job.fit;
     const s = Math.min(size[0] / (x2 - x1), size[1] / (y2 - y1)) * 0.95;
     setView({ x: (x1 + x2) / 2 - size[0] / 2 / s, y: (y1 + y2) / 2 - size[1] / 2 / s, s });
   }, [job, size]);
-  useEffect(fit, [job.key, size[0] > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const box = pending.current;
+    pending.current = null;
+    fit(box ?? undefined);
+  }, [job.key, size[0] > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // the list of changes asks for a drawing or a part
+  useEffect(() => {
+    if (!show) return;
+    const w = show.where;
+    if (w[0] === "sheet") {
+      setWhat("sch");
+      const i = sheets.findIndex((s) => s.newer >= 0 && d.schematic.sheets[s.newer].path === w[1]);
+      if (i >= 0) setSheet(i);
+    } else {
+      setWhat("pcb");
+      if (w[1] === "F" || w[1] === "B") setSide(w[1]);
+      if (w[2] && w[2] !== "*") setLayers(w[2] === "edge" ? "cu,silk,edge" : `${w[2]},edge`);
+    }
+  }, [show?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!focus) return;
+    const f = d.board.footprints.find((x) => x.ref === focus.ref);
+    const o = old.footprints.find((x) => x[0] === focus.ref);
+    const s = f?.side ?? o?.[1], b = f?.box ?? o?.[2];
+    if (!s || !b) return;
+    const m = Math.max(4, b[2] - b[0], b[3] - b[1]);
+    const area: Box = s === "B" ? [-b[2] - m, b[1] - m, -b[0] + m, b[3] + m] : [b[0] - m, b[1] - m, b[2] + m, b[3] + m];
+    if (what === "pcb" && side === s) fit(area);
+    else {
+      pending.current = area;
+      setWhat("pcb");
+      setSide(s);
+    }
+  }, [focus?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const srv = onServer();
+  const versions = useServerVersions();
 
   // draw both versions of the visible area and blend them, once the view has settled
   useEffect(() => {
@@ -244,7 +287,16 @@ export function DiffView({ model, dark, onClose }: { model: Model; dark: boolean
   return (
     <div className="absolute inset-0 z-40 flex flex-col bg-white dark:bg-[#0b0d10]">
       <div className="flex flex-wrap items-center gap-2 border-b border-zinc-200 bg-white px-3 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-900">
-        <span className="text-sm font-semibold">Picture diff</span>
+        <span className="text-sm font-semibold">Changes</span>
+        {srv?.compare && (
+          <span className="flex items-center gap-1.5">
+            <VersionSelect value={srv.compare.a} versions={versions} title="The older version"
+                           onChange={(id) => id !== srv.compare!.a && (location.href = compareUrl(id, srv.compare!.b))} />
+            <span className="text-zinc-400">→</span>
+            <VersionSelect value={srv.compare.b} versions={versions} title="The newer version"
+                           onChange={(id) => id !== srv.compare!.b && (location.href = compareUrl(srv.compare!.a, id))} />
+          </span>
+        )}
         <Segmented<"sch" | "pcb"> value={what} onChange={setWhat} options={[{ value: "sch", label: "Schematic", title: "Schematic sheets" }, { value: "pcb", label: "Board", title: "Board sides" }]} />
         {what === "sch" ? (
           <select value={sheet} onChange={(e) => setSheet(Number(e.target.value))}
@@ -264,6 +316,7 @@ export function DiffView({ model, dark, onClose }: { model: Model; dark: boolean
               <option value="silk,edge">Silkscreen and outline</option>
               <option value="fab,edge">Fabrication drawing</option>
               <option value="mask,edge">Solder mask</option>
+              <option value="crtyd,edge">Courtyards</option>
             </select>
           </>
         )}
@@ -276,8 +329,8 @@ export function DiffView({ model, dark, onClose }: { model: Model; dark: boolean
           {busy && <span className="mr-2 text-zinc-400">drawing…</span>}
           <button className="rounded p-1.5 hover:bg-zinc-200 dark:hover:bg-zinc-800" title="Zoom out" onClick={() => zoom(1 / 1.5)}><Minus size={14} /></button>
           <button className="rounded p-1.5 hover:bg-zinc-200 dark:hover:bg-zinc-800" title="Zoom in" onClick={() => zoom(1.5)}><Plus size={14} /></button>
-          <button className="rounded p-1.5 hover:bg-zinc-200 dark:hover:bg-zinc-800" title="Fit" onClick={fit}><Maximize2 size={14} /></button>
-          <button className="ml-1 rounded p-1.5 hover:bg-zinc-200 dark:hover:bg-zinc-800" title="Back to the atlas" onClick={onClose}><X size={16} /></button>
+          <button className="rounded p-1.5 hover:bg-zinc-200 dark:hover:bg-zinc-800" title="Fit" onClick={() => fit()}><Maximize2 size={14} /></button>
+          <button className="ml-1 rounded p-1.5 hover:bg-zinc-200 dark:hover:bg-zinc-800" title="Close the changes" onClick={onClose}><X size={16} /></button>
         </span>
       </div>
       <div ref={wrap} className="relative min-h-0 flex-1 cursor-grab overflow-hidden active:cursor-grabbing"
@@ -295,7 +348,7 @@ export function DiffView({ model, dark, onClose }: { model: Model; dark: boolean
              if (g) setView({ ...g.v, x: g.v.x - ((e.clientX - g.x) * dpr) / g.v.s, y: g.v.y - ((e.clientY - g.y) * dpr) / g.v.s });
            }}
            onPointerUp={() => (drag.current = null)}
-           onDoubleClick={fit}>
+           onDoubleClick={() => fit()}>
         <canvas ref={canvas} className="absolute top-0 left-0 origin-top-left" style={{
           width: W, height: H, transform: `translate(${shift.tx}px, ${shift.ty}px) scale(${shift.k})`,
         }} />
