@@ -112,6 +112,7 @@ export const api = {
   buildNow: (repo: string, branch?: string) => call<Build>(`/api/repos/${repo}/build`, json("POST", branch ? { branch } : {})),
   designs: (repo: string) => call<string[]>(`/api/repos/${repo}/designs`),
   removeBuild: (id: number) => call<{ ok: boolean }>(`/api/builds/${id}`, { method: "DELETE" }),
+  branches: (repo: string) => call<{ default: string; branches: string[] }>(`/api/repos/${repo}/branches`),
   commits: (repo: string, page = 1, branch = "") =>
     call<CommitPage>(`/api/repos/${repo}/commits?` + new URLSearchParams({ page: String(page), ...(branch ? { branch } : {}) })),
   generate: (repo: string, branch: string, sha: string) => call<Build>(`/api/repos/${repo}/build`, json("POST", { branch, sha })),

@@ -54,6 +54,8 @@ export function Commits({ repo, versions, onChanged, onRemove }: {
   const [onlyAtlas, setOnlyAtlas] = useState(false);
   const [commits, setCommits] = useState<Commit[] | null>(null);
   const [branch, setBranch] = useState("");
+  const [branches, setBranches] = useState<string[]>([]);
+  const [want, setWant] = useState(""); // the branch chosen ("": the repository's default)
   const [pages, setPages] = useState(1);
   const [more, setMore] = useState(false);
   const [info, setInfo] = useState<BuildInfo | null>(null);
@@ -62,7 +64,7 @@ export function Commits({ repo, versions, onChanged, onRemove }: {
   const known = useRef(new Set<string>());
   const renewing = useRef(false);
 
-  const load = async (upTo = pages) => {
+  const load = async (upTo = pages, on = want) => {
     if (!repo) return;
     try {
       const all: Commit[] = [];
@@ -70,14 +72,14 @@ export function Commits({ repo, versions, onChanged, onRemove }: {
       let last = null;
       let stale = false;
       for (let p = 1; p <= upTo; p++) {
-        last = await api.commits(repo, p);
+        last = await api.commits(repo, p, on);
         all.push(...last.commits.filter((c) => !seen.has(c.sha) && seen.add(c.sha))); // pages shift when new commits come
         stale ||= !last.fresh;
         if (!last.more) break;
       }
       if (stale && !renewing.current) { // the server's copy, renewed now: look again in a moment
         renewing.current = true;
-        setTimeout(() => { renewing.current = false; load(upTo); }, 3000);
+        setTimeout(() => { renewing.current = false; load(upTo, on); }, 3000);
       }
       // an atlas that is new since the last look: the versions above have it too
       const made = all.flatMap((c) => c.versions.map((v) => `${c.sha}:${v.id}`));
@@ -95,6 +97,7 @@ export function Commits({ repo, versions, onChanged, onRemove }: {
     if (repo && commits === null) {
       load();
       api.build(repo).then(setInfo, () => setInfo(null));
+      api.branches(repo).then((b) => setBranches(b.branches), () => setBranches([]));
     }
   }, [repo]); // eslint-disable-line react-hooks/exhaustive-deps
   const busy = commits?.some((c) => c.build && (c.build.status === "queued" || c.build.status === "running"));
@@ -102,7 +105,13 @@ export function Commits({ repo, versions, onChanged, onRemove }: {
     if (!open || !busy) return;
     const t = setInterval(() => load(), 4000);
     return () => clearInterval(t);
-  }, [open, busy, pages]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, busy, pages, want]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pick = (b: string) => { // another branch's commits
+    setWant(b);
+    setPages(1);
+    setCommits(null);
+    load(1, b);
+  };
 
   const canGenerate = !!info && !info.why_not && !info.missing;
   const whyNot = !info ? "" : info.why_not || info.missing;
@@ -131,6 +140,12 @@ export function Commits({ repo, versions, onChanged, onRemove }: {
               : `${atlases.length} built by CI`}
           </span>
         </button>
+        {open && repo && branches.length > 1 && (
+          <select value={branch} onChange={(e) => pick(e.target.value)} title="Whose commits to list"
+                  className="h-7 rounded-md border border-zinc-300 bg-white px-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-900">
+            {branches.map((b) => <option key={b} value={b}>{b}</option>)}
+          </select>
+        )}
         {open && repo && (
           <label className="ml-auto flex items-center gap-2 text-xs text-zinc-500">
             <input type="checkbox" checked={onlyAtlas} onChange={(e) => setOnlyAtlas(e.target.checked)} className="accent-zinc-900 dark:accent-zinc-100" /> Only those with an atlas

@@ -88,6 +88,8 @@ class FakeGitHub:
             return httpx.Response(200, json={"tree": [{"path": p, "type": "blob"} for p in self.files]})
         if path in ("/repos/o/b/releases", "/repos/o/b/actions/artifacts") and self.fail_releases:
             return httpx.Response(500, json={"message": "Server Error"})  # two troubles in one pass: one entry
+        if path == "/repos/o/b/branches":
+            return httpx.Response(200, json=[{"name": n} for n in ("Old-main", "feature", "main")])
         if path == "/repos/o/b/tags":
             return httpx.Response(200, json=[{"name": "v1", "commit": {"sha": "c" * 40}}, {"name": "first", "commit": {"sha": "c" * 40}}])
         if path.endswith("/tags") and path.startswith("/repos/o/"):
@@ -391,3 +393,11 @@ def test_explore_the_organisation(server):
     st = client.put("/api/explore", json={"dismiss": ["o/c"], "daily": False}).json()
     assert st["unwatched"] == [] and st["daily"] is False and explorer.due() is False
     assert client.post("/api/explore").status_code == 200
+
+
+def test_other_branches_listed(server):
+    """The commits of another branch than the one shown first (e.g. a history moved aside)."""
+    client, poller, fake = server
+    poller.look_after("o/b")
+    assert client.get("/api/repos/o/b/branches").json() == {"default": "main", "branches": ["main", "feature", "Old-main"]}
+    assert client.get("/api/repos/o/b/commits", params={"branch": "feature"}).json()["branch"] == "feature"

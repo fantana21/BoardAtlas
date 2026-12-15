@@ -480,6 +480,19 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             raise HTTPException(502, f"GitHub did not answer: {e}")
         return store.build_get(bid)
 
+    @app.get("/api/repos/{repo:path}/branches")
+    def api_branches(repo: str):
+        """The repository's branches, the one shown by default first: to look at another one's commits."""
+        name = watched_repo(repo)
+        if poller.gh is None:
+            raise HTTPException(409, "This server has no GitHub token")
+        first = first_branch(name)
+        try:
+            names = [b["name"] for b in poller.gh.json(f"/repos/{name}/branches", per_page=100)]
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"GitHub did not answer: {e}")
+        return {"default": first, "branches": [first] + sorted((b for b in names if b != first), key=str.lower)}
+
     @app.get("/api/repos/{repo:path}/commits")
     def api_commits(repo: str, branch: str = "", page: int = 1):
         """A branch's commits, newest first, each with the versions made of it and its latest
