@@ -11,7 +11,7 @@ import { SystemPage, SystemsPage } from "./Systems";
 import { BackLink, Chip, Link, primary, quiet, Skeleton, usePath } from "./ui";
 import { usePref } from "../src/prefs";
 import {
-  ago, api, compareUrl, openUrl, renderUrl, when, type Kind, type Me, type ProjectDetail, type ProjectSummary,
+  ago, api, compareUrl, openUrl, when, type Kind, type Me, type ProjectDetail, type ProjectSummary,
   type Status, type Version,
 } from "./api";
 
@@ -170,9 +170,9 @@ function VersionBadge({ v }: { v: Version }) {
 }
 
 /** The board's ray-traced front, from the version's atlas; a quiet placeholder when it has none. */
-function Render({ id, className = "" }: { id: number; className?: string }) {
+function Render({ src, className = "" }: { src: string; className?: string }) {
   const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [id]);
+  useEffect(() => setFailed(false), [src]);
   if (failed) {
     return (
       <div className={`grid place-items-center text-zinc-300 dark:text-zinc-700 ${className}`}>
@@ -180,7 +180,7 @@ function Render({ id, className = "" }: { id: number; className?: string }) {
       </div>
     );
   }
-  return <img src={renderUrl(id)} alt="" loading="lazy" onError={() => setFailed(true)} className={`object-contain ${className}`} />;
+  return <img src={src} alt="" loading="lazy" onError={() => setFailed(true)} className={`object-contain ${className}`} />;
 }
 
 // ------------------------------------------------------------------ projects
@@ -250,7 +250,7 @@ function ProjectsPage({ go, stamp, status, onAdded, syncing }: {
           <Link key={p.project} to={`/p/${p.project}`} go={go}
                 className="group flex flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white transition duration-200 hover:-translate-y-0.5 hover:border-zinc-300 hover:shadow-[0_12px_32px_-12px_rgb(0_0_0/0.18)] dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700 dark:hover:shadow-[0_12px_32px_-12px_rgb(0_0_0/0.7)]">
             <div className="relative aspect-[16/10] border-b border-zinc-100 bg-gradient-to-b from-zinc-50 to-zinc-100/60 dark:border-zinc-800 dark:from-zinc-900 dark:to-zinc-950">
-              {p.preferred ? <Render id={p.preferred.id} className="absolute inset-0 size-full p-5 transition duration-300 group-hover:scale-[1.03]" />
+              {p.preferred ? <Render src={p.preferred.picture} className="absolute inset-0 size-full p-5 transition duration-300 group-hover:scale-[1.03]" />
                 : <div className="absolute inset-0 grid place-items-center text-zinc-300 dark:text-zinc-700"><CircuitBoard size={36} strokeWidth={1.25} /></div>}
             </div>
             <div className="flex flex-1 flex-col p-4">
@@ -344,7 +344,7 @@ function ProjectPage({ name, go, stamp, uploads }: { name: string; go: (to: stri
       <BackLink to="/" go={go}>All projects</BackLink>
       <div className="flex flex-wrap items-center gap-5">
         <div className="relative size-20 shrink-0 overflow-hidden rounded-2xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-          {latest ? <Render id={latest.id} className="absolute inset-0 size-full p-2" />
+          {latest ? <Render src={latest.picture} className="absolute inset-0 size-full p-2" />
             : <div className="absolute inset-0 grid place-items-center text-zinc-300 dark:text-zinc-700"><CircuitBoard size={28} strokeWidth={1.25} /></div>}
         </div>
         <div className="min-w-0 flex-1">

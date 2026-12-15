@@ -18,6 +18,7 @@ export interface Version {
   removable: boolean; // an upload or a server build: can be removed on the page
   name: string; // its lasting name (a label, a commit's hash), "" if it has none
   link: string; // its lasting address (else by the server's number)
+  picture: string; // its board's front, an address that changes with its atlas
 }
 
 export interface ProjectSummary {

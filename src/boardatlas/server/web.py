@@ -111,7 +111,8 @@ def version_json(v: Version, names: dict[int, str] | None = None) -> dict:
                                           "size")}, "uploaded": v.source.startswith("upload:"),
             "built": v.source.startswith("build:"),  # built by this server
             "removable": v.source.startswith(("upload:", "build:")),  # can be removed on the page
-            "name": name, "link": link}  # its lasting name and link (else its number)
+            "name": name, "link": link,  # its lasting name and link (else its number)
+            "picture": f"/api/render/{v.id}?v={Path(v.file).stem[:12]}"}  # its board's front, by its atlas
 
 
 PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,79}(/[A-Za-z0-9._ -]{1,80}){0,2}")
@@ -206,7 +207,9 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
     def portal() -> Response:
         if not PORTAL.exists():
             return PlainTextResponse("The server's pages are not built: run npm run build in app/", status_code=500)
-        return FileResponse(PORTAL, media_type="text/html")
+        # asked again each time (answered "unchanged" when it is): else a browser keeps an older
+        # server's page for hours after an update
+        return FileResponse(PORTAL, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/")
     def home():
@@ -319,10 +322,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         if watched:
             poller.repos.remove(watched["repo"])
         for v in versions:
-            store.remove(v.id)
-            for f in [*(s.data / "compared").glob(f"{v.id}-*.html"), *(s.data / "compared").glob(f"*-{v.id}.v*.html"),
-                      *(s.data / "renders").glob(f"{v.id}.png"), *(s.data / "renders").glob(f"{v.id}-B.png")]:
-                f.unlink(missing_ok=True)
+            forget_version(v.id)
         for bid in store.builds_forget(name):
             (builder.dir / f"{bid}.log").unlink(missing_ok=True)
         recipes.forget(name)
@@ -549,7 +549,10 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         return version_json(v, names_of(store.versions(v.project)))
 
     def forget_version(vid: int) -> None:
-        store.remove(vid)
+        store.remove(vid)  # its atlas and pictures too, if no other version has them
+        for f in [*(s.data / "compared").glob(f"{vid}-*.html"), *(s.data / "compared").glob(f"*-{vid}.v*.html"),
+                  *(s.data / "renders").glob(f"{vid}.png"), *(s.data / "renders").glob(f"{vid}-B.png")]:  # older servers'
+            f.unlink(missing_ok=True)
         for b in store.builds(limit=1000):
             if b["version"] == vid:
                 store.build_set(b["id"], version=None, note="Its version was removed")
@@ -735,7 +738,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         v = store.get(vid)
         if not v or side not in ("F", "B"):
             raise HTTPException(404, "No such version")
-        cached = s.data / "renders" / (f"{vid}.png" if side == "F" else f"{vid}-B.png")
+        cached = store.picture(v, side)
         if not cached.exists():
             png = render_png(store.page(v), side)
             if png is None:

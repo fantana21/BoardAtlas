@@ -250,3 +250,68 @@ def test_board_picture_of_a_page_with_3d():
     page = (f'<script>window.KV_DATA="{packed}";window.KV_SVGS=[];window.KV_IMGS=["{base64.b64encode(png).decode()}"];'
             'window.KV_GLB="H4sIAAAAAAAA";</script>')
     assert render_png(page, "F") == png and render_png(page, "B") is None
+
+
+def picture_page(png: bytes, version: str) -> bytes:
+    """An atlas with a front picture."""
+    data = {"title": "Demo board", "version": version, "parts": {}, "board": {"renders": {"F": 0}}}
+    packed = base64.b64encode(gzip.compress(json.dumps(data).encode())).decode()
+    return (f'<script>window.KV_DATA="{packed}";window.KV_SVGS=[];'
+            f'window.KV_IMGS=["{base64.b64encode(png).decode()}"];</script>').encode()
+
+
+def test_a_removed_version_number_is_not_given_again(settings: Settings):
+    """A version removed from the top must not hand its number, and so its picture and links, to
+    the next one (another board's picture showed on a card)."""
+    settings.folder = None
+    store = Store(settings.data)
+    first = store.add("o/a", "v1", "file", "v1", "", "", "upload:a", picture_page(b"\x89PNG board A", "v1"))
+    client = TestClient(create_app(settings))
+    assert client.get(f"/api/render/{first.id}").content == b"\x89PNG board A"
+    store.remove(first.id)
+    second = store.add("o/b", "v1", "file", "v1", "", "", "upload:b", picture_page(b"\x89PNG board B", "v1"))
+    assert second.id > first.id
+    assert client.get(f"/api/render/{second.id}").content == b"\x89PNG board B"
+    assert client.get("/").headers["cache-control"] == "no-cache"  # a server update shows at once
+    card = client.get("/api/projects").json()
+    pictures = [p["preferred"]["picture"] for p in card if p["preferred"]]
+    assert pictures == [f"/api/render/{second.id}?v={Path(second.file).stem[:12]}"]
+    assert client.get(pictures[0]).content == b"\x89PNG board B"
+    builds = [store.build_add("o/b", "main", f"{i}" * 40, "", "r") for i in range(2)]
+    store._db.execute("delete from builds where id = ?", (builds[1],))
+    store._db.commit()
+    assert store.build_add("o/b", "main", "2" * 40, "", "r") > builds[1]
+
+
+def test_an_older_index_numbers_on_from_its_highest(tmp_path: Path):
+    """An index from before: renumbering goes on from the highest number its log, builds and
+    cached files have seen, and links into another project are dropped."""
+    import sqlite3
+    db = sqlite3.connect(tmp_path / "index.db")
+    from boardatlas.server import store as store_module
+    db.executescript(store_module.SCHEMA.replace(" autoincrement", ""))  # as earlier servers made it
+    page = atlas("v1", {"R1": "1k"})
+    (tmp_path / "atlases").mkdir()
+    (tmp_path / "atlases" / "b.html").write_bytes(page)
+    db.execute("insert into versions (id, project, label, kind, ref, created, source, file, size)"
+               " values (5, 'o/b', 'v1', 'file', 'v1', '2026-01-01T00:00:00Z', 'upload:b', 'atlases/b.html', 1)")
+    db.execute("insert into events (at, kind, project, text, versions) values ('t', 'made', 'o/a', 'made A', '5')")
+    db.execute("insert into events (at, kind, project, text, versions) values ('t', 'made', 'o/b', 'made B', '5')")
+    db.execute("insert into events (at, kind, project, text, build) values ('t', 'made', 'o/b', 'built B', 3)")
+    db.execute("insert into builds (id, repo, branch, sha, created, recipe, status, queued, version)"
+               " values (3, 'o/a', 'main', 'a', 't', 'r', 'removed', 't', 5)")
+    db.commit()
+    db.close()
+    (tmp_path / "renders").mkdir()
+    (tmp_path / "renders" / "9.png").write_bytes(b"old picture")
+    (tmp_path / "builds").mkdir()
+    (tmp_path / "builds" / "7.log").write_text("log")
+    store = Store(tmp_path)
+    assert store.versions("o/b")[0].id == 5
+    assert store.add("o/c", "v1", "file", "v1", "", "", "upload:c", atlas("v1", {"R2": "1k"})).id == 10
+    assert store.build_add("o/c", "main", "c" * 40, "", "r") == 8
+    texts = {r[0]: (r[1], r[2]) for r in store._db.execute("select text, versions, build from events")}
+    assert texts == {"made A": ("", None), "made B": ("5", None), "built B": ("", None)}  # build 3 was o/a's
+    assert store._db.execute("select version from builds where id = 3").fetchone()[0] is None
+    Store(tmp_path)  # opening it again changes nothing
+    assert store.add("o/d", "v1", "file", "v1", "", "", "upload:d", atlas("v1", {"R3": "1k"})).id == 11

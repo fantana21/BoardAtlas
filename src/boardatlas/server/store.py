@@ -13,7 +13,7 @@ from boardatlas.compare import page_data
 
 SCHEMA = """
 create table if not exists versions (
-    id integer primary key,
+    id integer primary key autoincrement,  -- never given twice: pictures, links and the log go by it
     project text not null,      -- e.g. owner/repo
     label text not null,        -- what the version is called: a tag, or branch and commit
     kind text not null,         -- release, commit or file
@@ -28,7 +28,7 @@ create table if not exists versions (
 );
 create index if not exists versions_project on versions(project, created);
 create table if not exists builds (     -- atlases the server builds itself (builds.py)
-    id integer primary key,
+    id integer primary key autoincrement,  -- never given twice: its log file goes by it
     repo text not null,
     branch text not null,
     sha text not null,
@@ -97,6 +97,56 @@ class Store:
         if "requested_by" not in {r[1] for r in self._db.execute("PRAGMA table_info(builds)")}:
             self._db.execute("alter table builds add column requested_by text not null default ''")
             self._db.commit()
+        self._never_twice()
+
+    def _never_twice(self) -> None:
+        """Earlier indexes gave a removed version's or build's number to the next one, so cached
+        pictures, comparisons, logs and links to it showed another board. Number them on from the
+        highest number ever used, and drop the links that now point into another project."""
+        db = self._db
+        tables = {r[0]: r[1] for r in db.execute("select name, sql from sqlite_master where type = 'table'")}
+        if all("autoincrement" in (tables.get(t) or "").lower() for t in ("versions", "builds")):
+            return
+
+        def numbers(folder: str, pattern: str) -> list[int]:
+            return [int(m.group(1)) for f in (self.dir / folder).glob("*")
+                    if (m := re.match(pattern, f.name))]
+
+        events = db.execute("select versions, build from events").fetchall()
+        used_versions = [*(r[0] for r in db.execute("select id from versions")),
+                         *(r[0] for r in db.execute("select version from builds where version is not null")),
+                         *(int(n) for e in events for n in e[0].split(",") if n.isdigit()),
+                         *numbers("renders", r"(\d{1,9})(?:-B)?\.png$"), *numbers("compared", r"(\d+)-"),
+                         *numbers("compared", r"\d+-(\d+)\.")]
+        used_builds = [*(r[0] for r in db.execute("select id from builds")),
+                       *(e[1] for e in events if e[1] is not None), *numbers("builds", r"(\d+)\.log$")]
+        db.commit()
+        db.execute("begin")
+        for table, used in (("versions", used_versions), ("builds", used_builds)):
+            cols = ", ".join(r[1] for r in db.execute(f"PRAGMA table_info({table})"))
+            sql = re.search(rf"create table if not exists {table} \(.*?\n\);", SCHEMA, re.S).group(0)
+            db.execute(f"alter table {table} rename to {table}_old")
+            db.execute(sql)
+            db.execute(f"insert into {table} ({cols}) select {cols} from {table}_old")
+            db.execute(f"drop table {table}_old")
+            db.execute("delete from sqlite_sequence where name = ?", (table,))
+            db.execute("insert into sqlite_sequence (name, seq) values (?, ?)", (table, max(used, default=0)))
+        db.execute("create index if not exists versions_project on versions(project, created)")
+        db.execute("create index if not exists builds_repo on builds(repo, id)")
+        # links made before: a number that now belongs to another project's version leads nowhere
+        project = {r[0]: r[1].lower() for r in db.execute("select id, project from versions")}
+        for eid, ids, where in db.execute("select id, versions, project from events where versions != '' and project != ''").fetchall():
+            keep = [n for n in ids.split(",") if not n.isdigit() or project.get(int(n), where.lower()) == where.lower()]
+            if len(keep) != len(ids.split(",")):
+                db.execute("update events set versions = ? where id = ?", (",".join(keep), eid))
+        for bid, repo, vid in db.execute("select id, repo, version from builds where version is not null").fetchall():
+            if project.get(vid, repo.lower()) != repo.lower():
+                db.execute("update builds set version = null where id = ?", (bid,))
+        repo = {r[0]: r[1].lower() for r in db.execute("select id, repo from builds")}
+        for eid, bid, where in db.execute("select id, build, project from events where build is not null and project != ''").fetchall():
+            if repo.get(bid, where.lower()) != where.lower():
+                db.execute("update events set build = null where id = ?", (eid,))
+        db.commit()
 
     def _rows(self, sql: str, *args) -> list[Version]:
         with self._lock:
@@ -131,7 +181,7 @@ class Store:
                     self._db.execute("delete from versions where id = ?", (row["id"],))
                     still = self._db.execute("select 1 from versions where file = ?", (row["file"],)).fetchone()
                     if not still and row["file"] != rel.as_posix():
-                        (self.dir / row["file"]).unlink(missing_ok=True)
+                        self._drop_file(row["file"])
             self._db.execute(
                 "insert or ignore into versions (project, label, kind, ref, sha, created, source, file, size, title, atlas)"
                 " values (?,?,?,?,?,?,?,?,?,?,?)",
@@ -200,7 +250,18 @@ class Store:
             self._db.execute("delete from versions where id = ?", (vid,))
             self._db.commit()
             if not self._db.execute("select 1 from versions where file = ?", (row["file"],)).fetchone():
-                (self.dir / row["file"]).unlink(missing_ok=True)
+                self._drop_file(row["file"])
+
+    def picture(self, v: Version, side: str = "F") -> Path:
+        """Where a board side's picture from a version's atlas is kept: by the atlas, not by the
+        version's number, so a picture never belongs to another board."""
+        return self.dir / "renders" / f"{Path(v.file).stem}{'-B' if side == 'B' else ''}.png"
+
+    def _drop_file(self, rel: str) -> None:
+        """An atlas no version has any more, with its pictures."""
+        (self.dir / rel).unlink(missing_ok=True)
+        for side in "FB":
+            (self.dir / "renders" / f"{Path(rel).stem}{'-B' if side == 'B' else ''}.png").unlink(missing_ok=True)
 
     def builds_forget(self, repo: str) -> list[int]:
         """Forget a repository's builds (none may be running); returns their ids, for their logs."""
