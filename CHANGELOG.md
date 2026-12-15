@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.4
+
+- **Releases renamed or deleted on GitHub** are renamed or removed on the server too. It only
+  ever added what it found: a release whose tag was renamed stayed under its old name, and one
+  deleted, or whose viewer file was replaced, stayed as well. Each check now lists every
+  release (all pages); the log says what changed (Changed on GitHub). CI builds stay.
+- **The commits of any branch:** the projects page lists the repository's branches next to
+  Commits, so a history moved aside to another branch can be looked at, with its tags and
+  atlases, and its commits generated. It showed only the branch the server watches.
+
 ## 0.3.3
 
 - **Each change shows where it is:** a click on a row of the list of changes selects the part
