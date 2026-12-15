@@ -62,6 +62,8 @@ export const openLink = quietSmall;
 export const quietLink = "inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100";
 /** Remove something from a list: a bin, always visible, red on hover. */
 export const removeButton = "grid size-8 shrink-0 place-items-center rounded-lg text-zinc-400 transition hover:bg-zinc-100 hover:text-red-600 disabled:opacity-50 dark:hover:bg-zinc-800 dark:hover:text-red-400";
+/** The same as removeButton, for an action that removes nothing (rename, confirm, cancel). */
+export const iconButton = "grid size-8 shrink-0 place-items-center rounded-lg text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50 dark:hover:bg-zinc-800 dark:hover:text-zinc-100";
 
 /** A chip's colour by what it stands for: a release (or a tag), a commit, a file or upload, ... */
 export const TONE = {

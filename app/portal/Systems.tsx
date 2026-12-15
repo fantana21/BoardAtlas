@@ -1,6 +1,6 @@
 import {
-  ArrowRight, Cable, CheckCircle2, Eye, ChevronDown, CircuitBoard, Download, ExternalLink, Network,
-  Plus, Search, Sparkles, Table, Trash2, TriangleAlert, Upload, X, Zap,
+  ArrowRight, Cable, Check, CheckCircle2, Eye, ChevronDown, CircuitBoard, Download, ExternalLink, Network,
+  Pencil, Plus, Search, Sparkles, Table, Trash2, TriangleAlert, Upload, X, Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -9,7 +9,7 @@ import {
   type SystemDefinition, type SystemInfo, type SystemSummary, type Trace, type TraceNet, type Version,
 } from "./api";
 import { MateView } from "./Mate";
-import { BackLink, card, field, Link, primary, quiet, removeButton, Section, Skeleton } from "./ui";
+import { BackLink, card, field, iconButton, Link, primary, primarySmall, quiet, quietSmall, removeButton, Section, Skeleton } from "./ui";
 
 // a colour per board, the same everywhere on the page
 const TONES = [
@@ -93,6 +93,15 @@ export function SystemsPage({ go }: { go: (to: string) => void }) {
       )}
     </>
   );
+}
+
+const BOARD_NAME = /^[A-Za-z0-9_-]+$/; // as the server allows
+
+/** A board name the system does not use yet: the name, else name2, name3, ... */
+function freeName(base: string, taken: string[]): string {
+  let name = base, i = 2;
+  while (taken.includes(name)) name = `${base}${i++}`;
+  return name;
 }
 
 function aliasOf(project: string, title: string): string {
@@ -601,8 +610,66 @@ function BoardsPanel({ info, order, busy, onSave }: {
   }, [info]);
   const setVersion = (name: string, version: string) =>
     onSave({ ...d, boards: { ...d.boards, [name]: { ...d.boards[name], version } } });
+
+  // adding, removing and renaming boards; a board's connections go or follow with it
+  const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [pick, setPick] = useState("");
+  const [alias, setAlias] = useState("");
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [newName, setNewName] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const on = (name: string) => (end: string) => end.startsWith(`${name}.`);
+  const connectionsOf = (name: string) => d.connections.filter((c) => on(name)(c.a) || on(name)(c.b)).length;
+  const nameProblem = (name: string, was?: string) =>
+    !BOARD_NAME.test(name) ? "A board name may use letters, digits, - and _ (no spaces)."
+      : order.some((o) => o === name && o !== was) ? `This system has a board ${name} already.` : null;
+  const startAdding = () => {
+    setAdding(true);
+    setProblem(null);
+    if (!projects) api.projects().then(setProjects, () => setProjects([]));
+  };
+  const choose = (project: string) => {
+    setPick(project);
+    const p = projects?.find((x) => x.project === project);
+    if (project) setAlias(freeName(aliasOf(project, p?.title ?? ""), order));
+  };
+  const add = () => {
+    const why = !pick ? "Choose a project." : nameProblem(alias.trim());
+    if (why) return setProblem(why);
+    onSave({ ...d, boards: { ...d.boards, [alias.trim()]: { project: pick, version: "latest" } } });
+    setAdding(false);
+    setPick("");
+    setAlias("");
+    setProblem(null);
+  };
+  const remove = (name: string) => {
+    const n = connectionsOf(name);
+    if (!confirm(`Remove ${name} from this system?${n ? ` Its ${n} connection${n === 1 ? " goes" : "s go"} too.` : ""} The project and its atlases stay.`)) return;
+    onSave({
+      ...d,
+      boards: Object.fromEntries(order.filter((o) => o !== name).map((o) => [o, d.boards[o]])),
+      connections: d.connections.filter((c) => !on(name)(c.a) && !on(name)(c.b)),
+    });
+  };
+  const rename = (was: string) => {
+    const name = newName.trim();
+    if (name === was) return setRenaming(null);
+    const why = nameProblem(name, was);
+    if (why) return setProblem(why);
+    const move = (end: string) => (on(was)(end) ? name + end.slice(was.length) : end);
+    onSave({
+      ...d,
+      boards: Object.fromEntries(order.map((o) => [o === was ? name : o, d.boards[o]])), // the same place in the order
+      connections: d.connections.map((c) => ({ ...c, a: move(c.a), b: move(c.b) })),
+    });
+    setRenaming(null);
+    setProblem(null);
+  };
   return (
-    <Section title="Boards" icon={<CircuitBoard size={15} />}>
+    <Section title="Boards" icon={<CircuitBoard size={15} />}
+             aside={!adding && <button className={quietSmall} onClick={startAdding} title="Add another project's board to this system"><Plus size={14} /> Add board</button>}>
+      {problem && <p className="mb-3 text-xs text-red-600 dark:text-red-400">{problem}</p>}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {order.map((name) => {
           const b = info.boards[name];
@@ -611,8 +678,25 @@ function BoardsPanel({ info, order, busy, onSave }: {
           return (
             <div key={name} className={`${card} p-4`}>
               <div className="flex items-center gap-2">
-                <BoardChip name={name} order={order} />
-                <span className="truncate text-sm font-medium">{b.resolved?.title ?? b.project}</span>
+                {renaming === name ? (
+                  <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(e) => { e.preventDefault(); rename(name); }}>
+                    <input autoFocus value={newName} onChange={(e) => setNewName(e.target.value)} aria-label="Board name"
+                           className={`${field} h-8 min-w-0 flex-1 font-mono text-xs`} />
+                    <button type="submit" className={iconButton} title="Rename"><Check size={15} /></button>
+                    <button type="button" className={iconButton} title="Cancel" onClick={() => { setRenaming(null); setProblem(null); }}><X size={15} /></button>
+                  </form>
+                ) : (
+                  <>
+                    <BoardChip name={name} order={order} />
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium">{b.resolved?.title ?? b.project}</span>
+                    <button className={iconButton}
+                            title={`Rename ${name} (its connections follow)`} disabled={busy}
+                            onClick={() => { setRenaming(name); setNewName(name); setProblem(null); }}><Pencil size={14} /></button>
+                    <button className={removeButton} disabled={busy || order.length === 1}
+                            title={order.length === 1 ? "A system needs a board" : `Remove ${name} from this system`}
+                            onClick={() => remove(name)}><Trash2 size={14} /></button>
+                  </>
+                )}
               </div>
               <p className="mt-1 truncate font-mono text-[11px] text-zinc-500">{b.project}</p>
               <div className="mt-3 flex items-center gap-2">
@@ -632,6 +716,23 @@ function BoardsPanel({ info, order, busy, onSave }: {
             </div>
           );
         })}
+        {adding && (
+          <div className={`${card} border-dashed p-4`}>
+            <p className="text-sm font-medium">Add a board</p>
+            <Select value={pick} onChange={choose} className="mt-3 block w-full">
+              <option value="">{projects ? "Choose a project" : "Loading projects…"}</option>
+              {(projects ?? []).map((p) => <option key={p.project} value={p.project}>{p.title || p.project}</option>)}
+            </Select>
+            <div className="mt-2 flex items-center gap-2">
+              <input value={alias} onChange={(e) => setAlias(e.target.value)} placeholder="Board name, e.g. CE"
+                     aria-label="Board name" className={`${field} h-8 min-w-0 flex-1 font-mono text-xs`} />
+            </div>
+            <div className="mt-3 flex justify-end gap-2">
+              <button className={quietSmall} onClick={() => { setAdding(false); setPick(""); setAlias(""); setProblem(null); }}>Cancel</button>
+              <button className={primarySmall} onClick={add} disabled={busy || !pick}><Plus size={14} /> Add</button>
+            </div>
+          </div>
+        )}
       </div>
       {busy && <p className="mt-2 text-xs text-zinc-400">Saving…</p>}
     </Section>
