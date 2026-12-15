@@ -87,6 +87,8 @@ pins and nets on every board. Each net and pin in a trace links into that board'
 - **Boards**, at the top: each board's version is the newest of any kind, the newest release, or
   any version the server has (releases, builds, uploads), picked by hand. This is the one place
   versions are chosen: traces, the pin map, the connection checks and the checks all use them.
+  **Add board** adds another project's board; each board can be renamed (its connections
+  follow) or removed (its connections go with it; the project stays).
 - **Check** on a connection (or a suggestion) shows both connectors cut out of their boards'
   ray-traced pictures, the bottom side as seen from below, with pin 1 ringed and the pads
   coloured by whether their nets agree; how well each mapping fits; and the pins under the one

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.5
+
+- **A system's boards can change:** the Boards section of a system has Add board (a project
+  and a board name, suggested and kept unique), and each board can be renamed (its
+  connections follow; it keeps its place and colour) or removed (the page says how many of
+  its connections go with it; the project and its atlases stay). Before, the boards were
+  fixed when the system was made and only their versions could change.
+
 ## 0.3.4
 
 - **Releases renamed or deleted on GitHub** are renamed or removed on the server too. It only
