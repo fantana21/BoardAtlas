@@ -20,6 +20,15 @@ export function circlesPath(circles: Iterable<[number, number, number]>): string
   return out.join("");
 }
 
+/** Frames around boxes ([x1, y1, x2, y2]), `pad` outside them, in one path. */
+export function framesPath(boxes: Iterable<[number, number, number, number]>, pad: number): string {
+  const out: string[] = [];
+  for (const [x1, y1, x2, y2] of boxes) {
+    out.push(`M${n(x1 - pad)} ${n(y1 - pad)}H${n(x2 + pad)}V${n(y2 + pad)}H${n(x1 - pad)}Z`);
+  }
+  return out.join("");
+}
+
 /** Closed polygons from flat point lists in one path. */
 export function polygonsPath(polys: Iterable<number[]>): string {
   const out: string[] = [];

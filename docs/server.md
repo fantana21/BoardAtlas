@@ -34,8 +34,11 @@ the GitHub Action write; nothing about how they are made changes.
   changes in its CAD look, with the layers chosen there. **Overlay**, or either version alone
   at the same place: Space flips between the two. Beside the views, the list: parts, connections, routing (also when only its shape, inner layers or
   vias changed), copper pours, and drawings (sheets and board
-  layers whose drawing changed, e.g. text, silkscreen, drill sizes). A drawing or a part in the
-  list shows it in the views (a removed part: where it was).
+  layers whose drawing changed, e.g. text, silkscreen, drill sizes). Each change in the list
+  shows where it is when clicked: a part or net selected, a removed part where it was, the spots
+  where a drawing or pour changed framed in the views. The arrows above the list (or N and P)
+  step from one change to the next, and through the spots of a drawing that changed in several
+  places.
 - **Generated on this server:** the server can make atlases itself from a repository's commits,
   without releases or GitHub Actions (below).
 - **Lasting links:** a version's address names it, so it can be shared and keeps working when a

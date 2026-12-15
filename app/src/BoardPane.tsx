@@ -4,7 +4,7 @@ import { boxUnion, CAD_LAYERS, grow, renderedPicture, segDist, selectBoardNet, s
 import { Board3D, has3D, type Board3DHandle } from "./Board3D";
 import { BACK_OPACITY, LAYER_COLOURS, throughSvgUrl } from "./boardLayers";
 import { boardDiff, DiffFrames, type DiffLook, type DiffModel } from "./diff";
-import { boxesOverlap, circlesPath, GridIndex, inBox, padsPath, polygonsPath, segmentsPath } from "./geom";
+import { boxesOverlap, circlesPath, framesPath, GridIndex, inBox, padsPath, polygonsPath, segmentsPath } from "./geom";
 import { PanZoom, uprightTransform, type Focus, type PanZoomHandle } from "./PanZoom";
 import { usePref } from "./prefs";
 import { CheckRow, Dropdown, HIDE_FIRST, HIDE_SOON, IconButton, PaneHeader, Segmented, VectorToggle } from "./ui";
@@ -457,10 +457,10 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
     if (u) setFocus({ box: grow(u, refs.size ? 12 : 8, refs.size ? 4 : 1.3), seq: selection.seq });
   }, [selection?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // a board finding: zoom to it (linked views: the front leads)
+  // a board finding or change: zoom to it (linked views: the front leads; else its own side)
   useEffect(() => {
-    if (marker?.where !== "board" || (locked && side === "B")) return;
-    const u = boxUnion(marker.pts.map(([x, y]): Box => [x, y, x, y]));
+    if (marker?.where !== "board" || (locked && side === "B") || (!locked && marker.side && marker.side !== side && !through)) return;
+    const u = marker.focus ?? boxUnion([...marker.pts.map(([x, y]): Box => [x, y, x, y]), ...(marker.boxes ?? [])]);
     if (u) setFocus({ box: grow(u, 6), seq: marker.seq });
   }, [marker?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -529,12 +529,15 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
             {labels && back && <Labels fps={back.fps} z={z} visible={visible} upright={uprightTransform(rotation, mirror)} refs={refs} faint />}
             {labels && <Labels fps={idx.fps} z={z} visible={visible} upright={uprightTransform(rotation, mirror)} refs={refs} />}
             {/* a finding: a white ring with a dark halo, seen on every layer colour */}
-            {marker?.where === "board" && (() => {
-              const d = circlesPath(marker.pts.map(([x, y]) => [x, y, Math.max(0.3, 16 / z)]));
+            {marker?.where === "board" && (!marker.side || marker.side === side || through) && (() => {
+              const d = circlesPath(marker.pts.map(([x, y]) => [x, y, Math.max(0.3, 16 / z)]))
+                + framesPath(marker.boxes ?? [], Math.max(0.2, 7 / z));
+              const f = marker.focus && (marker.boxes?.length ?? 0) > 1 ? framesPath([marker.focus], Math.max(0.2, 7 / z)) : "";
               return (
                 <>
                   <path d={d} fill="none" stroke="#000" strokeOpacity={0.75} strokeWidth={6} vectorEffect="non-scaling-stroke" />
                   <path d={d} fill="none" stroke="#fff" strokeWidth={2.5} vectorEffect="non-scaling-stroke" />
+                  {f && <path d={f} fill="none" stroke="#f59e0b" strokeWidth={3} vectorEffect="non-scaling-stroke" />}
                 </>
               );
             })()}

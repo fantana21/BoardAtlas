@@ -181,6 +181,130 @@ def _pours(data: dict) -> dict[tuple[str, str], tuple[Counter, float]]:
     return {k: (v[0], v[1]) for k, v in out.items()}
 
 
+_NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+_PATH = re.compile(r"[A-Za-z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+def _attr(e: str, name: str) -> float | None:
+    m = re.search(rf'\s{name}="\s*([-+.\deE]+)', e)
+    return float(m.group(1)) if m else None
+
+
+def _path_points(d: str) -> list[tuple[float, float]]:
+    """The points a path's outline goes through (its arcs' and curves' end and control points)."""
+    pts: list[tuple[float, float]] = []
+    take = {"M": 2, "L": 2, "T": 2, "H": 1, "V": 1, "C": 6, "S": 4, "Q": 4, "A": 7}
+    cmd, nums, at, first = "M", [], (0.0, 0.0), (0.0, 0.0)
+    for t in _PATH.findall(d):
+        if t.isalpha():
+            cmd, nums = t, []
+            if t in "Zz":
+                at = first
+            continue
+        nums.append(float(t))
+        n = take.get(cmd.upper(), 0)
+        if not n or len(nums) < n:
+            continue
+        x0, y0 = at if cmd.islower() else (0.0, 0.0)
+        if cmd.upper() == "H":
+            at = (x0 + nums[0], at[1])
+        elif cmd.upper() == "V":
+            at = (at[0], y0 + nums[0])
+        elif cmd.upper() == "A":
+            at = (x0 + nums[5], y0 + nums[6])
+        else:
+            pts.extend((x0 + nums[i], y0 + nums[i + 1]) for i in range(0, n - 2, 2))  # control points
+            at = (x0 + nums[n - 2], y0 + nums[n - 1])
+        if cmd in "Mm":
+            first = at
+            cmd = "L" if cmd == "M" else "l"  # pairs after a move draw lines
+        pts.append(at)
+        nums = []
+    return pts
+
+
+def _element_points(e: str) -> list[tuple[float, float]]:
+    """The points that place a drawn shape, in the drawing's units (mm): its corners, ends and
+    vertices (a circle's by its box); [] if not known."""
+    tag = e[1:].split(None, 1)[0].rstrip("/>")
+    try:
+        if tag in ("circle", "ellipse"):
+            x, y = _attr(e, "cx"), _attr(e, "cy")
+            rx = _attr(e, "r") if tag == "circle" else _attr(e, "rx")
+            ry = _attr(e, "r") if tag == "circle" else _attr(e, "ry")
+            if x is None or y is None:
+                return []
+            rx, ry = rx or 0, ry or 0
+            return [(x - rx, y - ry), (x + rx, y + ry)]
+        if tag == "rect":
+            x, y, w, h = _attr(e, "x") or 0, _attr(e, "y") or 0, _attr(e, "width") or 0, _attr(e, "height") or 0
+            return [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+        if tag == "line":
+            x1, y1, x2, y2 = (_attr(e, k) or 0 for k in ("x1", "y1", "x2", "y2"))
+            return [(x1, y1), (x2, y2)]
+        if tag in ("polyline", "polygon"):
+            m = re.search(r'\spoints="([^"]*)"', e)
+            v = [float(n) for n in _NUMBER.findall(m.group(1))] if m else []
+            return list(zip(v[0::2], v[1::2]))
+        if tag == "path":
+            m = re.search(r'\sd="([^"]*)"', e)
+            return _path_points(m.group(1)) if m else []
+        if tag == "text":
+            x, y = _attr(e, "x"), _attr(e, "y")
+            return [(x, y)] if x is not None and y is not None else []
+    except (ValueError, IndexError):
+        pass
+    return []
+
+
+def _changed_at(gone: list[list[tuple[float, float]]], added: list[list[tuple[float, float]]], gap: float,
+                most: int = 150) -> list[list[float]]:
+    """Where shapes changed: the points of the shapes before that none after has, and the other
+    way round (a pour whose outline moved in one place shows there, not as the whole pour), joined
+    into spots; the whole shapes where they are only new, only gone, or only look different."""
+    def key(p):
+        return (round(p[0], 2), round(p[1], 2))
+    before = {key(p) for pts in gone for p in pts}
+    after = {key(p) for pts in added for p in pts}
+    moved = before ^ after
+    if moved and before and after:
+        return _spots([[x, y, x, y] for x, y in moved], gap, most)
+    return _spots([[min(x for x, _ in pts), min(y for _, y in pts), max(x for x, _ in pts), max(y for _, y in pts)]
+                   for pts in (*gone, *added) if pts], gap, most)
+
+
+def _spots(boxes: list[list[float]], gap: float, most: int = 150) -> list[list[float]]:
+    """Boxes that lie close together, joined into the spots a change shows at: at most `most`
+    of them (else joined from farther apart), largest first."""
+    boxes = [b for b in boxes if len(b) == 4 and all(math.isfinite(v) for v in b)]
+    while True:
+        cell = max(gap * 4, 1.0)
+        grid: dict[tuple[int, int], list[float]] = {}
+        for b in boxes:  # first by cell: few boxes left to join pairwise
+            k = (int((b[0] + b[2]) / 2 // cell), int((b[1] + b[3]) / 2 // cell))
+            g = grid.get(k)
+            grid[k] = list(b) if g is None else [min(g[0], b[0]), min(g[1], b[1]), max(g[2], b[2]), max(g[3], b[3])]
+        out = list(grid.values())
+        joined = True
+        while joined:
+            joined = False
+            out.sort()
+            merged: list[list[float]] = []
+            for b in out:
+                for m in merged:
+                    if m[0] - gap <= b[2] and b[0] - gap <= m[2] and m[1] - gap <= b[3] and b[1] - gap <= m[3]:
+                        m[0], m[1], m[2], m[3] = min(m[0], b[0]), min(m[1], b[1]), max(m[2], b[2]), max(m[3], b[3])
+                        joined = True
+                        break
+                else:
+                    merged.append(list(b))
+            out = merged
+        if len(out) <= most:
+            out.sort(key=lambda b: -(b[2] - b[0]) * (b[3] - b[1]))
+            return [[round(v, 2) for v in b] for b in out]
+        gap *= 2
+
+
 def compare(old: dict, new: dict) -> dict:
     """The changes from `old` to `new` (both as read_atlas gives them)."""
     unnamed = _unnamed(old["board"]["footprints"]) | _unnamed(new["board"]["footprints"])
@@ -269,8 +393,10 @@ def compare(old: dict, new: dict) -> dict:
     for (net, side) in sorted({(renamed_to.get(n, n), s) for n, s in po_} | set(pn_)):
         was = next((w for w, nw in matched.items() if nw == net), net)
         a, b = po_.get((was, side)), pn_.get((net, side))
-        if (a[0] if a else Counter()) != (b[0] if b else Counter()):
-            pours.append([net, side, round(a[1], 1) if a else 0, round(b[1], 1) if b else 0])
+        ra, rb = (a[0] if a else Counter()), (b[0] if b else Counter())
+        if ra != rb:
+            spots = _changed_at([list(r) for r in ra - rb], [list(r) for r in rb - ra], 2.5, 20)
+            pours.append([net, side, round(a[1], 1) if a else 0, round(b[1], 1) if b else 0, spots])
 
     return {
         "since": old.get("version") or old.get("generated", ""),
@@ -278,7 +404,7 @@ def compare(old: dict, new: dict) -> dict:
                   "changed": changed, "moved": sorted(moved, key=lambda m: _natural(m[0]))},
         "nets": {"rewired": rewired, "renamed": renamed, "added": added_nets, "removed": removed_nets},
         "routing": routing,
-        "pours": pours,  # [net, side, area before, area after (mm²)]
+        "pours": pours,  # [net, side, area before, area after (mm²), where the outline changed]
     }
 
 
@@ -336,7 +462,8 @@ def _shared(diffs: list) -> tuple[Counter, Counter]:
 
 def drawing_changes(old: dict, old_svgs: list[str], new: dict, new_svgs: list[str]) -> list[list]:
     """The schematic sheets and board layers whose drawing changed: [where, shapes gone, shapes
-    added, the change in words if it is simple], where is ["sheet", path] or ["board", side, layer]; a change most sheets or most
+    added, the change in words if it is simple, the spots it changed at ([x1, y1, x2, y2] in mm,
+    largest first)], where is ["sheet", path] or ["board", side, layer]; a change most sheets or most
     board layers share is listed once, as ["sheet", "*"] (e.g. the title block) or
     ["board", "*", "*"] (e.g. drill holes, drawn on every layer). Catches what the other lists do
     not cover: text, graphics, silkscreen, drills, pour outlines."""
@@ -357,15 +484,17 @@ def drawing_changes(old: dict, old_svgs: list[str], new: dict, new_svgs: list[st
             if key in la and la[key] < len(old_svgs) and lb[key] < len(new_svgs):
                 layers.append((["board", side, key], *diff(old_svgs[la[key]], new_svgs[lb[key]])))
     out = []
-    for group, everywhere in ((sheets, ["sheet", "*"]), (layers, ["board", "*", "*"])):
+    for group, everywhere, gap in ((sheets, ["sheet", "*"], 2.54), (layers, ["board", "*", "*"], 1.0)):
         gone_all, added_all = _shared(group)
         if gone_all or added_all:
-            out.append([everywhere, sum(gone_all.values()), sum(added_all.values()), _describe(gone_all, added_all)])
+            out.append([everywhere, sum(gone_all.values()), sum(added_all.values()), _describe(gone_all, added_all),
+                        _changed_at([_element_points(e) for e in gone_all], [_element_points(e) for e in added_all], gap)])
         for where, gone, added in group:
             g = Counter({e: n for e, n in gone.items() if e not in gone_all})
             a = Counter({e: n for e, n in added.items() if e not in added_all})
             if g or a:
-                out.append([where, sum(g.values()), sum(a.values()), _describe(g, a)])
+                out.append([where, sum(g.values()), sum(a.values()), _describe(g, a),
+                            _changed_at([_element_points(e) for e in g], [_element_points(e) for e in a], gap)])
     return out
 
 
@@ -437,7 +566,7 @@ def markdown(ch: dict, limit: int = 25) -> str:
     if ch.get("pours"):
         sides = {"F": "front", "B": "back"}
         out.append(f"- **{count(len(ch['pours']), 'copper pour', 'copper pours')} changed:** "
-                   + cut([f"`{x}` {sides.get(s, s)} {a:.0f} → {b:.0f} mm²" for x, s, a, b in ch["pours"]]))
+                   + cut([f"`{x}` {sides.get(s, s)} {a:.0f} → {b:.0f} mm²" for x, s, a, b, *_ in ch["pours"]]))
     return "\n".join(out + [""])
 
 

@@ -239,15 +239,15 @@ export function App() {
             setMarker(null);
           }} />
         )}
-        {dock === "changes" && d.changes && <ChangesPanel model={model} onSelect={(s) => {
+        {dock === "changes" && d.changes && <ChangesPanel model={model} page={page ?? model.pageOrder[0] ?? 0} onSelect={(s) => {
           select(s);
-          if (dm && s.refs.length === 1) setBoardShow({ ref: s.refs[0], seq: Date.now() }); // also a part that was removed
-        }} onClose={() => setDock(null)} onShowDrawing={dm ? (where) => {
+          if (dm && s.refs.length === 1) setBoardShow({ ref: s.refs[0], seq: Date.now() });
+        }} onClose={() => setDock(null)} onMark={setMarker} onShowDrawing={(where) => {
           if (where[0] === "sheet") {
             const i = d.schematic.sheets.findIndex((s) => s.path === where[1]);
             if (i >= 0) setGoto({ sheet: i, seq: Date.now() });
           } else if (where[1] === "F" || where[1] === "B") setBoardShow({ side: where[1], layer: where[2], seq: Date.now() });
-        } : undefined} />}
+        }} onShowPart={dm ? (ref) => setBoardShow({ ref, seq: Date.now() }) : undefined} />}
       </main>
 
       <footer className="flex h-7 shrink-0 items-center gap-4 border-t border-zinc-200 bg-white px-4 text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">

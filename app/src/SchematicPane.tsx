@@ -4,7 +4,7 @@ import { busNets, selectSchNets } from "./bus";
 import { sheetBuses, type SheetBuses } from "./busGeom";
 import { boxUnion, grow, segDist, selectParts, selectSchNet, sheetTip, svgUrl, type Box, type Marker, type Model, type Selection } from "./data";
 import { DiffFrames, sheetDiff, type DiffLook, type DiffModel } from "./diff";
-import { circlesPath, segmentsPath } from "./geom";
+import { circlesPath, framesPath, segmentsPath } from "./geom";
 import { Outline } from "./Outline";
 import { PanZoom, type Focus, type PanZoomHandle } from "./PanZoom";
 import { usePref } from "./prefs";
@@ -103,13 +103,13 @@ export function SchematicPane({ model, selection, onSelect, goto, start, onPage,
 
   useEffect(() => onPage?.(cur), [cur]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // a schematic finding: open its sheet and zoom to it
+  // a schematic finding or change: open its sheet and zoom to it
   useEffect(() => {
     if (marker?.where !== "sch" || marker.sheet === undefined) return;
     curRef.current = marker.sheet;
     setCur(marker.sheet);
-    const u = boxUnion(marker.pts.map(([x, y]): Box => [x, y, x, y]));
-    if (u) setFocus({ box: grow(u, 40), seq: marker.seq });
+    const u = marker.focus ?? boxUnion([...marker.pts.map(([x, y]): Box => [x, y, x, y]), ...(marker.boxes ?? [])]);
+    if (u) setFocus({ box: grow(u, marker.pts.length ? 40 : 25), seq: marker.seq });
   }, [marker?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const refs = useMemo(() => new Set(selection?.refs ?? []), [selection]);
@@ -361,6 +361,17 @@ export function SchematicPane({ model, selection, onSelect, goto, start, onPage,
                 <path d={circlesPath(marker.pts.map(([x, y]) => [x, y, Math.max(1.5, 14 / z)]))} fill="none"
                       className="stroke-red-500" strokeWidth={3} vectorEffect="non-scaling-stroke" />
               )}
+              {marker?.where === "sch" && marker.sheet === cur && marker.boxes?.length ? (() => {
+                const d = framesPath(marker.boxes, Math.max(0.5, 7 / z));
+                const f = marker.focus && marker.boxes.length > 1 ? framesPath([marker.focus], Math.max(0.5, 7 / z)) : "";
+                return (
+                  <>
+                    <path d={d} fill="none" stroke="#000" strokeOpacity={0.6} strokeWidth={5} vectorEffect="non-scaling-stroke" />
+                    <path d={d} fill="none" stroke="#fff" strokeWidth={2} vectorEffect="non-scaling-stroke" />
+                    {f && <path d={f} fill="none" stroke="#f59e0b" strokeWidth={3} vectorEffect="non-scaling-stroke" />}
+                  </>
+                );
+              })() : null}
             </>
           )}
         </PanZoom>

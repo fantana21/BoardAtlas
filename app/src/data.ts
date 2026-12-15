@@ -88,9 +88,11 @@ export interface Data {
     // rewired: [net, pads joined, pads left, old name if it changed]
     nets: { rewired: [string, string[], string[], string?][]; renamed: [string, string][]; added: string[]; removed: string[] };
     routing: [string, number, number][]; // net, old and new routed length
-    pours?: [string, string, number, number][]; // net, side, area before and after (mm²)
-    // drawings that changed: where (["sheet", path] or ["board", side, layer]; "*": most of them), shapes gone, added
-    drawings?: [string[], number, number, string?][]; // ... and the change in words, if simple
+    // net, side, area before and after (mm²), where its outline changed (pages from 0.3.3 on)
+    pours?: [string, string, number, number, Box[]?][];
+    // drawings that changed: where (["sheet", path] or ["board", side, layer]; "*": most of them), shapes gone, added,
+    // the change in words if simple, and the spots it changed at (largest first; pages from 0.3.3 on)
+    drawings?: [string[], number, number, string?, Box[]?][];
   };
 }
 
@@ -99,6 +101,9 @@ export interface Marker {
   where: "board" | "sch";
   sheet?: number;
   pts: [number, number][];
+  boxes?: Box[]; // spots to frame (where a drawing or pour changed)
+  focus?: Box; // where to zoom, else to all of them
+  side?: Side; // on the board: only this side
   key: string; // which finding
   seq: number;
 }

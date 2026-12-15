@@ -39,7 +39,9 @@ def test_routing_laid_differently_with_the_same_length():
 def test_copper_pours():
     a = design(SIG, POUR)
     b = design(SIG, [[0, "B", [0, 0, 18, 0, 18, 10, 0, 10]], [1, "F", [3, 3, 6, 3, 6, 6, 3, 6]]])
-    assert compare(a, b)["pours"] == [["GND", "B", 200.0, 180.0], ["SIG", "F", 0, 9.0]]
+    # where: the ends of the edge that moved; a new pour as a whole
+    assert compare(a, b)["pours"] == [["GND", "B", 200.0, 180.0, [[18, 0, 20, 0], [18, 10, 20, 10]]],
+                                      ["SIG", "F", 0, 9.0, [[3, 3, 6, 6]]]]
 
 
 def drawing(*elements: str) -> str:
@@ -62,9 +64,9 @@ def test_drawings_changed():
         drawing(hole.format(0.1875), invisible.format(5)) for _ in range(6)]
     new_svgs[2] = drawing(hole.format(0.1875), '<text x="3" y="3">J9</text>')  # front silkscreen: a new text too
     changes = drawing_changes(old, old_svgs, new, new_svgs)
-    assert changes == [[["sheet", "/"], 0, 1, ""],
-                       [["board", "*", "*"], 1, 1, "1 circles (holes) Ø0.35 → Ø0.375 mm"],  # on every layer: once
-                       [["board", "F", "silk"], 0, 1, ""]]  # invisible texts placed anew are no change
+    assert changes == [[["sheet", "/"], 0, 1, "", [[2, 2, 3, 3]]],  # where: the new line
+                       [["board", "*", "*"], 1, 1, "1 circles (holes) Ø0.35 → Ø0.375 mm", [[0.81, 0.81, 1.19, 1.19]]],  # on every layer: once
+                       [["board", "F", "silk"], 0, 1, "", [[3, 3, 3, 3]]]]  # invisible texts placed anew are no change
 
 
 def test_inner_layers_and_vias():
@@ -76,3 +78,17 @@ def test_inner_layers_and_vias():
     assert compare(a, b)["routing"] == [["SIG", 11.0, 11.0]]
     b["board"]["copper"] = {"1": {"len": {"F.Cu": 7.0, "In2.Cu": 4.01}, "vias": 2}}  # rounding: no change
     assert compare(a, b)["routing"] == []
+
+
+def test_where_a_drawing_changed():
+    """The spots of a change: only where a shape's points moved (not the whole shape), close ones
+    joined; arcs and relative paths read right."""
+    from boardatlas.compare import _changed_at, _element_points, _path_points
+    assert _path_points("M 1,2 3,4 L 5,0 A 1 1 0 0 1 9,9 Z") == [(1, 2), (3, 4), (5, 0), (9, 9)]
+    assert _path_points("m 1 1 l 2 2 h 3 v -10") == [(1, 1), (3, 3), (6, 3), (6, -7)]
+    outline = '<path d="M 0,0 50,0 50,{} 0,30 Z" />'
+    spots = _changed_at([_element_points(outline.format(30))], [_element_points(outline.format(31))], 1.0)
+    assert spots == [[50, 30, 50, 31]]  # one corner moved: there, not the whole 50 x 30 outline
+    far = _changed_at([[(0, 0)], [(100, 100)]], [[(0.5, 0)], [(100, 101)]], 1.0)
+    assert far == [[0, 0, 0.5, 0], [100, 100, 100, 101]] or far == [[100, 100, 100, 101], [0, 0, 0.5, 0]]
+    assert len(_changed_at([[(i * 10.0, 0)] for i in range(500)], [], 1.0, most=20)) <= 20  # few enough to step through
