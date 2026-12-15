@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.3
+
+- **Each change shows where it is:** a click on a row of the list of changes selects the part
+  or net, shows where a removed part was, or frames the spots where a drawing or copper pour
+  changed and zooms to them, in the schematic and board views. A pour shows where its outline
+  moved, not the whole pour. Since 0.3.0 a drawing or pour only switched the board side.
+- **Stepping through the changes:** arrows above the list (or N and P) go from one change to
+  the next; a drawing that changed in several places steps through its spots too. Also on
+  release pages made with `--compare`, which have no overlay.
+- **Where drawings and pours changed** is part of the comparison now (pages made from this
+  version on; the server works it out for its own comparisons).
+
 ## 0.3.2
 
 - **The server gives no number twice:** a version's or a build's number is no longer handed
