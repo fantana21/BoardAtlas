@@ -236,6 +236,12 @@ class Store:
         return self._query("select count(*) from versions v where exists (select 1 from events e where e.at >= ?"
                            " and (',' || e.versions || ',') like ('%,' || v.id || ',%'))", when)[0][0]
 
+    def rename(self, vid: int, label: str, sha: str) -> None:
+        """A release whose tag was renamed: the version takes its new name (and commit)."""
+        with self._lock:
+            self._db.execute("update versions set label = ?, ref = ?, sha = ? where id = ?", (label, label, sha, vid))
+            self._db.commit()
+
     def set_sha(self, vid: int, sha: str) -> None:
         with self._lock:
             self._db.execute("update versions set sha = ? where id = ?", (sha, vid))

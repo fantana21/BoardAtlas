@@ -315,3 +315,37 @@ def test_an_older_index_numbers_on_from_its_highest(tmp_path: Path):
     assert store._db.execute("select version from builds where id = 3").fetchone()[0] is None
     Store(tmp_path)  # opening it again changes nothing
     assert store.add("o/d", "v1", "file", "v1", "", "", "upload:d", atlas("v1", {"R3": "1k"})).id == 11
+
+
+def test_releases_renamed_or_gone_on_github(tmp_path: Path):
+    """A release renamed on GitHub is renamed here; one deleted, or whose viewer file was
+    replaced, leaves no version behind (a renamed tag showed under its old name)."""
+    releases = [{"tag_name": "v1", "draft": False, "assets": [{"id": 7, "name": "b_v1_viewer.html", "updated_at": "t1"}]},
+                {"tag_name": "v2", "draft": False, "assets": [{"id": 9, "name": "b_v2_viewer.html", "updated_at": "t1"}]}]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/repos/o/r/releases":
+            return httpx.Response(200, json=releases if request.url.params.get("page", "1") == "1" else [])
+        if path.startswith("/repos/o/r/releases/assets/"):
+            return httpx.Response(200, content=atlas(path[-1], {"R1": "1k", "R" + path[-1]: "2k"}))
+        if path.startswith("/repos/o/r/commits/"):
+            return httpx.Response(200, json={"sha": "f" * 40, "commit": {"committer": {"date": "2026-01-01T00:00:00Z"}}})
+        return httpx.Response(404)
+
+    s = Settings()
+    s.repos, s.github_token, s.github_api = ["o/r"], "t0ken", "https://api.example"
+    store = Store(tmp_path)
+    gh = GitHub(s, transport=httpx.MockTransport(handler))
+    assert gh.releases(store, "o/r") == 2
+    releases[0]["tag_name"] = "old-v1"  # renamed, its file untouched
+    releases[1]["assets"][0]["updated_at"] = "t2"  # its file replaced
+    assert gh.releases(store, "o/r") == 1
+    assert sorted((v.label, v.ref) for v in store.versions("o/r")) == [("old-v1", "old-v1"), ("v2", "v2")]
+    assert [v.sha for v in store.versions("o/r") if v.label == "old-v1"] == ["f" * 40]  # its tag's commit
+    del releases[0]  # deleted
+    assert gh.releases(store, "o/r") == 0
+    assert [v.label for v in store.versions("o/r")] == ["v2"]
+    assert len(list((tmp_path / "atlases").rglob("*.html"))) == 1
+    log = [r[0] for r in store._db.execute("select text from events where kind = 'synced' order by id")]
+    assert log == ["1 release renamed: v1 → old-v1", "1 release gone: old-v1"]

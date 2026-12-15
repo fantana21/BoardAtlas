@@ -111,9 +111,18 @@ class GitHub:
         return r.json()["full_name"]
 
     def releases(self, store: Store, repo: str) -> int:
-        """Viewer files attached to releases; returns how many were new."""
+        """Viewer files attached to releases; returns how many were new. Versions of releases that
+        were renamed take the new name; those whose release or file is gone are removed."""
         added = 0
-        for rel in self.json(f"/repos/{repo}/releases", per_page=100):
+        listing, page = [], 1
+        while True:  # every release, not only the newest 100: what is not listed is removed
+            batch = self.json(f"/repos/{repo}/releases", per_page=100, page=page)
+            listing += batch
+            if len(batch) < 100:
+                break
+            page += 1
+        current: dict[str, str] = {}  # the viewer files' sources -> their release's tag
+        for rel in listing:
             if rel.get("draft"):
                 continue
             when = rel.get("published_at") or rel.get("created_at") or ""  # the release's time, not its file's
@@ -121,6 +130,7 @@ class GitHub:
                 source = f"github:{repo}:asset:{asset['id']}:{asset['updated_at']}"  # replaced files count anew
                 if not asset["name"].endswith(self.s.asset_suffix):
                     continue
+                current[source] = rel["tag_name"]
                 if store.has(source):
                     if when:  # fetched by an older server, with its file's time
                         store.set_created(source, when)
@@ -135,7 +145,29 @@ class GitHub:
                     added += 1
                 except ValueError as e:
                     log.warning("%s", e)
+        self._tidy_releases(store, repo, current)
         return added
+
+    def _tidy_releases(self, store: Store, repo: str, current: dict[str, str]) -> None:
+        """Releases renamed or deleted on GitHub (or their viewer file): the same here."""
+        renamed, gone = [], []
+        prefix = f"github:{repo}:asset:"
+        for v in store.versions(repo):
+            if v.kind != "release" or not v.source.startswith(prefix):
+                continue
+            tag = current.get(v.source)
+            if tag is None:
+                store.remove(v.id)
+                gone.append(v.label)
+            elif tag != v.label:
+                head = self.head(repo, tag)
+                store.rename(v.id, tag, head[0] if head else "")
+                renamed.append(f"{v.label} → {tag}")
+        if renamed or gone:
+            parts = ([plural(len(renamed), "release renamed", "releases renamed") + ": " + ", ".join(renamed)] if renamed else []) \
+                + ([plural(len(gone), "release gone", "releases gone") + ": " + ", ".join(gone)] if gone else [])
+            store.event_add("synced", "; ".join(parts), repo)
+            log.info("%s: %s", repo, "; ".join(parts))
 
     def artifacts(self, store: Store, repo: str) -> int:
         """Viewers built by CI on the watched branches (kept by the server after GitHub expires them)."""

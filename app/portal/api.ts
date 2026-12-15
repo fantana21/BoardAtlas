@@ -185,7 +185,7 @@ export interface LogEntry {
   at: string;
   until: string; // folded quiet checks: the last of them
   count: number;
-  kind: "pulled" | "made" | "failed" | "upload" | "trouble" | "quiet" | "watch";
+  kind: "pulled" | "made" | "failed" | "upload" | "trouble" | "quiet" | "watch" | "synced";
   project: string;
   text: string;
   versions: Version[];

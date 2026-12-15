@@ -25,6 +25,7 @@ const CHIP: Record<string, [string, Tone]> = {
   fine: ["Readable again", "release"],
   quiet: ["Nothing new", "plain"],
   watch: ["Watched", "commit"],
+  synced: ["Changed on GitHub", "info"],
 };
 
 function chipOf(e: LogEntry): keyof typeof CHIP {
