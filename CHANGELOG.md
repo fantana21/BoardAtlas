@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.2
+
+- **The server gives no number twice:** a version's or a build's number is no longer handed
+  to the next one when the newest was removed. A project's card showed another board's
+  picture (the browser keeps pictures by their address), and the log and builds linked to
+  another project's version. An index from an earlier server is numbered on from the highest
+  number it has seen, and its links into another project are dropped.
+- **Card pictures by their atlas:** the server keeps each picture by its atlas and the cards
+  ask for it by it, so a release whose file was replaced shows its own board at once.
+- **The projects page after an update:** the browser asks for the page again on each visit,
+  so a new server version shows at once instead of hours later.
+
 ## 0.3.1
 
 - **3D, part labels:** the board pane's labels show the parts' references in 3D too, over the
