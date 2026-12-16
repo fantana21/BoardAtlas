@@ -6,10 +6,15 @@ converts an Altium design to KiCad with a command of the repository's own, and r
 on the KiCad project. Builds run one at a time, each in a folder of its own, without the server's
 secrets in their environment. They do run the repository's code: watch only repositories whose
 writers you trust.
+
+Design files uploaded on the page (a zip of a board's folder) are built the same way, but none of
+their own files run: the commands run in the newest files of the board's repository, if it is
+watched, or else in an empty folder.
 """
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import os
@@ -22,6 +27,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Callable
 
@@ -32,6 +38,8 @@ log = logging.getLogger("boardatlas.server")
 
 DEFAULTS: dict = {"on": False, "design": "", "convert": "", "title": "", "branches": [], "render": True}
 DESIGNS = (".kicad_pro", ".prjpcb")  # a KiCad project, or an Altium one (converted first)
+UPLOADED = "upload:"  # a build's sha for uploaded design files: upload:<their hash>
+MAX_FILES, MAX_UNPACKED = 20000, 2 * 1024 ** 3  # an uploaded zip, unpacked
 
 
 def now() -> str:
@@ -70,6 +78,33 @@ def pick_design(files: list[str]) -> str:
     top = min(len(PurePosixPath(f).parts) for f in designs)
     nearest = [f for f in designs if len(PurePosixPath(f).parts) == top]
     return nearest[0] if len(nearest) == 1 else ""
+
+
+def zip_files(z: zipfile.ZipFile) -> list[str]:
+    """The files in an uploaded zip, as paths inside it (ValueError if there are too many, or they
+    are too large unpacked)."""
+    files = [i for i in z.infolist() if not i.is_dir()]
+    if len(files) > MAX_FILES:
+        raise ValueError(f"The zip has more than {MAX_FILES} files")
+    if sum(i.file_size for i in files) > MAX_UNPACKED:
+        raise ValueError("The files are larger than 2 GB unpacked")
+    return [i.filename.replace("\\", "/").lstrip("/") for i in files]
+
+
+def design_in(body: bytes) -> str:
+    """The design in uploaded design files (a zip): the one .PrjPcb or .kicad_pro nearest its top
+    (ValueError says why there is none)."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(body)) as z:
+            files = zip_files(z)
+    except zipfile.BadZipFile:
+        raise ValueError("This is not a zip file")
+    design = pick_design(files)
+    if not design:
+        if any(f.lower().endswith(DESIGNS) for f in files):
+            raise ValueError("These files hold several projects as near their top: upload one board's folder")
+        raise ValueError("No design in these files: a board's folder with its Altium .PrjPcb or KiCad .kicad_pro")
+    return design
 
 
 def recipe_key(recipe: dict) -> str:
@@ -132,10 +167,13 @@ class Builder:
     """Queues builds of new commits and runs them, one at a time, in a background thread. The
     queue is the store's builds table, so it outlasts a restart."""
 
-    def __init__(self, store: Store, s: Settings, recipes: Recipes, github: Callable[[], object]):
+    def __init__(self, store: Store, s: Settings, recipes: Recipes, github: Callable[[], object],
+                 watched: Callable[[str], str | None] = lambda project: None):
         self.store, self.s, self.recipes, self.github = store, s, recipes, github
+        self.watched = watched  # a project's watched repository, if it is one
         self.dir = store.dir / "builds"
         self.dir.mkdir(parents=True, exist_ok=True)
+        self.uploads = self.dir / "uploads"  # uploaded design files, until they are built
         self.atlas = [sys.executable, "-m", "boardatlas"]  # the command that makes the atlas (tests replace it)
         self.kicad = shutil.which("kicad-cli")
         self._wake, self._stop = threading.Event(), threading.Event()
@@ -144,14 +182,23 @@ class Builder:
         self._thread = threading.Thread(target=self._loop, name="boardatlas-builder", daemon=True)
         for b in store.builds(status="running"):
             store.build_set(b["id"], status="failed", finished=now(), note="The server stopped during this build")
+        if self.uploads.is_dir():  # files whose builds have ended
+            for f in self.uploads.glob("*.zip"):
+                self.forget_upload(UPLOADED + f.stem)
 
     # ---------------------------------------------------------------- can it build at all
     def why_not(self) -> str:
-        """Why the server cannot build, or "" if it can."""
+        """Why the server cannot build commits, or "" if it can."""
         if not self.s.builds:
             return "Builds are switched off on this server (BOARDATLAS_BUILDS=0)."
         if self.github() is None:
             return "This server has no GitHub token (GITHUB_TOKEN), so it cannot read repositories."
+        return self.why_not_here()
+
+    def why_not_here(self) -> str:
+        """Why the server cannot build at all (uploaded design files need no GitHub), or ""."""
+        if not self.s.builds:
+            return "Builds are switched off on this server (BOARDATLAS_BUILDS=0)."
         if not self.kicad:
             return "This server has no KiCad (kicad-cli): run the server image with KiCad to build here."
         return ""
@@ -198,7 +245,7 @@ class Builder:
         return ""
 
     def start(self) -> None:
-        if not self.why_not():
+        if not self.why_not_here():
             protect_secrets()
             self._thread.start()
 
@@ -260,6 +307,42 @@ class Builder:
         self._wake.set()
         return bid
 
+    def upload_recipe(self, project: str, design: str) -> dict:
+        """The settings a build of uploaded design files uses: the board's own (if its repository
+        is watched) with the design in the files."""
+        return self.fill(project, {**self.recipes.get(project), "design": design})
+
+    def upload(self, project: str, label: str, body: bytes, by: str = "") -> int:
+        """Build uploaded design files (a zip of a board's folder) as the version `label` of a
+        project; returns the build's id (ValueError says why it cannot)."""
+        why = self.why_not_here()
+        if why:
+            raise ValueError(why)
+        recipe = self.upload_recipe(project, design_in(body))
+        if self.missing(recipe):
+            raise ValueError(self.missing(recipe))
+        sha = UPLOADED + hashlib.sha256(body).hexdigest()[:24]
+        if self.store.has(sha):
+            raise ValueError("These files were made into a version already")
+        for b in self.store.builds(project, limit=200):
+            if b["sha"] == sha and b["status"] in ("queued", "running"):
+                return b["id"]
+        self.uploads.mkdir(exist_ok=True)
+        f = self.uploads / f"{sha[len(UPLOADED):]}.zip"
+        f.with_suffix(".tmp").write_bytes(body)
+        f.with_suffix(".tmp").replace(f)  # there before the build is queued
+        bid = self.store.build_add(project, label, sha, now(), recipe_key(recipe), by=by)
+        self._wake.set()
+        return bid
+
+    def forget_upload(self, sha: str) -> None:
+        """Delete uploaded design files once no build waits for them."""
+        if not sha.startswith(UPLOADED):
+            return
+        if any(b["sha"] == sha for b in self.store.builds(status="queued", limit=1000)):
+            return
+        (self.uploads / f"{sha[len(UPLOADED):]}.zip").unlink(missing_ok=True)
+
     # ---------------------------------------------------------------- running them
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -280,7 +363,7 @@ class Builder:
                 out.write(f"[{time.strftime('%H:%M:%S')}] {text}\n")
                 out.flush()
             started = time.monotonic()
-            what = f"{b['branch']} · {b['sha'][:7]}"
+            what = f"{b['branch']} (uploaded files)" if b["sha"].startswith(UPLOADED) else f"{b['branch']} · {b['sha'][:7]}"
             by = b.get("requested_by") or ""
             try:
                 vid = self._build(b, work, out, say)
@@ -301,8 +384,11 @@ class Builder:
                 self.store.event_add("failed", f"{what}: {type(e).__name__}: {e}", b["repo"], None, b["id"], by)
             finally:
                 shutil.rmtree(work, ignore_errors=True)
+                self.forget_upload(b["sha"])
 
     def _build(self, b: dict, work: Path, out, say) -> int:
+        if b["sha"].startswith(UPLOADED):
+            return self._build_upload(b, work, out, say)
         recipe, repo, sha = self.use(b["repo"]), b["repo"], b["sha"]
         deadline = time.monotonic() + self.s.build_minutes * 60
         say(f"{repo}, {b['branch']} at {sha}")
@@ -323,21 +409,9 @@ class Builder:
                 design = src / here
         if not recipe["design"] or not design.is_file():
             raise BuildError(f"{recipe['design'] or 'The design file'} is not in this commit")
-        home, tmp = work / "home", work / "tmp"
-        tmp.mkdir()
-        (home / ".config").mkdir(parents=True)
-        if Path("/home/kicad/.config/kicad").is_dir():  # the KiCad image's own settings, as kicad-cli wants some
-            shutil.copytree("/home/kicad/.config/kicad", home / ".config" / "kicad")
-        env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": str(home), "TMPDIR": str(tmp),
-               "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
-        env["BOARDATLAS_MODEL_CACHE"] = str(self.store.dir / "3dmodels")  # KiCad's models, fetched once for all builds
-        for name in ("PYTHONPATH", "SYSTEMROOT", "BOARDATLAS_MODEL_DOWNLOAD"):  # how this Python finds boardatlas; Windows needs SYSTEMROOT
-            if os.environ.get(name):
-                env[name] = os.environ[name]
+        env = self._env(work)
 
         if is_altium(recipe["design"]):
-            converted = work / "kicad"
-            converted.mkdir()
             newest = src  # $NEWEST: the branch's newest files, to convert an older commit with today's tools
             if "NEWEST" in recipe["convert"]:
                 head = self.github().head(repo, b["branch"])
@@ -347,17 +421,7 @@ class Builder:
                     self.github().tarball(repo, head[0], archive)
                     newest = self._unpack(archive, work / "newest")
                     archive.unlink()
-            say(f"Converting the Altium design: {recipe['convert']}")
-            cmd = ["bash", "-c", recipe["convert"]]
-            if shutil.which("xvfb-run"):  # KiCad's schematic importer needs a display
-                cmd = ["xvfb-run", "-a", "-s", "-screen 0 1600x1000x24"] + cmd
-            self._exec(cmd, src, {**env, "DESIGN": str(design), "OUT": str(converted), "NEWEST": str(newest)},
-                       out, deadline, "The conversion")
-            found = sorted(converted.rglob("*.kicad_pro"))
-            if not found:
-                raise BuildError("The conversion wrote no .kicad_pro into $OUT")
-            project = max(found, key=lambda p: p.with_suffix(".kicad_pcb").stat().st_size
-                          if p.with_suffix(".kicad_pcb").exists() else 0)
+            project = self._convert(recipe, design, src, newest, work, env, out, deadline, say)
         else:
             project = design
 
@@ -374,6 +438,99 @@ class Builder:
         except (OSError, ValueError) as e:
             raise BuildError(f"boardatlas wrote no atlas: {e}")
         return v.id
+
+    def _build_upload(self, b: dict, work: Path, out, say) -> int:
+        """Uploaded design files: unpacked, converted and made into an atlas like a commit, with
+        the commands run outside them (none of the uploaded files runs)."""
+        project_name, label, sha = b["repo"], b["branch"], b["sha"]  # an upload's branch is the version's name
+        deadline = time.monotonic() + self.s.build_minutes * 60
+        if self.store.has(sha):
+            raise BuildError("These files were made into a version already")
+        say(f"{project_name}: uploaded design files, as the version {label}")
+        archive = self.uploads / f"{sha[len(UPLOADED):]}.zip"
+        if not archive.is_file():
+            raise BuildError("The uploaded files are no longer on the server: upload them again")
+        src = work / "source"
+        src.mkdir()
+        try:
+            with zipfile.ZipFile(archive) as z:
+                zip_files(z)
+                z.extractall(src)  # names leaving the folder (.., absolute, drive letters) are put back inside it
+        except (zipfile.BadZipFile, ValueError) as e:
+            raise BuildError(str(e))
+        found = pick_design([p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file()])
+        if not found:
+            raise BuildError("No design in the uploaded files")
+        say(f"The design: {found}")
+        recipe = self.upload_recipe(project_name, found)
+        if self.missing(recipe):
+            raise BuildError(self.missing(recipe))
+        design, env = src / found, self._env(work)
+        run = work / "run"  # the commands run here, never in the uploaded files
+        run.mkdir()
+
+        if is_altium(found):
+            trusted = run  # $NEWEST and where the converter runs: the board's repository, if it is watched
+            repo = self.watched(project_name)
+            if repo and self.github() is not None:
+                branch = (self.recipes.get(repo)["branches"] or self.s.branches or ["main"])[0]
+                try:
+                    head = self.github().head(repo, branch)
+                    if head:
+                        say(f"Fetching the newest files of {repo} ({branch} · {head[0][:7]}) for its converter, as $NEWEST")
+                        tar = work / "newest.tar.gz"
+                        self.github().tarball(repo, head[0], tar)
+                        trusted = self._unpack(tar, work / "newest")
+                        tar.unlink()
+                except Exception as e:  # noqa: BLE001 - GitHub's trouble: convert with the server's own tools
+                    say(f"Could not fetch them ({e}); converting without them")
+            project = self._convert(recipe, design, trusted, trusted, work, env, out, deadline, say)
+        else:
+            project = design
+
+        older = self.store.versions(project_name)
+        title = recipe["title"] or (older[0].title if older else "") or project.stem
+        page = work / "atlas.html"
+        say(f"Making the atlas of {project.name}")
+        self._exec(self.atlas + [str(project), "-o", str(page), "--title", title, "--version-label", label]
+                   + ([] if recipe["render"] else ["--no-render"]), run, env, out, deadline, "boardatlas")
+        try:
+            v = self.store.add(project_name, label, "file", label, "", b["created"], sha, page.read_bytes())
+        except (OSError, ValueError) as e:
+            raise BuildError(f"boardatlas wrote no atlas: {e}")
+        return v.id
+
+    def _env(self, work: Path) -> dict:
+        """A build's environment: its own home and temporary folder, none of the server's secrets."""
+        home, tmp = work / "home", work / "tmp"
+        tmp.mkdir()
+        (home / ".config").mkdir(parents=True)
+        if Path("/home/kicad/.config/kicad").is_dir():  # the KiCad image's own settings, as kicad-cli wants some
+            shutil.copytree("/home/kicad/.config/kicad", home / ".config" / "kicad")
+        env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": str(home), "TMPDIR": str(tmp),
+               "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
+        env["BOARDATLAS_MODEL_CACHE"] = str(self.store.dir / "3dmodels")  # KiCad's models, fetched once for all builds
+        for name in ("PYTHONPATH", "SYSTEMROOT", "BOARDATLAS_MODEL_DOWNLOAD"):  # how this Python finds boardatlas; Windows needs SYSTEMROOT
+            if os.environ.get(name):
+                env[name] = os.environ[name]
+        return env
+
+    def _convert(self, recipe: dict, design: Path, cwd: Path, newest: Path, work: Path, env: dict, out, deadline: float,
+                 say) -> Path:
+        """An Altium design converted to a KiCad project by the settings' command; returns the project."""
+        converted = work / "kicad"
+        converted.mkdir()
+        say(f"Converting the Altium design: {recipe['convert']}")
+        cmd = ["bash", "-c", recipe["convert"]]
+        if shutil.which("xvfb-run"):  # KiCad's schematic importer needs a display
+            cmd = ["xvfb-run", "-a", "-s", "-screen 0 1600x1000x24"] + cmd
+        self._exec(cmd, cwd, {**env, "DESIGN": str(design), "OUT": str(converted), "NEWEST": str(newest)},
+                   out, deadline, "The conversion")
+        found = sorted(converted.rglob("*.kicad_pro"))
+        if not found:
+            raise BuildError("The conversion wrote no .kicad_pro into $OUT")
+        return max(found, key=lambda p: p.with_suffix(".kicad_pcb").stat().st_size
+                   if p.with_suffix(".kicad_pcb").exists() else 0)
 
     @staticmethod
     def _unpack(archive: Path, into: Path) -> Path:

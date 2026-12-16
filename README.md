@@ -177,7 +177,8 @@ files stay exactly as above; the server collects them, and can make them itself.
 - **Systems:** several projects' boards joined by their connectors, traced and checked in the
   browser (above).
 - **Sign in with GitHub:** members of one organisation only. Uploading atlases on the page can
-  be switched on as well.
+  be switched on as well, and with KiCad on the server a board's design folder, made into an
+  atlas there.
 
 ```sh
 cp server/env.example server/.env   # fill in: repositories, token, sign-in

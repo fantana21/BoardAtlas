@@ -66,6 +66,7 @@ export interface Status {
   sources: number;
   new_24h: number; // versions that arrived in the last 24 hours
   uploads: boolean; // atlases can be uploaded on the page (BOARDATLAS_UPLOADS)
+  designs: boolean; // design files too: the server generates their atlas (uploads on, and it can build)
 }
 
 export interface Me {
@@ -106,6 +107,11 @@ export const api = {
     call<Version>(`/api/upload?${new URLSearchParams({ project, label })}`, {
       method: "POST", body: file, headers: { "Content-Type": "text/html" },
     }),
+  uploadDesign: (project: string, label: string, files: Blob) =>
+    call<Build>(`/api/upload-design?${new URLSearchParams({ project, label })}`, {
+      method: "POST", body: files, headers: { "Content-Type": "application/zip" },
+    }),
+  buildGet: (id: number) => call<Build>(`/api/builds/${id}`),
   removeVersion: (id: number) => call<{ ok: boolean }>(`/api/versions/${id}`, { method: "DELETE" }),
   build: (repo: string) => call<BuildInfo>(`/api/repos/${repo}/build`),
   saveBuild: (repo: string, recipe: Recipe) => call<BuildInfo>(`/api/repos/${repo}/build`, json("PUT", recipe)),

@@ -290,7 +290,8 @@ class Poller:
         self.repos = Repos(s, store.dir)
         self.gh = GitHub(s) if s.github_token else None
         self.recipes = Recipes(store.dir)
-        self.builder = Builder(store, s, self.recipes, lambda: self.gh)
+        self.builder = Builder(store, s, self.recipes, lambda: self.gh,
+                               lambda project: (self.repos.find(project) or {}).get("repo"))
         self.explorer = Explorer(store.dir, s, self.repos.names, lambda: self.gh)
         self.last: dict = {"at": None, "added": 0, "errors": []}
         self._pages: dict[tuple, tuple[float, list]] = {}  # (repo, branch, page) -> (when, commits): the server's copy

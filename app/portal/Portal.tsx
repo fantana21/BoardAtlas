@@ -97,7 +97,7 @@ export function Portal() {
         {system ? <SystemPage key={system} slug={system} go={go} />
           : path === "/systems" ? <SystemsPage go={go} />
           : inLog ? <PullLog go={go} stamp={stamp} onSync={sync} syncing={syncing} />
-          : project ? <ProjectPage key={project} name={project} go={go} stamp={stamp} uploads={!!status?.uploads} />
+          : project ? <ProjectPage key={project} name={project} go={go} stamp={stamp} uploads={!!status?.uploads} designs={!!status?.designs} />
           : <ProjectsPage go={go} stamp={stamp} status={status} onAdded={sync} syncing={syncing} />}
       </main>
 
@@ -230,7 +230,7 @@ function ProjectsPage({ go, stamp, status, onAdded, syncing }: {
         <button className={primary} onClick={() => setAdding(!adding)}><Plus size={15} /> Add project</button>
       </div>
       {!adding && <ExploreBanner onReview={() => setAdding(true)} />}
-      {adding && <AddProject go={go} onClose={() => setAdding(false)} onAdded={onAdded} uploads={!!status?.uploads} />}
+      {adding && <AddProject go={go} onClose={() => setAdding(false)} onAdded={onAdded} uploads={!!status?.uploads} designs={!!status?.designs} />}
 
       {status && status.errors.length > 0 && (
         <div className="mt-6 flex gap-3 rounded-xl border border-amber-300/60 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
@@ -278,7 +278,7 @@ function ProjectsPage({ go, stamp, status, onAdded, syncing }: {
           <CircuitBoard size={28} strokeWidth={1.5} className="mx-auto text-zinc-400" />
           <p className="mt-3 font-medium">No projects yet</p>
           <p className="mx-auto mt-1 max-w-sm text-sm text-zinc-500">
-            They appear here as soon as the server finds a release with a viewer file, or a viewer built by CI. Or add one: <b className="font-medium">Add project</b> finds them in the organisation or watches a GitHub repository{status?.uploads ? ", or takes an uploaded atlas" : ""}.
+            They appear here as soon as the server finds a release with a viewer file, or a viewer built by CI. Or add one: <b className="font-medium">Add project</b> finds them in the organisation or watches a GitHub repository{status?.designs ? ", or takes uploaded design files or an atlas" : status?.uploads ? ", or takes an uploaded atlas" : ""}.
           </p>
         </div>
       )}
@@ -291,7 +291,9 @@ function ProjectsPage({ go, stamp, status, onAdded, syncing }: {
 
 // ------------------------------------------------------------------ one project: its versions
 
-function ProjectPage({ name, go, stamp, uploads }: { name: string; go: (to: string) => void; stamp: number; uploads: boolean }) {
+function ProjectPage({ name, go, stamp, uploads, designs }: {
+  name: string; go: (to: string) => void; stamp: number; uploads: boolean; designs: boolean;
+}) {
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -365,7 +367,7 @@ function ProjectPage({ name, go, stamp, uploads }: { name: string; go: (to: stri
             <Trash2 size={14} /> Delete project
           </button>
         )}
-        {uploads && <button className={quiet} onClick={() => setUploading(!uploading)} title="Upload an atlas file as a new version"><Upload size={14} /> Upload version</button>}
+        {uploads && <button className={quiet} onClick={() => setUploading(!uploading)} title={designs ? "Upload the board's design files (or an atlas) as a new version" : "Upload an atlas file as a new version"}><Upload size={14} /> Upload version</button>}
         {latest && (
           <a href={openUrl(latest)} className={primary}>
             Open {latest.kind === "commit" ? "latest" : latest.label} <ArrowRight size={14} />
@@ -373,7 +375,7 @@ function ProjectPage({ name, go, stamp, uploads }: { name: string; go: (to: stri
         )}
       </div>
 
-      {uploading && uploads && <AddProject go={go} project={detail.project} uploads onClose={() => setUploading(false)} onAdded={() => {
+      {uploading && uploads && <AddProject go={go} project={detail.project} uploads designs={designs} onClose={() => setUploading(false)} onAdded={() => {
         setUploading(false);
         setBump((n) => n + 1);
       }} />}

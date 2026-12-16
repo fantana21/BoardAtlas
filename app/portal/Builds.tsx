@@ -6,6 +6,9 @@ import { card, field, openLink, primary, quiet, quietLink, removeButton } from "
 const message = (e: unknown) => String(e instanceof Error ? e.message : e);
 const isAltium = (design: string) => /\.prjpcb$/i.test(design);
 
+/** Built of design files uploaded on the page, not of a commit (its branch is the version's name). */
+const uploaded = (b: Build) => b.sha.startsWith("upload:");
+
 const STATUS: Record<Build["status"], { icon: ReactNode; text: string; cls: string }> = {
   queued: { icon: <CircleDashed size={14} />, text: "waiting", cls: "text-zinc-500" },
   running: { icon: <Loader2 size={14} className="animate-spin" />, text: "generating", cls: "text-sky-600 dark:text-sky-400" },
@@ -60,7 +63,7 @@ export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => vo
     }
   };
   const remove = async (b: Build) => {
-    if (b.version && !confirm(`Remove the atlas generated of ${b.branch} ${b.sha.slice(0, 7)}? It is not generated again by itself.`)) return;
+    if (b.version && !confirm(`Remove the atlas generated of ${b.branch} ${uploaded(b) ? "(uploaded files)" : b.sha.slice(0, 7)}? It is not generated again by itself.`)) return;
     setError(null);
     try {
       await api.removeBuild(b.id);
@@ -115,7 +118,7 @@ export function BuildsPanel({ repo, onBuilt }: { repo: string; onBuilt: () => vo
             return (
               <li key={b.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm">
                 <span className={`flex w-24 items-center gap-1.5 font-medium ${st.cls}`}>{st.icon}{st.text}</span>
-                <span className="font-mono text-[13px]">{b.branch} <span className="text-zinc-500">{b.sha.slice(0, 7)}</span></span>
+                <span className="font-mono text-[13px]">{b.branch} <span className="text-zinc-500">{uploaded(b) ? "uploaded files" : b.sha.slice(0, 7)}</span></span>
                 {b.note && <span className={`min-w-0 truncate text-xs ${b.status === "failed" ? "text-red-600 dark:text-red-400" : "text-zinc-500"}`} title={b.note}>{b.note}</span>}
                 <span className="ml-auto flex items-center gap-1.5 text-xs text-zinc-500">
                   {took(b) && <span className="mr-1.5">{took(b)}</span>}

@@ -1,7 +1,8 @@
-import { FileUp, GitBranch, Loader2, Lock, Search, Trash2, Upload, X } from "lucide-react";
+import { FileText, FileUp, FolderUp, GitBranch, Loader2, Lock, Search, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ago, api, type Explore, type ProjectSummary, type Sources } from "./api";
-import { card, Chip, field, primary, primarySmall, quiet, removeButton } from "./ui";
+import { ago, api, buildLogUrl, type Build, type Explore, type ProjectSummary, type Sources } from "./api";
+import { card, Chip, field, primary, primarySmall, quiet, quietLink, removeButton } from "./ui";
+import { designOf, entriesOf, keep, walk, zip, type Picked } from "./zip";
 
 const message = (e: unknown) => String(e instanceof Error ? e.message : e);
 
@@ -10,11 +11,12 @@ const labelOf = (file: string) => file.replace(/\.html?$/i, "").replace(/[_-]?vi
 
 type Tab = "find" | "github" | "upload";
 
-/** Adding a project on the page: watch a GitHub repository, or upload an atlas file.
+/** Adding a project on the page: watch a GitHub repository, or upload an atlas file or design files.
  *  project: upload a new version of this one (the upload tab, with the name filled in). */
-export function AddProject({ go, project, onClose, onAdded, start = "find", uploads = false }: {
+export function AddProject({ go, project, onClose, onAdded, start = "find", uploads = false, designs = false }: {
   go: (to: string) => void; project?: string; onClose: () => void; onAdded: () => void; start?: Tab;
   uploads?: boolean; // the server allows uploading (BOARDATLAS_UPLOADS)
+  designs?: boolean; // design files too: the server generates their atlas
 }) {
   const [tab, setTab] = useState<Tab>(project ? "upload" : start);
   const [sources, setSources] = useState<Sources | null>(null);
@@ -32,7 +34,7 @@ export function AddProject({ go, project, onClose, onAdded, start = "find", uplo
       {!project && (
         <div className="mt-4 flex w-fit items-center gap-1 rounded-xl bg-zinc-100 p-1 dark:bg-zinc-800/70">
           {([["find", "Find in the organisation", <Search size={14} />], ["github", "One repository", <GitBranch size={14} />],
-             ["upload", "Upload an atlas", <Upload size={14} />]] as const).filter(([t]) => t !== "upload" || uploads).map(([t, label, icon]) => (
+             ["upload", designs ? "Upload" : "Upload an atlas", <Upload size={14} />]] as const).filter(([t]) => t !== "upload" || uploads).map(([t, label, icon]) => (
             <button key={t} onClick={() => setTab(t)}
                     className={`inline-flex h-8 items-center gap-2 rounded-lg px-3 text-sm font-medium transition ${tab === t
                       ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100" : "text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"}`}>
@@ -43,7 +45,7 @@ export function AddProject({ go, project, onClose, onAdded, start = "find", uplo
       )}
       {tab === "find" ? <FindInOrg sources={sources} reload={reload} onAdded={onAdded} />
         : tab === "github" ? <FromGitHub sources={sources} reload={reload} onAdded={onAdded} />
-        : <FromFile go={go} project={project} onAdded={onAdded} />}
+        : <FromFile go={go} project={project} onAdded={onAdded} designs={designs} />}
     </div>
   );
 }
@@ -219,43 +221,99 @@ function FromGitHub({ sources, reload, onAdded }: { sources: Sources | null; rel
   );
 }
 
-function FromFile({ go, project: fixed, onAdded }: { go: (to: string) => void; project?: string; onAdded: () => void }) {
+// what was picked to upload: an atlas as it is, or design files the server makes one of
+type Pick = { kind: "atlas" | "zip"; file: File } | { kind: "files"; files: Picked[]; name: string };
+
+const MAX = 300 * 1024 * 1024; // as the server takes
+const sizeOf = (p: Pick) => p.kind === "files" ? p.files.reduce((n, f) => n + f.file.size, 0) : p.file.size;
+const mb = (n: number) => `${(n / 1e6).toFixed(1)} MB`;
+
+/** One file is an atlas (.html) or a zip of design files; anything else, the design files themselves. */
+function pickOf(files: Picked[]): Pick | null {
+  if (!files.length) return null;
+  if (files.length === 1 && /\.html?$/i.test(files[0].path)) return { kind: "atlas", file: files[0].file };
+  if (files.length === 1 && /\.zip$/i.test(files[0].path)) return { kind: "zip", file: files[0].file };
+  const kept = files.filter((f) => keep(f.path));
+  const folder = kept[0]?.path.includes("/") ? kept[0].path.split("/")[0] : "";
+  const design = designOf(kept.map((f) => f.path));
+  return { kind: "files", files: kept, name: folder || design.split("/").pop()?.replace(/\.[^.]+$/, "") || "" };
+}
+
+function FromFile({ go, project: fixed, onAdded, designs }: {
+  go: (to: string) => void; project?: string; onAdded: () => void; designs: boolean;
+}) {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
-  const [file, setFile] = useState<File | null>(null);
+  const [pick, setPick] = useState<Pick | null>(null);
   const [project, setProject] = useState(fixed ?? "");
   const [label, setLabel] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState("");
   const [over, setOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const pick = useRef<HTMLInputElement>(null);
+  const [build, setBuild] = useState<Build | null>(null);
+  const filesInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     api.projects().then(setProjects, () => {});
   }, []);
+  useEffect(() => { // the folder picker: not a standard attribute, so set here
+    folderInput.current?.setAttribute("webkitdirectory", "");
+  }, []);
 
-  const choose = (f: File | undefined) => {
-    if (!f) return;
-    setFile(f);
+  // follow the server's build of uploaded design files until it ends
+  useEffect(() => {
+    if (!build || build.status === "done" || build.status === "failed" || (build.status as string) === "removed") return;
+    const timer = setTimeout(() => api.buildGet(build.id).then(setBuild, () => {}), 3000);
+    return () => clearTimeout(timer);
+  }, [build]);
+  useEffect(() => {
+    if (build?.status === "done") {
+      onAdded();
+      go(`/p/${build.repo}`);
+    }
+  }, [build?.status]);
+
+  const choose = (files: Picked[]) => {
+    const p = pickOf(files);
+    if (!p) return;
     setError(null);
-    if (!label) setLabel(labelOf(f.name));
+    setBuild(null);
+    if (p.kind !== "atlas" && !designs) {
+      setError("This server takes atlas files (.html) only: it cannot generate atlases from design files.");
+      return;
+    }
+    setPick(p);
+    const name = p.kind === "files" ? p.name : p.kind === "zip" ? p.file.name.replace(/\.zip$/i, "") : labelOf(p.file.name);
+    if (!label) setLabel(name);
   };
+  const design = pick?.kind === "files" ? designOf(pick.files.map((f) => f.path)) : "";
+  const tooBig = !!pick && sizeOf(pick) > MAX;
+
   const send = async () => {
-    if (!file) return;
-    setBusy(true);
+    if (!pick) return;
     setError(null);
     try {
-      const v = await api.upload(project.trim(), label.trim(), file);
-      onAdded();
-      go(`/p/${v.project}`);
+      if (pick.kind === "atlas") {
+        setBusy("Uploading…");
+        const v = await api.upload(project.trim(), label.trim(), pick.file);
+        onAdded();
+        go(`/p/${v.project}`);
+        return;
+      }
+      setBusy(pick.kind === "files" ? "Packing…" : "Uploading…");
+      const body = pick.kind === "files" ? await zip(pick.files) : pick.file;
+      setBusy("Uploading…");
+      setBuild(await api.uploadDesign(project.trim(), label.trim(), body));
     } catch (e) {
       setError(message(e));
     } finally {
-      setBusy(false);
+      setBusy("");
     }
   };
+  const generating = !!build && (build.status === "queued" || build.status === "running");
 
   return (
     <div className="mt-4">
-      <button onClick={() => pick.current?.click()}
+      <button onClick={() => filesInput.current?.click()} disabled={generating}
               onDragOver={(e) => {
                 e.preventDefault();
                 setOver(true);
@@ -264,24 +322,57 @@ function FromFile({ go, project: fixed, onAdded }: { go: (to: string) => void; p
               onDrop={(e) => {
                 e.preventDefault();
                 setOver(false);
-                choose(e.dataTransfer.files[0]);
+                const entries = entriesOf(e.dataTransfer.items); // only while the drop lasts
+                const plain = [...e.dataTransfer.files];
+                (entries.length ? walk(entries) : Promise.resolve(plain.map((file) => ({ path: file.name, file }))))
+                  .then(choose, (err) => setError(message(err)));
               }}
               className={`flex w-full flex-col items-center gap-1.5 rounded-xl border-2 border-dashed p-6 text-sm transition ${over
                 ? "border-zinc-500 bg-zinc-100 dark:bg-zinc-800" : "border-zinc-200 hover:border-zinc-300 dark:border-zinc-700 dark:hover:border-zinc-600"}`}>
         <FileUp size={22} className="text-zinc-400" />
-        {file ? <><span className="font-medium">{file.name}</span><span className="text-xs text-zinc-500">{(file.size / 1e6).toFixed(1)} MB · click to pick another</span></>
+        {pick?.kind === "files" ? <>
+            <span className="font-medium">{pick.name || "Design files"}</span>
+            <span className="text-xs text-zinc-500">{pick.files.length} files · {mb(sizeOf(pick))} · {design ? <>design <span className="font-mono">{design.split("/").pop()}</span></> : "no single design in them"} · click to pick others</span>
+          </>
+          : pick ? <><span className="font-medium">{pick.file.name}</span><span className="text-xs text-zinc-500">{mb(pick.file.size)} · click to pick another</span></>
+          : designs ? <><span className="font-medium">Drop the board's folder here, or an atlas</span>
+              <span className="text-xs text-zinc-500">an Altium or KiCad project folder (or a .zip of it) is made into an atlas here; an atlas file (.html) is added as it is</span></>
           : <><span className="font-medium">Drop an atlas here, or click to pick one</span><span className="text-xs text-zinc-500">the viewer HTML file boardatlas makes</span></>}
       </button>
-      <input ref={pick} type="file" accept=".html,.htm,text/html" className="hidden" onChange={(e) => choose(e.target.files?.[0])} />
+      <input ref={filesInput} type="file" multiple={designs} accept={designs ? undefined : ".html,.htm,text/html"} className="hidden"
+             onChange={(e) => choose([...(e.target.files ?? [])].map((file) => ({ path: file.name, file })))} />
+      <input ref={folderInput} type="file" className="hidden"
+             onChange={(e) => choose([...(e.target.files ?? [])].map((file) => ({ path: file.webkitRelativePath || file.name, file })))} />
+      {designs && (
+        <button className={`${quietLink} mt-1`} onClick={() => folderInput.current?.click()} disabled={generating}>
+          <FolderUp size={13} /> Pick a folder
+        </button>
+      )}
       <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_14rem_auto]">
         <input value={project} onChange={(e) => setProject(e.target.value)} disabled={!!fixed} list="ba-projects"
                placeholder="Project, e.g. lab/sensor-board" className={`${field} min-w-0 font-mono`} />
         <datalist id="ba-projects">{projects.map((p) => <option key={p.project} value={p.project}>{p.title}</option>)}</datalist>
         <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Version, e.g. v2 bench" className={`${field} min-w-0`} />
-        <button className={primary} disabled={!file || !project.trim() || busy} onClick={send}>
-          <Upload size={14} /> {busy ? "Uploading…" : "Upload"}
+        <button className={primary} onClick={send}
+                disabled={!pick || !project.trim() || !label.trim() && pick.kind !== "atlas" || !!busy || generating || tooBig
+                  || pick.kind === "files" && !design}>
+          <Upload size={14} /> {busy || "Upload"}
         </button>
       </div>
+      {build && (
+        <Note tone={build.status === "failed" ? "bad" : build.status === "done" ? "good" : "plain"}>
+          <span className="inline-flex flex-wrap items-center gap-2">
+            {generating && <Loader2 size={14} className="animate-spin" />}
+            {build.status === "queued" ? `Uploaded. ${build.branch} waits to be generated…`
+              : build.status === "running" ? `Generating ${build.branch}: a few minutes, an Altium design is converted first. You can close this; it appears on the project's page when ready.`
+              : build.status === "done" ? `${build.branch} is ready.`
+              : `Could not generate ${build.branch}: ${build.note || "see the log"}`}
+            <a href={buildLogUrl(build.id)} target="_blank" rel="noreferrer" className={quietLink}><FileText size={13} /> Log</a>
+          </span>
+        </Note>
+      )}
+      {tooBig && <Note tone="bad">These files are larger than the 300 MB the server takes.</Note>}
+      {pick?.kind === "files" && !design && <Note tone="bad">No single .PrjPcb or .kicad_pro among these files: pick the board's own folder.</Note>}
       <Note>An existing project gets a new version; a new name makes a new project. Uploaded versions can be removed again on the project's page.</Note>
       {error && <Note tone="bad">{error}</Note>}
     </div>

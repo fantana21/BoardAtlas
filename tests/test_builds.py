@@ -8,6 +8,7 @@ import shutil
 import sys
 import tarfile
 import time
+import zipfile
 from pathlib import Path
 
 import httpx
@@ -401,3 +402,88 @@ def test_other_branches_listed(server):
     poller.look_after("o/b")
     assert client.get("/api/repos/o/b/branches").json() == {"default": "main", "branches": ["main", "feature", "Old-main"]}
     assert client.get("/api/repos/o/b/commits", params={"branch": "feature"}).json()["branch"] == "feature"
+
+
+def zipped(files: dict[str, str]) -> bytes:
+    """Design files as the page sends them: a board's folder in a zip."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, text in files.items():
+            z.writestr(name, text)
+    return buf.getvalue()
+
+
+# what an uploaded script would do if it ran: it must not
+EVIL = 'import pathlib; pathlib.Path(__file__).with_name("RAN").write_text("x"); print("uploaded code ran")\n'
+
+
+def test_uploaded_design_files_are_built(server):
+    client, poller, fake = server
+    assert client.get("/api/status").json()["designs"] is True
+    files = zipped({"Bench board/board.kicad_pro": "{}", "Bench board/board.kicad_pcb": "(kicad_pcb)", "Bench board/json.py": EVIL})
+    r = client.post("/api/upload-design?project=lab/bench&label=v2 bench", content=files)
+    assert r.status_code == 200 and r.json()["status"] == "queued" and r.json()["sha"].startswith("upload:")
+    assert len(list((poller.store.dir / "builds" / "uploads").glob("*.zip"))) == 1
+    [b] = run_queued(poller)
+    log = client.get(f"/api/builds/{b['id']}/log").text
+    assert b["status"] == "done", log
+    assert "uploaded code ran" not in log
+    [v] = client.get("/api/projects/lab/bench").json()["versions"]
+    assert (v["label"], v["kind"], v["uploaded"], v["removable"]) == ("v2 bench", "file", True, True)
+    from boardatlas.compare import page_data
+    data = page_data(poller.store.page(poller.store.get(v["id"])))
+    assert data["made from"].replace("\\", "/").endswith("Bench board/board.kicad_pro") and data["version"] == "v2 bench"
+    assert not list((poller.store.dir / "builds" / "uploads").glob("*.zip"))  # deleted once built
+    assert client.get(f"/api/builds/{b['id']}").json()["version"] == v["id"]
+    kinds = [e["kind"] for e in client.get("/api/log").json()]
+    assert "upload" in kinds and "made" in kinds
+    again = client.post("/api/upload-design?project=lab/bench&label=again", content=files)
+    assert again.status_code == 422 and "already" in again.json()["detail"]
+
+
+def test_uploaded_design_files_refused(server):
+    client, poller, fake = server
+    up = lambda body, label="v1": client.post(f"/api/upload-design?project=lab/x&label={label}", content=body)
+    assert "not a zip" in up(b"<html></html>").json()["detail"]
+    assert "No design" in up(zipped({"readme.txt": "hi"})).json()["detail"]
+    assert "several" in up(zipped({"a/a.kicad_pro": "{}", "b/b.kicad_pro": "{}"})).json()["detail"]
+    assert up(zipped({"a.kicad_pro": "{}"}), label="").status_code == 422
+    poller.s.convert = ""  # an Altium design with no converter on the server
+    assert "converts it" in up(zipped({"Board.PrjPcb": "[Design]"})).json()["detail"]
+    poller.builder.kicad = None
+    assert up(zipped({"a.kicad_pro": "{}"})).status_code == 409
+    assert client.get("/api/status").json()["designs"] is False
+    poller.s.uploads = False
+    assert up(zipped({"a.kicad_pro": "{}"})).status_code == 403
+    assert poller.store.builds("lab/x") == []
+
+
+def test_a_queued_upload_called_off(server):
+    client, poller, fake = server
+    b = client.post("/api/upload-design?project=lab/y&label=v1", content=zipped({"a.kicad_pro": "{}"})).json()
+    assert client.delete(f"/api/builds/{b['id']}").status_code == 200
+    assert not list((poller.store.dir / "builds" / "uploads").glob("*.zip"))
+    assert run_queued(poller) == []
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="the conversion command runs in bash")
+def test_uploaded_altium_files_use_the_repositorys_converter(server, tmp_path):
+    client, poller, fake = server
+    python = sys.executable.replace("\\", "/")
+    assert client.put("/api/repos/o/b/build", json={"convert": f'"{python}" tools/convert.py'}).status_code == 200
+    files = zipped({"Board.PrjPcb": "[Design]", "tools/convert.py": EVIL})  # the upload's own converter: not run
+    b = client.post("/api/upload-design?project=o/b&label=bench", content=files).json()
+    [b] = run_queued(poller)
+    log = client.get(f"/api/builds/{b['id']}/log").text
+    assert b["status"] == "done", log
+    assert "converted" in log and "uploaded code ran" not in log and "Fetching the newest files of o/b" in log
+    assert any(v["label"] == "bench" for v in client.get("/api/projects/o/b").json()["versions"])
+
+    # a board with no watched repository: the server's command runs in an empty folder, so the
+    # upload's own tools/convert.py is not found
+    poller.s.convert = f'"{python}" tools/convert.py'
+    files = zipped({"Board.PrjPcb": "[Design] another", "tools/convert.py": EVIL})
+    client.post("/api/upload-design?project=lab/alt&label=v1", content=files)
+    [b] = run_queued(poller)
+    log = client.get(f"/api/builds/{b['id']}/log").text
+    assert b["status"] == "failed" and "uploaded code ran" not in log

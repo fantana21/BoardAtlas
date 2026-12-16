@@ -67,9 +67,14 @@ The repositories are those in `BOARDATLAS_REPOS`, and those anyone signed in add
 projects page (**Add project → From GitHub**, `owner/name` or the repository's address). The
 server checks that its token can read a repository before it watches it; repositories added on
 the page are kept in the data folder (`repos.json`) and can be removed there again, those from
-the settings cannot. With `BOARDATLAS_UPLOADS=1` (off at first), **Add project → Upload an
-atlas** takes a viewer file as a version of a new or existing project; uploaded versions can be
-removed on the project's page. A project added on the page (its repository watched there, or
+the settings cannot. With `BOARDATLAS_UPLOADS=1` (off at first), **Add project → Upload** (or
+**Upload version** on a project's page) takes a viewer file as a version of a new or existing
+project. Where the server can generate atlases (below), it also takes a board's design files: its
+folder (dropped, or **Pick a folder**), a `.zip` of it, or the files themselves, with one Altium
+`.PrjPcb` or KiCad `.kicad_pro` nearest their top. The page packs a folder into a zip, leaving out
+version control, Altium's `History` and `Project Outputs` and KiCad's backups, and the server makes
+the atlas as it would a commit's, a few minutes for an Altium design, shown on the page as it goes
+and in the log. Uploaded versions can be removed on the project's page. A project added on the page (its repository watched there, or
 uploaded) can be deleted on its page, **Delete project**: it is no longer watched, and its
 versions, the atlases generated for it with their logs and its build settings are deleted from
 the server (nothing on GitHub changes). Projects from the settings or the folder stay.
@@ -118,6 +123,13 @@ the page; it is not made again by itself.
 user (not root, and without the server's secrets in its environment or reach of its memory). It
 can still read and change the server's data folder. Watch and build only repositories whose
 writers you trust.
+
+**Uploaded design files** are built like a commit, with the board's own settings if its repository
+is watched, else the server's `BOARDATLAS_CONVERT`. None of the uploaded files runs: the converter
+runs in the repository's newest files (also `$NEWEST`), or in an empty folder for a board with no
+watched repository, so `BOARDATLAS_CONVERT` names its script by a full path or by `$NEWEST` with a
+fallback, e.g. `f="$NEWEST/tools/altium_to_kicad.py"; [ -f "$f" ] || f=/data/tools/altium_to_kicad.py; python3 "$f" ...`.
+The files are kept until their build ends.
 
 ## Setting it up (Linux with Docker)
 
@@ -177,7 +189,7 @@ Every release publishes the server's images to the GitHub container registry:
 | `BOARDATLAS_BUILDS` | `0`: no builds, even in the image with KiCad |
 | `BOARDATLAS_BUILD_MINUTES` | at most this long per build (default 60) |
 | `BOARDATLAS_CONVERT` | the command that converts an Altium design to KiCad when a board's settings name none (`$DESIGN`, `$OUT`) |
-| `BOARDATLAS_UPLOADS` | `1`: atlases can be uploaded on the page (default off) |
+| `BOARDATLAS_UPLOADS` | `1`: atlases, and design files where the server generates atlases, can be uploaded on the page (default off) |
 | `BOARDATLAS_POLL_MINUTES` | minutes between fetches (default 5) |
 | `BOARDATLAS_URL` | the address people open (for the sign-in) |
 | `BOARDATLAS_ORG` | GitHub organisation whose members may sign in |

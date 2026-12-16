@@ -323,8 +323,11 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             poller.repos.remove(watched["repo"])
         for v in versions:
             forget_version(v.id)
+        uploaded = {b["sha"] for b in store.builds(name, limit=10000)}
         for bid in store.builds_forget(name):
             (builder.dir / f"{bid}.log").unlink(missing_ok=True)
+        for sha in uploaded:
+            builder.forget_upload(sha)
         recipes.forget(name)
         store.event_add("watch", f"deleted, with {plural(len(versions), 'version', 'versions')}", name, by=user(request) or "")
         return {"ok": True}
@@ -333,7 +336,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
     def api_status():
         day = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 86400))
         return {**poller.last, "sources": len(poller.repos.names()) + (1 if s.folder else 0), "new_24h": store.new_since(day),
-                "uploads": s.uploads}
+                "uploads": s.uploads, "designs": s.uploads and not poller.builder.why_not_here()}
 
     # ------------------------------------------------------------- finding boards in the organisation
     explorer = poller.explorer
@@ -561,6 +564,37 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         store.event_add("upload", f"uploaded as {v.label}", project, [v.id], by=user(request) or "")
         return version_json(v, names_of(store.versions(v.project)))
 
+    @app.post("/api/upload-design")
+    async def api_upload_design(request: Request, project: str, label: str):
+        """Design files uploaded on the page (a zip of a board's folder: an Altium or KiCad
+        project), made into an atlas here as a version of a project; returns the build."""
+        if not s.uploads:
+            raise HTTPException(403, "Uploading is switched off on this server (BOARDATLAS_UPLOADS=1 switches it on)")
+        why = builder.why_not_here()
+        if why:
+            raise HTTPException(409, why)
+        project, label = project.strip().strip("/"), label.strip()[:80]
+        if not PROJECT.fullmatch(project):
+            raise HTTPException(422, "A project name is letters, digits, . _ - and spaces, at most three parts with /")
+        if not label:
+            raise HTTPException(422, "Give the version a name")
+        if int(request.headers.get("content-length") or 0) > MAX_UPLOAD:
+            raise HTTPException(413, "The files are larger than 300 MB")
+        body = await request.body()
+        try:
+            bid = builder.upload(project, label, body, user(request) or "")
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        store.event_add("upload", f"design files uploaded, to be generated as {label}", project, None, bid, user(request) or "")
+        return store.build_get(bid)
+
+    @app.get("/api/builds/{bid}")
+    def api_build_get(bid: int):
+        b = store.build_get(bid)
+        if b is None:
+            raise HTTPException(404, "No such build")
+        return b
+
     def forget_version(vid: int) -> None:
         store.remove(vid)  # its atlas and pictures too, if no other version has them
         for f in [*(s.data / "compared").glob(f"{vid}-*.html"), *(s.data / "compared").glob(f"*-{vid}.v*.html"),
@@ -595,6 +629,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             forget_version(b["version"])
         store.build_set(bid, status="removed", version=None)  # kept, so the commit is not built again by itself
         (builder.dir / f"{bid}.log").unlink(missing_ok=True)
+        builder.forget_upload(b["sha"])  # uploaded files no build waits for
         return {"ok": True}
 
     @app.post("/api/refresh")

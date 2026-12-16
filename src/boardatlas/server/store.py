@@ -322,7 +322,7 @@ class Store:
 
     def build_last(self, repo: str, branch: str) -> dict | None:
         rows = self._builds("select * from builds where repo = ? collate nocase and branch = ? and status = 'done'"
-                            " order by id desc limit 1", repo, branch)
+                            " and sha not like 'upload:%' order by id desc limit 1", repo, branch)  # commits only
         return rows[0] if rows else None
 
     def projects(self) -> list[tuple[str, int, Version]]:
