@@ -5,7 +5,7 @@
 # To build the image from a checkout instead: compose.build.yaml.
 services:
   boardatlas:
-    # latest: collects atlases; latest-kicad: also builds them (KiCad 10); or a version: 0.3.7(-kicad)
+    # latest: collects atlases; latest-kicad: also builds them (KiCad 10); or a version: 0.3.8(-kicad)
     image: ghcr.io/fantana21/boardatlas-server:${BOARDATLAS_TAG:-latest}
     env_file: .env
     ports:

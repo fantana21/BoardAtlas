@@ -172,8 +172,8 @@ Every release publishes the server's images to the GitHub container registry:
 
 | Image | |
 | --- | --- |
-| `ghcr.io/fantana21/boardatlas-server:0.3.7`, `:latest` | collects atlases |
-| `ghcr.io/fantana21/boardatlas-server:0.3.7-kicad`, `:latest-kicad` | also builds them (KiCad 10, a few GB) |
+| `ghcr.io/fantana21/boardatlas-server:0.3.8`, `:latest` | collects atlases |
+| `ghcr.io/fantana21/boardatlas-server:0.3.8-kicad`, `:latest-kicad` | also builds them (KiCad 10, a few GB) |
 
 `BOARDATLAS_TAG` in `.env` picks one (default `latest`); `compose.yaml` only ever pulls it.
 
@@ -187,7 +187,7 @@ Every release publishes the server's images to the GitHub container registry:
 | `BOARDATLAS_ARTIFACT` | the artifact's name (default `kicad-release-viewer`) |
 | `BOARDATLAS_ASSET_SUFFIX` | release files to take (default `_viewer.html`) |
 | `BOARDATLAS_FOLDER` | a folder of atlases to take as well |
-| `BOARDATLAS_TAG` | the published image to run: `latest` (default), `latest-kicad` (also builds atlases), or a version (`0.3.7`, `0.3.7-kicad`) |
+| `BOARDATLAS_TAG` | the published image to run: `latest` (default), `latest-kicad` (also builds atlases), or a version (`0.3.8`, `0.3.8-kicad`) |
 | `BOARDATLAS_PORT` | the port on the host (default 8000) |
 | `BOARDATLAS_IMAGE` | only for building from a checkout (`compose.build.yaml`): `server` (default) or `kicad` |
 | `BOARDATLAS_BUILDS` | `0`: no builds, even in the image with KiCad |

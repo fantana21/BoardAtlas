@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.8
+
+- **No consent at every sign-in:** 0.3.7 revoked the person's GitHub token after the sign-in;
+  with its last token gone, GitHub forgot that the app was allowed and asked again at every
+  sign-in, twice. The token is no longer revoked (it was never kept).
+- **One trip through GitHub:** when the server's token cannot see the organisation's members,
+  sign-ins ask for `read:org` at once for an hour, instead of asking GitHub twice each time.
+- **Signing out stays signed out:** opening `/logout` when signed out already sent the person to
+  sign in and then back to `/logout`, which signed them out again. It now shows that they are
+  signed out.
+- **After signing in, only this server's pages:** the page to return to could be another site
+  (`//host`), or `/logout`.
+
 ## 0.3.7
 
 - **Upload a board's design files:** where the server generates atlases and uploads are on
