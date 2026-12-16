@@ -137,13 +137,14 @@ The files are kept until their build ends.
    settings > OAuth Apps > New OAuth App*. Homepage URL: the server's address, e.g.
    `http://boardatlas.example.local:8000`. Authorization callback URL: the same plus
    `/auth/callback`. Note its client ID and create a client secret. The sign-in asks GitHub only
-   who the person is (no scope), and their GitHub token is revoked right after it.
+   who the person is (no scope); their GitHub token is used only while signing in, not kept.
 2. **A read token** for fetching: a fine-grained personal access token (or a GitHub App's),
    resource owner the organisation, the repositories to watch, repository permissions
    *Contents: read* and *Actions: read*, and the organisation permission *Members: read*, with
    which the server checks that whoever signs in is a member. Without it (or for anyone the
    server cannot confirm) the sign-in asks GitHub a second time, for the `read:org` scope, and
-   the person's own membership decides.
+   the person's own membership decides; once the server finds its token cannot see the
+   members, sign-ins ask for `read:org` at once for an hour.
 3. **Files:** a folder with `server/compose.yaml` and `server/env.example` from this repository
    (no checkout needed); copy `env.example` to `.env` and fill it in.
 4. **Start:** `docker compose pull` and `docker compose up -d` in that folder (or with

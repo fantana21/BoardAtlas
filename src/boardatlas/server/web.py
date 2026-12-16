@@ -32,7 +32,7 @@ from .store import Store, Version, preferred
 from .systems import Systems
 
 GITHUB_WEB = os.environ.get("GITHUB_WEB", "https://github.com")
-OPEN = {"/healthz", "/login", "/auth/callback"}  # reachable without signing in
+OPEN = {"/healthz", "/login", "/auth/callback", "/logout"}  # reachable without signing in
 
 CSS = """
 :root{color-scheme:light dark;--bg:#fafafa;--fg:#18181b;--muted:#71717a;--line:#e4e4e7;--card:#fff}
@@ -171,7 +171,14 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
     # ------------------------------------------------------------- signing in with GitHub
     # GitHub is asked only who someone is (no scope): the server's own token checks that they are
     # a member of the organisation (it needs the organisation's Members: read). Where it cannot
-    # tell, GitHub is asked again with read:org, and the person's own membership decides.
+    # tell, GitHub is asked again with read:org, and the person's own membership decides. The
+    # person's GitHub token is used only during the sign-in and not kept (not revoked either:
+    # GitHub would then forget that the app was allowed, and ask again at every sign-in).
+    blind = {"until": 0.0}  # the server's token cannot see the organisation's members: ask read:org at once
+
+    def server_can_confirm() -> bool:
+        return bool(s.github_token) and time.time() >= blind["until"]
+
     def authorize(request: Request, scope: str = "") -> RedirectResponse:
         state = secrets.token_urlsafe(24)
         request.session["state"], request.session["org_scope"] = state, bool(scope)
@@ -179,33 +186,34 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             "client_id": s.client_id, "redirect_uri": f"{s.public_url}/auth/callback",
             **({"scope": scope} if scope else {}), "state": state, "allow_signup": "false"}))
 
+    def back_to(next: str) -> str:
+        """Where to go after signing in: a page of this server (not another site's //host, nor
+        signing in or out again)."""
+        if not next.startswith("/") or next.startswith(("//", "/\\")) or next.split("?")[0] in OPEN:
+            return "/"
+        return next
+
     @app.get("/login")
     def login(request: Request, next: str = "/"):
         if s.no_auth:
             return RedirectResponse("/")
-        request.session["next"] = next if next.startswith("/") else "/"
-        return authorize(request)
+        request.session["next"] = back_to(next)
+        return authorize(request, "" if server_can_confirm() else "read:org")
 
     def server_says_member(http: httpx.Client, login_name: str) -> bool:
         """The server's token confirms that someone is a member of the organisation, publicly or
-        not (it answers 204 only if it may see the organisation's members)."""
-        if not s.github_token or not login_name:
+        not. It answers 204 or 404 only if it may see the organisation's members; else it is not
+        asked again for an hour (sign-ins ask GitHub for read:org at once)."""
+        if not server_can_confirm() or not login_name:
             return False
         try:
             r = http.get(f"{s.github_api}/orgs/{quote(s.org)}/members/{quote(login_name)}", follow_redirects=False,
                          headers={"Authorization": f"Bearer {s.github_token}", "Accept": "application/vnd.github+json"})
         except httpx.HTTPError:
             return False
+        if r.status_code not in (204, 404):  # 302: its token may not see the members
+            blind["until"] = time.time() + 3600
         return r.status_code == 204
-
-    def revoke(http: httpx.Client, token: str) -> None:
-        """The person's GitHub token is not needed after the sign-in: revoked (the app stays authorised)."""
-        try:
-            http.request("DELETE", f"{s.github_api}/applications/{quote(s.client_id)}/token",
-                         auth=(s.client_id, s.client_secret), json={"access_token": token},
-                         headers={"Accept": "application/vnd.github+json"})
-        except httpx.HTTPError:
-            pass
 
     @app.get("/auth/callback")
     def callback(request: Request, code: str = "", state: str = ""):
@@ -219,22 +227,19 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             if not token:
                 return page("Sign in", "GitHub did not confirm the sign-in.", ("Try again", "/login"))
             gh = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
-            try:
-                login_name = http.get(f"{s.github_api}/user", headers=gh).json().get("login", "")
-                if asked_org:
-                    member = http.get(f"{s.github_api}/user/memberships/orgs/{quote(s.org)}", headers=gh)
-                    ok = member.status_code == 200 and member.json().get("state") == "active"
-                else:
-                    ok = server_says_member(http, login_name)
-            finally:
-                revoke(http, token)
+            login_name = http.get(f"{s.github_api}/user", headers=gh).json().get("login", "")
+            if asked_org:
+                member = http.get(f"{s.github_api}/user/memberships/orgs/{quote(s.org)}", headers=gh)
+                ok = member.status_code == 200 and member.json().get("state") == "active"
+            else:
+                ok = server_says_member(http, login_name)
         if not ok and not asked_org:
             return authorize(request, "read:org")  # the server cannot tell: the person's membership decides
         if not ok:
             return page("Sign in", f"{esc(login_name)} is not a member of {esc(s.org)} (or did not grant access "
                         "to it), so this BoardAtlas stays closed.", ("Sign in as someone else", "/login"))
         request.session["user"] = login_name
-        return RedirectResponse(request.session.pop("next", "/"))
+        return RedirectResponse(back_to(request.session.pop("next", "/")))
 
     @app.get("/logout")
     def logout(request: Request):

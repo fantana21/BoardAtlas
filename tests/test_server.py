@@ -150,7 +150,7 @@ def test_signing_in(tmp_path: Path):
     assert r.status_code == 307 and r.headers["location"].startswith("/login")
     r = client.get(r.headers["location"])
     assert r.status_code == 307 and r.headers["location"].startswith("https://github.com/login/oauth/authorize?")
-    assert "client_id=id" in r.headers["location"] and "scope" not in r.headers["location"]  # who it is, nothing more
+    assert "client_id=id" in r.headers["location"] and "read%3Aorg" in r.headers["location"]  # no token of its own to confirm members
     assert client.post("/api/refresh").status_code == 401
     assert client.get("/api/projects").status_code == 401  # the app's data: no redirect, an error
     assert client.get("/auth/callback?code=c&state=wrong").status_code == 200  # refused, with a message
@@ -158,28 +158,30 @@ def test_signing_in(tmp_path: Path):
 
 def test_sign_in_asks_github_for_nothing_more(tmp_path: Path, monkeypatch):
     """A member the server's token confirms gets in with no scope; where it cannot tell, GitHub is
-    asked again with read:org; someone else stays out. The person's GitHub token is revoked."""
+    asked again with read:org; someone else stays out. The person's GitHub token is not revoked
+    (GitHub would forget the app was allowed, and ask at every sign-in)."""
     import boardatlas.server.web as web
-    sees_members, revoked = {"yes": True}, []
-    members = {"alice", "bob"}
+    sees_members, asked, deleted = {"yes": True}, [], []
+    members = {"alice", "bob", "carol"}
 
     def github(r: httpx.Request) -> httpx.Response:
         auth, path = r.headers.get("authorization", ""), r.url.path
+        if r.method == "DELETE":
+            deleted.append(path)
+            return httpx.Response(204)
         if path == "/login/oauth/access_token":
             return httpx.Response(200, json={"access_token": "user-" + dict(x.split("=") for x in r.content.decode().split("&"))["code"]})
         if path == "/user":
             return httpx.Response(200, json={"login": auth.removeprefix("Bearer user-")})
         if path.startswith("/orgs/acme/members/"):
             assert auth == "Bearer server-token"
+            asked.append(path.rsplit("/", 1)[1])
             if not sees_members["yes"]:
                 return httpx.Response(302, headers={"location": "https://api.github.com/orgs/acme/public_members/x"})
             return httpx.Response(204 if path.rsplit("/", 1)[1] in members else 404)
         if path == "/user/memberships/orgs/acme":
             who = auth.removeprefix("Bearer user-")
             return httpx.Response(200, json={"state": "active"}) if who in members else httpx.Response(404, json={})
-        if r.method == "DELETE" and path == "/applications/id/token":
-            revoked.append(json.loads(r.content)["access_token"])
-            return httpx.Response(204)
         return httpx.Response(404, json={})
 
     real = httpx.Client
@@ -189,10 +191,11 @@ def test_sign_in_asks_github_for_nothing_more(tmp_path: Path, monkeypatch):
     s.data, s.repos, s.no_auth, s.github_token = tmp_path, [], False, "server-token"  # made up
     s.client_id, s.client_secret, s.org = "id", "secret", "acme"
     s.secret, s.public_url = "x" * 40, "http://atlas.example"
+    app = create_app(s, poll=False)
 
-    def sign_in(who: str):
-        client = TestClient(create_app(s, poll=False), follow_redirects=False)
-        r = client.get("/login?next=/log")
+    def sign_in(who: str, next: str = "/log"):
+        client = TestClient(app, follow_redirects=False)
+        r = client.get("/login", params={"next": next})
         scopes = []
         for _ in range(3):
             params = dict(httpx.URL(r.headers["location"]).params)
@@ -204,18 +207,48 @@ def test_sign_in_asks_github_for_nothing_more(tmp_path: Path, monkeypatch):
 
     client, r, scopes = sign_in("alice")
     assert (r.status_code, r.headers["location"], scopes) == (307, "/log", [""])  # no read:org asked
-    assert client.get("/api/me").json()["user"] == "alice" and revoked == ["user-alice"]
+    assert client.get("/api/me").json()["user"] == "alice"
+
+    client, r, scopes = sign_in("mallory")  # the server's token says no: GitHub is asked, and says no
+    assert r.status_code == 200 and "not a member of acme" in r.text and scopes == ["", "read:org"]
+    assert client.get("/api/me").status_code == 401
 
     sees_members["yes"] = False  # the server's token lacks Members: read
     client, r, scopes = sign_in("bob")
     assert (r.status_code, r.headers["location"], scopes) == (307, "/log", ["", "read:org"])
     assert client.get("/api/me").json()["user"] == "bob"
+    client, r, scopes = sign_in("carol")  # known now: read:org at once, the server's token not asked again
+    assert (r.status_code, scopes, asked.count("carol")) == (307, ["read:org"], 0)
+    assert deleted == []  # no token revoked
 
-    sees_members["yes"] = True
-    client, r, scopes = sign_in("mallory")
-    assert r.status_code == 200 and "not a member of acme" in r.text and scopes == ["", "read:org"]
-    assert client.get("/api/me").status_code == 401
-    assert revoked == ["user-alice", "user-bob", "user-bob", "user-mallory", "user-mallory"]
+
+def test_signing_out_and_where_a_sign_in_ends(tmp_path: Path, monkeypatch):
+    import boardatlas.server.web as web
+    def github(r: httpx.Request) -> httpx.Response:
+        if r.url.path == "/login/oauth/access_token":
+            return httpx.Response(200, json={"access_token": "user-token"})
+        if r.url.path == "/user":
+            return httpx.Response(200, json={"login": "alice"})
+        if r.url.path == "/user/memberships/orgs/acme":
+            return httpx.Response(200, json={"state": "active"})
+        return httpx.Response(404, json={})
+    real = httpx.Client
+    monkeypatch.setattr(web.httpx, "Client", lambda **kw: real(**{**kw, "transport": kw.get("transport") or httpx.MockTransport(github)}))
+    s = Settings()
+    s.data, s.repos, s.no_auth, s.github_token = tmp_path, [], False, ""  # no token: read:org at once
+    s.client_id, s.client_secret, s.org = "id", "secret", "acme"
+    s.secret, s.public_url = "x" * 40, "http://atlas.example"
+    client = TestClient(create_app(s, poll=False), follow_redirects=False)
+    r = client.get("/logout")  # signed out already: the page, not a sign-in that ends signed out
+    assert r.status_code == 200 and "signed out" in r.text
+    for next, end in (("/logout", "/"), ("//elsewhere.example/x", "/"), ("/\\elsewhere.example", "/"),
+                      ("https://elsewhere.example", "/"), ("/p/o/r?x=1", "/p/o/r?x=1")):
+        r = client.get("/login", params={"next": next})
+        params = dict(httpx.URL(r.headers["location"]).params)
+        assert params["scope"] == "read:org"
+        r = client.get(f"/auth/callback?code=c&state={params['state']}")
+        assert r.headers["location"] == end, next
+        client.get("/logout")
 
 
 def test_settings_refuse_an_open_server(tmp_path: Path):
