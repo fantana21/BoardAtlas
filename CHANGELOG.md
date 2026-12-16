@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.7
+
+- **Upload a board's design files:** where the server generates atlases and uploads are on
+  (`BOARDATLAS_UPLOADS=1`), **Upload** and **Upload version** take a board's folder (dropped,
+  or **Pick a folder**), a `.zip` of it, or its files, with an Altium `.PrjPcb` or a KiCad
+  `.kicad_pro`. The page packs a folder into a zip (leaving out version control, Altium's
+  history and outputs and KiCad's backups), the server converts and builds it like a commit,
+  and the version appears on the project's page when ready; the page and the log follow the
+  build. None of the uploaded files runs: the converter runs in the board's repository's newest
+  files, or in an empty folder. Before, only finished atlas files could be uploaded.
+- **The sign-in asks GitHub only who someone is:** no scope. The server's token confirms that
+  the person is a member of the organisation, given the organisation's *Members: read*; where
+  it cannot tell, GitHub is asked again for `read:org` as before. The person's GitHub token is
+  revoked right after the sign-in. Before, everyone was asked for `read:org`.
+
 ## 0.3.6
 
 - **Net names with a voltage after them agree:** checking a connection, `UART_RX` on one board
