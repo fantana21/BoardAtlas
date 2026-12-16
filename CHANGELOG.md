@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.6
+
+- **Net names with a voltage after them agree:** checking a connection, `UART_RX` on one board
+  and `UART_RX_18` (or `UART_RX_1V8`) on the other count as the same signal. Before, the extra
+  word at the end made them disagree, so a connector whose other board marks its signals'
+  voltage could score 0%.
+- **Supplies are found by their words** too: `SYS_VIN_1` is a supply like `VIN`, and two
+  supplies agree when one's words are all in the other's (`VIN` and `SYS_VIN_2`, `3V3` and
+  `+3V3`). A name that is a signal about a supply (`EN_VDD_IO`, `VBUS_DET`, `3V3_PG`) stays a
+  signal. Before, a supply whose name did not start like one counted as a signal that
+  disagreed.
+- **Supplies counted apart:** each mapping says how many supplies and grounds meet and agree,
+  next to its share of signals (they do not count towards it, as they meet under most
+  mappings). Only the signals were counted, so matching grounds did not show in the numbers.
+
 ## 0.3.5
 
 - **A system's boards can change:** the Boards section of a system has Add board (a project
