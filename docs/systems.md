@@ -69,7 +69,10 @@ every connection's pins as CSV: which pin meets which, the nets on both sides, w
 **Suggest** pairs connectors on different boards with the same number of pins whose signal
 names agree pin by pin, under the mapping that fits best. Names may differ between boards
 (`FPGA_SPI.SCK` on one, `SPI_SCK` on the other): two names agree when they end in the same word
-and the shorter one's words are all in the longer one. Supplies and grounds do not count.
+and the shorter one's words are all in the longer one. A voltage after a name is left off first
+(`UART_RX` agrees with `UART_RX_18` or `UART_RX_1V8`). Supplies and grounds (`GND`, `3V3`, `SYS_VIN_1`)
+do not count, as they meet under most mappings; two agree when one's words are all in the other's
+(`VIN` and `SYS_VIN_2`), and **Mate** shows how many of them agree next to the score.
 
 **Check** lists, per connection:
 

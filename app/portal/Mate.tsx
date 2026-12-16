@@ -173,7 +173,7 @@ export function MateView({ slug, a, b, order, chip, onUse, onClose }: {
     <div className={`${card} mt-2 p-4`}>
       <div className="flex items-center gap-2">
         <h3 className="text-sm font-semibold">Check this connection</h3>
-        <span className="text-xs text-zinc-500">Pin 1 is ringed in yellow. Pads are green where the nets agree, red where they do not, grey for supplies and unnamed nets.</span>
+        <span className="text-xs text-zinc-500">Pin 1 is ringed in yellow. Pads are green where the nets agree, red where they do not, grey where a side has no net.</span>
         <button onClick={onClose} className="ml-auto text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100" title="Close"><X size={16} /></button>
       </div>
       <div className="mt-3 grid gap-4 md:grid-cols-2">
@@ -195,7 +195,10 @@ export function MateView({ slug, a, b, order, chip, onUse, onClose }: {
               <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
                 <div className={`h-full rounded-full ${(f.score ?? 0) >= 0.8 ? "bg-emerald-500" : (f.score ?? 0) >= 0.5 ? "bg-amber-500" : "bg-red-500"}`} style={{ width: `${Math.round((f.score ?? 0) * 100)}%` }} />
               </div>
-              <p className="mt-1.5 text-xs text-zinc-500">{f.score == null ? "no signals to compare" : `${Math.round(f.score * 100)}% of ${f.compared} signals agree`}</p>
+              <p className="mt-1.5 text-xs text-zinc-500">
+                {f.score == null ? "no signals to compare" : `${Math.round(f.score * 100)}% of ${f.compared} signals agree`}
+                {f.supplies > 0 && <span className="whitespace-nowrap" title="Supplies and grounds are not part of the score: they meet under most mappings"> · {f.supplies_agree} of {f.supplies} supplies</span>}
+              </p>
             </button>
           );
         })}

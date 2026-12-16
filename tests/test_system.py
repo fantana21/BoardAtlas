@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from boardatlas.system import Board, Connection, Joined, parse_system, pin_pairs, ranges, similar, suggest
+from boardatlas.system import (Board, Connection, Joined, agreement, is_power, mate, parse_system, pin_pairs, ranges,
+                               similar, suggest)
 
 
 def board_data(title: str, parts: dict[str, dict[str, str]]) -> dict:
@@ -76,6 +77,28 @@ def test_suggest_and_mappings():
     c = Connection(("MAIN", "J1"), ("SENSOR", "J2"), "reverse")
     assert pin_pairs(c, boards["MAIN"], boards["SENSOR"])[:2] == [("1", "7"), ("2", "6")]
     assert similar("FPGA_SPI.SCK", "SPI_SCK") == 1.0 and similar("VIN_2_SENSOR_1", "VIN_2_SENSOR_2") == 0.0
+
+
+def test_names_agree():
+    # a voltage after a name is left off, but only when the rest then ends alike
+    assert similar("UART_RX", "UART_RX_18") == 1.0 and similar("UART_TX_1V8", "UART_TX") == 1.0
+    assert similar("DATA_18", "DATA_33") == 0.0 and similar("GPIO_1", "GPIO_2") == 0.0
+    assert similar("I2C-SDA", "I2C0_SCL") == 0.0
+    # supplies: by their first word or a supply word anywhere; one's words all in the other's agree
+    assert is_power("SYS_VIN_1") and is_power("/power/3V3") and not is_power("UART_RX_18")
+    assert not is_power("EN_VDD_IO") and not is_power("VBUS_DET") and not is_power("3V3_PG")
+    assert agreement("VIN", "SYS_VIN_2") == (1.0, True) and agreement("3V3", "+3V3") == (1.0, True)
+    assert agreement("VIN_1", "VIN_2") == (0.0, True) and agreement("3V3", "SYS_VIN_1") == (0.0, True)
+    assert agreement("GND", "GND") == (1.0, True) and agreement("SPI_SCK", "GND") == (0.0, False)
+
+
+def test_mate_counts_supplies_apart():
+    head = {"H1": {"1": "GND", "2": "VIN", "3": "UART_RX", "4": "I2C_SDA", "5": "GND"}}
+    other = {"H1": {"1": "GND", "2": "SYS_VIN_2", "3": "UART_RX_18", "4": "I2C_SCL", "5": "3V3"}}
+    fits = mate(Board("A", board_data("A", head)), "H1", Board("B", board_data("B", other)), "H1")
+    direct = next(f for f in fits if f["pins"] == "direct")
+    assert (direct["score"], direct["compared"]) == (0.5, 2)  # UART_RX agrees, SDA meets SCL
+    assert (direct["supplies"], direct["supplies_agree"]) == (3, 2)  # GND, VIN agree; GND meets 3V3
     assert ranges(["1", "2", "3", "7", "G1"]) == "1–3, 7, G1"
 
 

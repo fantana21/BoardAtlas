@@ -377,6 +377,8 @@ export interface Fit {
   pins: Mapping;
   score: number | null; // share of signal pins whose names agree
   compared: number;
+  supplies: number; // supply and ground pins that meet (not in the score)
+  supplies_agree: number;
   example: string; // "1→40"
   rows: { a: string; a_net: string | null; b: string; b_net: string | null; agree: number | null }[];
 }

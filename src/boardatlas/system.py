@@ -40,6 +40,12 @@ DEFAULT_THROUGH = ["R", "FB", "L"]
 CONNECTOR_PREFIXES = {"CON", "CN", "J", "P", "X", "H", "JP"}
 PINS_SHOWN = 40  # pins listed per net in a trace (a ground net has hundreds)
 _POWER = re.compile(r"^(A|D|P|S)?GND|^(VCC|VDD|VEE|VSS|VIN|VBUS|VBAT)|^\+?\d+V\d*|^V_?\+?\d", re.I)
+_SUPPLY_WORDS = {"gnd", "agnd", "dgnd", "pgnd", "sgnd", "vcc", "vdd", "vee", "vss", "vin", "vbus", "vbat"}
+# Words that make a supply's name a signal about it: EN_VDD_IO, VBUS_DET, 3V3_PG, VIN_SENSE.
+_CONTROL_WORDS = {"en", "enable", "pg", "pgood", "good", "ok", "sense", "sns", "det", "detect", "fb", "fault",
+                  "flt", "mon", "ctrl", "sel", "on", "off", "adc", "meas"}
+# A voltage written after a name: 1V8, 3V3, 5V, V33, or 18 / 33 for 1.8 V / 3.3 V (UART_RX_18).
+_LEVEL = re.compile(r"^(\d+v\d*|v\d+|12|15|18|25|33)$")
 
 
 def prefix(ref: str) -> str:
@@ -51,19 +57,20 @@ def leaf(net: str) -> str:
 
 
 def is_power(net: str) -> bool:
-    return bool(_POWER.match(leaf(net)))
+    """A supply or ground: named like one (GND, VCC_IO, 3V3, V_5) or with a supply word among its
+    words (SYS_VIN_1), but not a signal about one (EN_VDD, VBUS_DET)."""
+    words = tokens(net)
+    if any(t in _CONTROL_WORDS for t in words):
+        return False
+    return bool(_POWER.match(leaf(net))) or any(t in _SUPPLY_WORDS for t in words)
 
 
 def tokens(net: str) -> list[str]:
     return [t for t in re.split(r"[^A-Za-z0-9]+", leaf(net).lower()) if t]
 
 
-def similar(a: str, b: str) -> float:
-    """How alike two net names from different boards are: 0 unless they end in the same word,
-    then the share of the shorter name's words found in the longer (FPGA_SPI.SCK ~ SPI_SCK)."""
-    ta, tb = tokens(a), tokens(b)
-    if not ta or not tb or ta[-1] != tb[-1]:
-        return 0.0
+def _share(ta: list[str], tb: list[str]) -> float:
+    """The share of the shorter word list's words found in the longer."""
     short, long_ = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
     pool = list(long_)
     hits = 0
@@ -72,6 +79,34 @@ def similar(a: str, b: str) -> float:
             pool.remove(t)
             hits += 1
     return hits / len(short)
+
+
+def similar(a: str, b: str) -> float:
+    """How alike two net names from different boards are: 0 unless they end in the same word,
+    then the share of the shorter name's words found in the longer (FPGA_SPI.SCK ~ SPI_SCK). A
+    voltage after one name is left off when the rest then ends alike (UART_RX ~ UART_RX_18)."""
+    ta, tb = tokens(a), tokens(b)
+    if not ta or not tb:
+        return 0.0
+    if ta[-1] != tb[-1]:
+        if len(ta) > 1 and _LEVEL.match(ta[-1]) and ta[-2] == tb[-1]:
+            ta = ta[:-1]
+        elif len(tb) > 1 and _LEVEL.match(tb[-1]) and tb[-2] == ta[-1]:
+            tb = tb[:-1]
+        else:
+            return 0.0
+    return _share(ta, tb)
+
+
+def agreement(a: str, b: str) -> tuple[float, bool]:
+    """How well the nets that two meeting pins are on agree (1 the same, 0 nothing alike), and
+    whether both are supplies. Two supplies agree when one's words are all among the other's
+    (VIN ~ SYS_VIN_2, 3V3 ~ +3V3); signals as similar() says."""
+    if is_power(a) and is_power(b):
+        ta, tb = tokens(a), tokens(b)
+        same = leaf(a).upper() == leaf(b).upper() or (ta and tb and _share(ta, tb) == 1)
+        return (1.0 if same else similar(a, b)), True
+    return similar(a, b), False
 
 
 def _pair_polarity(net: str) -> tuple[str, str] | None:
@@ -211,23 +246,25 @@ def pin_pairs(c: Connection, a: Board, b: Board) -> list[tuple[str, str]]:
 def mate(a: Board, ra: str, b: Board, rb: str) -> list[dict]:
     """How well each mapping fits two connectors, best first: for each, the pins that meet and
     whether their net names agree (1 the same, 0 nothing alike), and the share of signal pins
-    that agree (supplies and grounds are listed, not counted)."""
+    that agree. Supplies and grounds do not count towards that share (they meet under most
+    mappings); how many of them meet and agree is given apart."""
     out = []
     for mode in MAPPINGS:
-        rows, scores = [], []
+        rows, scores, supplies = [], [], []
         for pa, pb in pin_pairs(Connection((a.name, ra), (b.name, rb), mode), a, b):
             x, y = a.net_of.get((ra, pa)), b.net_of.get((rb, pb))
             na, nb = (a.nets[x] if x is not None else None), (b.nets[y] if y is not None else None)
             agree = None
             if na and nb:
-                power = is_power(na) and is_power(nb)
-                agree = round(1.0 if power and leaf(na).upper() == leaf(nb).upper() else similar(na, nb), 2)
-                if not power:
-                    scores.append(agree)
+                agree, power = agreement(na, nb)
+                agree = round(agree, 2)
+                (supplies if power else scores).append(agree)
             rows.append({"a": pa, "a_net": na, "b": pb, "b_net": nb, "agree": agree})
         one = next((r["b"] for r in rows if r["a"] == "1"), None)
         out.append({"pins": mode, "score": round(sum(scores) / len(scores), 2) if scores else None,
-                    "compared": len(scores), "example": f"1→{one}" if one else "", "rows": rows})
+                    "compared": len(scores), "supplies": len(supplies),
+                    "supplies_agree": sum(1 for s in supplies if s >= 0.5),
+                    "example": f"1→{one}" if one else "", "rows": rows})
     return sorted(out, key=lambda m: (-(m["score"] or 0), MAPPINGS.index(m["pins"])))
 
 
@@ -237,7 +274,7 @@ PIN_COLUMNS = ["connection", "mapping", "board A", "connector A", "pin A", "net 
 
 def connection_pins(system: System, boards: dict[str, Board]) -> list[list[str]]:
     """Every connection's pins, as table rows (PIN_COLUMNS): which pin meets which, the nets on
-    both sides, and whether their names agree (yes, no, or empty for supplies and open pins)."""
+    both sides, and whether their names agree (yes, no, or empty for an open pin)."""
     out = []
     for c in system.connections:
         if c.a[0] not in boards or c.b[0] not in boards:
@@ -249,11 +286,7 @@ def connection_pins(system: System, boards: dict[str, Board]) -> list[list[str]]
         for pa, pb in pin_pairs(c, a, b):
             x, y = a.net_of.get((c.a[1], pa)), b.net_of.get((c.b[1], pb))
             na, nb = (a.nets[x] if x is not None else ""), (b.nets[y] if y is not None else "")
-            agree = ""
-            if na and nb and not (is_power(na) and is_power(nb)):
-                agree = "yes" if similar(na, nb) >= 0.5 else "no"
-            elif na and nb:
-                agree = "yes" if leaf(na).upper() == leaf(nb).upper() else "no"
+            agree = ("yes" if agreement(na, nb)[0] >= 0.5 else "no") if na and nb else ""
             out.append([c.label, mapping, c.a[0], c.a[1], pa, na, c.b[0], c.b[1], pb, nb, agree])
     return out
 
@@ -607,6 +640,8 @@ def main() -> None:
         fits = mate(ends[0][0], ends[0][1], ends[1][0], ends[1][1])
         for m in fits:
             score = f"{m['score']:.0%} of {m['compared']} signals agree" if m["score"] is not None else "no signals to compare"
+            if m["supplies"]:
+                score += f", {m['supplies_agree']} of {m['supplies']} supplies"
             print(f"{m['pins']:<13} {m['example']:<8} {score}")
         shown = next((m for m in fits if m["pins"] == args.pins), fits[0])
         print(f"\n{args.a} ⇄ {args.b}, {shown['pins']}:")
