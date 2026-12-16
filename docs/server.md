@@ -136,11 +136,14 @@ The files are kept until their build ends.
 1. **A GitHub OAuth app** for the sign-in, in the organisation's settings: *Developer
    settings > OAuth Apps > New OAuth App*. Homepage URL: the server's address, e.g.
    `http://boardatlas.example.local:8000`. Authorization callback URL: the same plus
-   `/auth/callback`. Note its client ID and create a client secret. The sign-in asks for the
-   `read:org` scope, only to see that the person is a member.
+   `/auth/callback`. Note its client ID and create a client secret. The sign-in asks GitHub only
+   who the person is (no scope), and their GitHub token is revoked right after it.
 2. **A read token** for fetching: a fine-grained personal access token (or a GitHub App's),
-   resource owner the organisation, the repositories to watch, permissions *Contents: read*
-   and *Actions: read*.
+   resource owner the organisation, the repositories to watch, repository permissions
+   *Contents: read* and *Actions: read*, and the organisation permission *Members: read*, with
+   which the server checks that whoever signs in is a member. Without it (or for anyone the
+   server cannot confirm) the sign-in asks GitHub a second time, for the `read:org` scope, and
+   the person's own membership decides.
 3. **Files:** a folder with `server/compose.yaml` and `server/env.example` from this repository
    (no checkout needed); copy `env.example` to `.env` and fill it in.
 4. **Start:** `docker compose pull` and `docker compose up -d` in that folder (or with
@@ -178,7 +181,7 @@ Every release publishes the server's images to the GitHub container registry:
 | Variable | |
 | --- | --- |
 | `BOARDATLAS_REPOS` | repositories to fetch from, `owner/name,owner/name` (more can be added on the page) |
-| `GITHUB_TOKEN` | token that reads them (Contents and Actions: read); without it, only folders and uploads |
+| `GITHUB_TOKEN` | token that reads them (Contents and Actions: read) and confirms sign-ins (the organisation's Members: read); without it, only folders and uploads |
 | `BOARDATLAS_BRANCHES` | branches whose CI artifacts count (default `main`) |
 | `BOARDATLAS_ARTIFACT` | the artifact's name (default `kicad-release-viewer`) |
 | `BOARDATLAS_ASSET_SUFFIX` | release files to take (default `_viewer.html`) |

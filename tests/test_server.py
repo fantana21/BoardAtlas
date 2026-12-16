@@ -150,10 +150,72 @@ def test_signing_in(tmp_path: Path):
     assert r.status_code == 307 and r.headers["location"].startswith("/login")
     r = client.get(r.headers["location"])
     assert r.status_code == 307 and r.headers["location"].startswith("https://github.com/login/oauth/authorize?")
-    assert "client_id=id" in r.headers["location"] and "read%3Aorg" in r.headers["location"]
+    assert "client_id=id" in r.headers["location"] and "scope" not in r.headers["location"]  # who it is, nothing more
     assert client.post("/api/refresh").status_code == 401
     assert client.get("/api/projects").status_code == 401  # the app's data: no redirect, an error
     assert client.get("/auth/callback?code=c&state=wrong").status_code == 200  # refused, with a message
+
+
+def test_sign_in_asks_github_for_nothing_more(tmp_path: Path, monkeypatch):
+    """A member the server's token confirms gets in with no scope; where it cannot tell, GitHub is
+    asked again with read:org; someone else stays out. The person's GitHub token is revoked."""
+    import boardatlas.server.web as web
+    sees_members, revoked = {"yes": True}, []
+    members = {"alice", "bob"}
+
+    def github(r: httpx.Request) -> httpx.Response:
+        auth, path = r.headers.get("authorization", ""), r.url.path
+        if path == "/login/oauth/access_token":
+            return httpx.Response(200, json={"access_token": "user-" + dict(x.split("=") for x in r.content.decode().split("&"))["code"]})
+        if path == "/user":
+            return httpx.Response(200, json={"login": auth.removeprefix("Bearer user-")})
+        if path.startswith("/orgs/acme/members/"):
+            assert auth == "Bearer server-token"
+            if not sees_members["yes"]:
+                return httpx.Response(302, headers={"location": "https://api.github.com/orgs/acme/public_members/x"})
+            return httpx.Response(204 if path.rsplit("/", 1)[1] in members else 404)
+        if path == "/user/memberships/orgs/acme":
+            who = auth.removeprefix("Bearer user-")
+            return httpx.Response(200, json={"state": "active"}) if who in members else httpx.Response(404, json={})
+        if r.method == "DELETE" and path == "/applications/id/token":
+            revoked.append(json.loads(r.content)["access_token"])
+            return httpx.Response(204)
+        return httpx.Response(404, json={})
+
+    real = httpx.Client
+    monkeypatch.setattr(web.httpx, "Client",  # the sign-in's own client (the server's other one has a transport)
+                        lambda **kw: real(**{**kw, "transport": kw.get("transport") or httpx.MockTransport(github)}))
+    s = Settings()
+    s.data, s.repos, s.no_auth, s.github_token = tmp_path, [], False, "server-token"  # made up
+    s.client_id, s.client_secret, s.org = "id", "secret", "acme"
+    s.secret, s.public_url = "x" * 40, "http://atlas.example"
+
+    def sign_in(who: str):
+        client = TestClient(create_app(s, poll=False), follow_redirects=False)
+        r = client.get("/login?next=/log")
+        scopes = []
+        for _ in range(3):
+            params = dict(httpx.URL(r.headers["location"]).params)
+            scopes.append(params.get("scope", ""))
+            r = client.get(f"/auth/callback?code={who}&state={params['state']}")
+            if not r.headers.get("location", "").startswith("https://github.com/"):
+                break
+        return client, r, scopes
+
+    client, r, scopes = sign_in("alice")
+    assert (r.status_code, r.headers["location"], scopes) == (307, "/log", [""])  # no read:org asked
+    assert client.get("/api/me").json()["user"] == "alice" and revoked == ["user-alice"]
+
+    sees_members["yes"] = False  # the server's token lacks Members: read
+    client, r, scopes = sign_in("bob")
+    assert (r.status_code, r.headers["location"], scopes) == (307, "/log", ["", "read:org"])
+    assert client.get("/api/me").json()["user"] == "bob"
+
+    sees_members["yes"] = True
+    client, r, scopes = sign_in("mallory")
+    assert r.status_code == 200 and "not a member of acme" in r.text and scopes == ["", "read:org"]
+    assert client.get("/api/me").status_code == 401
+    assert revoked == ["user-alice", "user-bob", "user-bob", "user-mallory", "user-mallory"]
 
 
 def test_settings_refuse_an_open_server(tmp_path: Path):
