@@ -920,11 +920,96 @@ def body_spec(fp: list) -> dict | None:
     area = lx * ly
     h = {"Y": 0.7, "FL": 1.2, "L": 1.2, "D": 1.0, "C": 1.2, "R": 0.5, "J": 5.0}.get(
         family, 3.0 if area > 300 else 1.4 if area > 40 else 1.0)
+    h = min(h, min(lx, ly) * (1 if family == "J" else 0.6))  # a small part is not a tower
     return {"kind": "box", "family": family, "lx": lx, "ly": ly, "h": h, "cx": cx, "cy": cy}
 
 
-def vrml_model(spec: dict) -> str:
-    """A VRML 2 model of the stand-in body, centred on the origin (KiCad: 1 VRML unit = 2.54 mm)."""
+def seen_pads(fp: list, spec: dict) -> list[tuple[str, float, float, float, float, float]]:
+    """The part's pads as seen on the part (y down), from its body's centre: number (K for a
+    cathode), x, y, width, height, drill (0 for none)."""
+    at, back = child(fp, "at"), child(fp, "layer")[1] == "B.Cu"
+    turn = float(at[3]) if len(at) > 3 else 0.0
+    pads = []
+    for p in children(fp, "pad"):
+        if not p[1] or p[2] == "np_thru_hole":
+            continue
+        a, size, says = child(p, "at"), child(p, "size"), str((child(p, "pinfunction") or ["", ""])[1]).upper()
+        w, h = (float(size[1]), float(size[2])) if size else (0.0, 0.0)
+        if round(((float(a[3]) if len(a) > 3 else 0.0) - turn) / 90) % 2:
+            w, h = h, w
+        drill = [float(v) for v in (child(p, "drill") or [])[1:] if isinstance(v, str) and re.fullmatch(r"[\d.]+", v)]
+        # a bottom part's pads are mirrored in the file
+        pads.append(("K" if says in ("K", "C", "CATHODE", "KATHODE") else str(p[1]), float(a[1]) - spec["cx"],
+                     (float(a[2]) - spec["cy"]) * (-1 if back else 1), w, h, min(drill, default=0.6) if p[2] == "thru_hole" else 0.0))
+    return pads
+
+
+METAL, MARK, HOLLOW = (0.80, 0.80, 0.82), (0.62, 0.62, 0.64), (0.13, 0.13, 0.14)
+
+
+def _details(spec: dict, pads: list) -> list[tuple]:
+    """What the pads say of a body's looks, as boxes (x0, x1, y0, y1, z0, z1, colour; y up): leads to
+    the pads beside it, terminals over those at its edge, pins through the board, a mark at pin 1,
+    and a connector's opening, away from its pads."""
+    lx, ly, h, family = spec["lx"], spec["ly"], spec["h"], spec["family"]
+    ceramic = family in ("C", "R", "L", "FL") and min(lx, ly) < 3.5
+    out, beside = [], defaultdict(list)
+    for number, x, y, w, l, drill in pads:
+        y = -y
+        if drill:
+            d = 0.35 * drill
+            out.append((x - d, x + d, y - d, y + d, -2.6, 0.1, METAL))
+            if abs(x) < lx / 2 and abs(y) < ly / 2:
+                continue
+        # the side it is on, and on that side: how far out, along the edge, its size both ways
+        side, u, v, a, b, edge, half = max(
+            ((s, s_x * x + s_y * y, x if s_y else y, l if s_y else w, w if s_y else l, (ly if s_y else lx) / 2, (lx if s_y else ly) / 2)
+             for s, s_x, s_y in (("right", 1, 0), ("left", -1, 0), ("top", 0, 1), ("bottom", 0, -1))),
+            key=lambda c: c[1] + c[3] / 2 - c[5])
+        beside[side].append((u, v, a, b, edge, half))
+    for side, there in beside.items():
+        def put(u0, u1, v0, v1, z0, z1, rgb=METAL):
+            if side in ("left", "bottom"):
+                u0, u1 = -u1, -u0
+            out.append((u0, u1, v0, v1, z0, z1, rgb) if side in ("left", "right") else (v0, v1, u0, u1, z0, z1, rgb))
+        t = min(0.2, 0.15 * h)
+        for u, v, a, b, edge, half in there:
+            if u - edge > 0.2 and abs(v) < half + b / 2:  # a lead; one to a pad behind another leaves the body higher
+                behind = sum(o[0] < u - 0.1 and abs(o[1] - v) < (o[3] + b) / 2 for o in there)
+                z, wide = min(0.45 + 0.25 * behind, 0.85) * h, 0.35 * b
+                knee = max(u - 0.25 * a, edge + 0.05)
+                put(edge - 0.05, knee + t, v - wide, v + wide, z, z + t)
+                put(knee, knee + t, v - wide, v + wide, 0, z)
+                put(knee, u + 0.4 * a, v - wide, v + wide, 0, t)
+            elif u + a / 2 > edge - 0.2 and u > 0:  # a terminal: of a ceramic part over its side and on to its top
+                v0, v1 = max(v - 0.45 * b, -half - 0.01), min(v + 0.45 * b, half + 0.01)
+                if v1 > v0:
+                    put(max(edge - 0.4 * a, 0.05), edge + 0.01, v0, v1, 0, h + 0.01 if ceramic else min(0.2, 0.25 * h))
+    least = min(lx, ly)
+    if family == "IC":
+        first = next((p for p in pads if p[0] in ("1", "A1")), None)
+        if first and len(pads) > 2:
+            d, inset = min(max(0.04 * least, 0.06), 0.4), min(max(0.14 * least, 0.2), 1.2)
+            x = max(min(first[1], lx / 2 - inset), inset - lx / 2)
+            y = max(min(-first[2], ly / 2 - inset), inset - ly / 2)
+            out.append((x - d, x + d, y - d, y + d, h, h + 0.02, MARK))
+    elif family == "J" and pads:
+        usual = sorted(p[3] * p[4] for p in pads)[len(pads) // 2]
+        signals = [p for p in pads if p[0].isdigit() and p[3] * p[4] < 2 * usual] or pads  # not the tabs that hold it
+        x, y = (sum(p[k] for p in signals) / len(signals) for k in (1, 2))
+        m, e = 0.12 * min(least, h), 0.02
+        if max(abs(x) / lx, abs(y) / ly) < 0.2:
+            out.append((m - lx / 2, lx / 2 - m, m - ly / 2, ly / 2 - m, h, h + e, HOLLOW))
+        elif abs(y) / ly >= abs(x) / lx:  # y is down here: pads above it, its opening below
+            out.append((m - lx / 2, lx / 2 - m, *((-ly / 2 - e, -ly / 2) if y < 0 else (ly / 2, ly / 2 + e)), m, h - m, HOLLOW))
+        else:
+            out.append((*((lx / 2, lx / 2 + e) if x < 0 else (-lx / 2 - e, -lx / 2)), m - ly / 2, ly / 2 - m, m, h - m, HOLLOW))
+    return out
+
+
+def vrml_model(spec: dict, pads: list = ()) -> str:
+    """A VRML 2 model of the stand-in body, centred on the origin (KiCad: 1 VRML unit = 2.54 mm),
+    with the leads and terminals its pads (see seen_pads) ask for."""
     u = lambda v: f"{v / 2.54:.5f}"
     body, ends = RGB.get(spec["family"], RGB["IC"])
 
@@ -948,27 +1033,17 @@ def vrml_model(spec: dict) -> str:
             out += box(-lx / 2, lx / 2, -ly / 2, -ly / 2 + e, 0, h, ends) + box(-lx / 2, lx / 2, ly / 2 - e, ly / 2, 0, h, ends)
     else:
         out += box(-lx / 2, lx / 2, -ly / 2, ly / 2, 0, h, body)
+        for x0, x1, y0, y1, z0, z1, rgb in _details(spec, pads):
+            out += box(x0, x1, y0, y1, z0, z1, rgb)
     return out
 
 
 def standard_model(fp: list, spec: dict) -> packages.Fit | None:
     """KiCad's model of the same package as this part, whose body is spec."""
-    at, back = child(fp, "at"), child(fp, "layer")[1] == "B.Cu"
-    turn = float(at[3]) if len(at) > 3 else 0.0
-    pads, drilled = [], 0
-    for p in children(fp, "pad"):
-        if not p[1] or p[2] == "np_thru_hole":
-            continue
-        a, size, says = child(p, "at"), child(p, "size"), str((child(p, "pinfunction") or ["", ""])[1]).upper()
-        w, h = (float(size[1]), float(size[2])) if size else (0.0, 0.0)
-        if round(((float(a[3]) if len(a) > 3 else 0.0) - turn) / 90) % 2:
-            w, h = h, w
-        # seen on the part: a bottom part's pads are mirrored in the file
-        pads.append(("K" if says in ("K", "C", "CATHODE", "KATHODE") else str(p[1]), float(a[1]) - spec["cx"],
-                     (float(a[2]) - spec["cy"]) * (-1 if back else 1), w, h))
-        drilled += p[2] == "thru_hole"
+    pads = seen_pads(fp, spec)
+    drilled = sum(p[5] > 0 for p in pads)
     drawn = "Fab" in _local_extents(fp)[1]
-    return packages.fit(fp[1].split(":")[-1], spec["family"], pads, (spec["lx"], spec["ly"]) if drawn else None, drilled * 2 > len(pads))
+    return packages.fit(fp[1].split(":")[-1], spec["family"], [p[:5] for p in pads], (spec["lx"], spec["ly"]) if drawn else None, drilled * 2 > len(pads))
 
 
 def bodiless(pcb: Path, fps: list[list], loose: Loose | None, libs: list[Path], found: Callable[[str], bool] | None = None):
@@ -1180,10 +1255,10 @@ def populated_board(pcb: Path, tmp: Path, standins: list | None = None, loose: L
         if path:
             mx, my, turned = fit.x, fit.y, -fit.angle  # KiCad turns models clockwise
             standard += 1
-        key = "%s_%s_%.2f_%.2f_%.2f_%s" % (spec["kind"], spec["family"], spec["lx"], spec["ly"], spec["h"], spec.get("along_x", ""))
-        if not path and key not in files:
+        key = "" if path else vrml_model(spec, seen_pads(fp, spec))
+        if key and key not in files:
             files[key] = models_dir / f"body_{len(files)}.wrl"
-            files[key].write_text(vrml_model(spec), encoding="utf-8")
+            files[key].write_text(key, encoding="utf-8")
         # model offsets have y pointing up; a bottom part's model is also flipped, which undoes that
         oy = (spec["cy"] if back else -spec["cy"]) - my
         if standins is not None:

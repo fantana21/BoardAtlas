@@ -224,3 +224,40 @@ def test_the_projects_own_models_stay_found_in_the_copy(tmp_path, monkeypatch):
     text = out.read_text(encoding="utf-8")
     assert added == 0 and "${KIPRJMOD}" not in text
     assert text.count(f'(model "{project.resolve().as_posix()}/models/switch.step")') == 2
+
+
+def details(family, lx, ly, h, pads):
+    """The boxes drawn beside a body, by colour."""
+    boxes = viewer._details({"kind": "box", "family": family, "lx": lx, "ly": ly, "h": h}, pads)
+    return {rgb: [b[:6] for b in boxes if b[6] == rgb] for rgb in (viewer.METAL, viewer.MARK, viewer.HOLLOW)}
+
+
+def test_simple_bodies_get_leads_and_a_mark():
+    pads = [("1", -2.8, -1, 1.4, 0.4, 0), ("2", -2.8, 1, 1.4, 0.4, 0), ("3", 2.8, 1, 1.4, 0.4, 0), ("4", 2.8, -1, 1.4, 0.4, 0), ("5", 0, 0, 2, 2, 0)]
+    got = details("IC", 4, 3, 1, pads)
+    assert len(got[viewer.METAL]) == 4 * 3  # each lead out of the body, down, and on its pad; none for the pad underneath
+    for x, y in ((-2.8, 1), (2.8, -1)):  # y is up here
+        assert any(b[0] < x < b[1] and b[2] < y < b[3] and b[4] == 0 for b in got[viewer.METAL])
+    (x0, x1, y0, y1, z0, _), = got[viewer.MARK]
+    assert -2 < x0 < x1 < 0 < y0 < y1 < 1.5 and z0 == 1  # at pin 1, top left
+
+
+def test_simple_bodies_get_terminals():
+    pads = [("1", -0.6, -0.3, 0.5, 0.35, 0), ("2", 0.6, -0.3, 0.5, 0.35, 0), ("3", 0.6, 0.3, 0.5, 0.35, 0), ("4", -0.6, 0.3, 0.5, 0.35, 0)]
+    filters = details("FL", 1.4, 1.1, 0.6, pads)[viewer.METAL]
+    assert len(filters) == 4 and all(b[4] == 0 and b[5] > 0.6 for b in filters)  # over the sides and on to the top
+    assert all(b[5] < 0.3 for b in details("IC", 1.4, 1.1, 0.6, pads)[viewer.METAL])  # of a leadless IC: low
+
+
+def test_simple_connectors_open_away_from_their_pads():
+    pads = [(str(i + 1), 2 * i - 4, y, 1, 1.5, 0) for y in (-6.8, -4.3) for i in range(5)] + [("SH1", -6, 2, 1.4, 1.4, 0.9)]
+    got = details("J", 14, 5, 5, pads)
+    (_, _, y0, y1, _, _), = got[viewer.HOLLOW]
+    assert y0 < y1 <= -2.5  # its pads are above it
+    out = {round(b[5], 2) for b in got[viewer.METAL] if b[4] > 0}
+    assert len(out) == 2  # the leads to the row behind leave the body higher
+    assert any(b[4] < -1.6 for b in got[viewer.METAL])  # a pin through the board
+    tabs = [(str(i + 1), i - 2, -1.2, 0.5, 0.8, 0) for i in range(5)] + [("6", -4, 0.9, 1, 1.6, 0), ("7", 4, 0.9, 1, 1.6, 0)]
+    assert details("J", 8, 3, 3, tabs)[viewer.HOLLOW][0][2:4] == (-1.52, -1.5)  # the tabs that hold it do not count
+    upright = details("J", 14, 5, 5, [("1", -4, 0, 1, 1, 0.6), ("2", 4, 0, 1, 1, 0.6)])
+    assert upright[viewer.HOLLOW][0][4] == 5
