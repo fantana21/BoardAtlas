@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.10
+
+- **Opacity:** two sliders set how solid the parts and the board are drawn in 3D, down to
+  hidden. Under see-through parts are their pads and tracks; in a see-through board a selected
+  net stays lit, with its tracks and vias on the inner layers. The rendered look fades the
+  parts too. Atlases built before this version have no inner layers and no picture without the
+  parts: build them again to get both.
+- **Nets and pins light up in 3D:** a selected net's copper on both sides and the leads on its
+  pads, faintly also where parts or the board hide it. A click picks pins, tracks and pours too,
+  by the **Select** menu.
+- **Dim** fades what is not selected in 3D as much as the flat views do.
+- **Generated** hides the simple bodies of parts without a 3D model.
+- **These bodies are where they belong:** none on mounting holes, single pads and shields any
+  more; they follow the outlines that boards from Altium have on their mechanical layers, a
+  connector's housing without the latches drawn on to it; and they are drawn once, not twice
+  where KiCad's export has them already.
+- **Parts whose pads lie loose on the board** are put back together from the schematic, by pin
+  number and net, and marked "loose pads".
+
 ## 0.3.9
 
 - **Several tags on one commit are one version:** the server lists such a commit once, with all
