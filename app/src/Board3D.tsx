@@ -1,10 +1,13 @@
 // The board in 3D: KiCad's 3D export of the board body and the parts' models (window.KV_3D, the
 // compact form the boardatlas command writes; window.KV_GLB in pages of 0.3.0, KiCad's glTF;
 // gzipped), the board's surface painted from the CAD layers in the board's own colours, and boxes
-// for parts without a model. Plain WebGL2, drawn only when something changes; a click picks a part
-// from an ID picture drawn just for that click.
+// for parts without a model. Plain WebGL2, drawn only when something changes; a click picks from an
+// ID picture drawn just for that click. Selected nets are painted into a picture per side (once per
+// selection), which lights up the board's surface and the leads standing on the net's pads.
 import { useEffect, useImperativeHandle, useRef, useState, type RefObject } from "react";
-import { gunzipBytes, selectParts, svgUrl, type Model, type Selection, type Side } from "./data";
+import { hitBoard, hitPad, netHighlight, sideIndex } from "./boardIndex";
+import { boxUnion, gunzipBytes, selectBoardNet, selectParts, svgUrl, type Box, type Model, type Selection, type Side } from "./data";
+import { padsPath } from "./geom";
 
 export interface Board3DHandle {
   view: (v: "above" | "below" | "fit") => void;
@@ -141,8 +144,11 @@ function parseGlb(buf: ArrayBuffer): { json: Gltf; bin: Uint8Array } {
 }
 
 // ---------------------------------------------------------------------------- shaders
-// one draw for everything: each vertex carries its colour (sRGB, alpha 1 on the board) and its
-// part (footprint index + 1, 0: none); which parts are selected comes from a small texture
+// one draw for everything: each vertex carries its colour (sRGB; alpha 1 on the board, 0.5 on
+// stand-ins, 0 on models) and its part (footprint index + 1, 0: none); which parts are selected
+// comes from a small texture, what is lit on the board's surfaces from a picture per side (see
+// `light`): red the nets' copper, green their pads (for the leads on them), blue pours and the
+// selected parts' pads
 const VS = `#version 300 es
 in vec3 aPos; in vec3 aNormal; in vec4 aColour; in float aPart;
 uniform mat4 uView, uProj; uniform sampler2D uSel; uniform int uSelW;
@@ -161,42 +167,87 @@ void main() {
   vOn = id > 0 ? texelFetch(uSel, ivec2(id % uSelW, id / uSelW), 0).r : 0.0;
   gl_Position = uProj * v;
 }`;
+// a lead: light metal close to the board, or gold (header pins) at any height
+const LEAD = `
+bool metal(vec3 c) { return max(c.r, max(c.g, c.b)) > 0.45 && abs(c.r - c.b) < 0.35; }
+bool lead(vec3 c, float away) { return vBoard < 0.25 && (c.r > 0.4 && c.r - c.b > 0.35 || metal(c) && away < 1.5); }`;
 const FS = `#version 300 es
 precision highp float;
 in vec3 vN; in vec3 vWN; in vec3 vWorld; in vec3 vView; in vec3 vColour;
 flat in float vBoard; flat in float vOn; flat in float vPart;
-uniform sampler2D uTexF, uTexB; uniform vec4 uTexBox; uniform vec3 uSky; uniform vec3 uTint; uniform float uDim;
+uniform sampler2D uTexF, uTexB, uHiF, uHiB; uniform vec4 uTexBox, uHiBox; uniform vec2 uFaces;
+uniform vec3 uSky; uniform vec3 uTint; uniform float uDim;
 out vec4 o;
+${LEAD}
 void main() {
   vec3 n = normalize(vN), wn = normalize(vWN);
   if (!gl_FrontFacing) { n = -n; wn = -wn; }
   vec3 base = vColour;
-  float spec = 0.18, shine = 40.0;
-  if (vBoard > 0.5 && abs(wn.y) > 0.9) {
+  float spec = 0.18, shine = 40.0, lit = vOn;
+  vec2 at = (vWorld.xz - uHiBox.xy) / (uHiBox.zw - uHiBox.xy);
+  vec3 front = texture(uHiF, at).rgb, back = texture(uHiB, at).rgb;
+  bool board = vBoard > 0.75;
+  if (board && abs(wn.y) > 0.9) {
     vec2 uv = (vWorld.xz - uTexBox.xy) / (uTexBox.zw - uTexBox.xy);
     base = wn.y > 0.0 ? texture(uTexF, uv).rgb : texture(uTexB, uv).rgb;
     spec = 0.12; shine = 24.0;
-  } else if (max(base.r, max(base.g, base.b)) > 0.45 && abs(base.r - base.b) < 0.35) {
-    spec = 0.45; shine = 64.0; // light metal: pins, leads, shields
+    vec3 h = wn.y > 0.0 ? front : back;
+    lit = max(h.r, h.b);
+  } else if (!board) {
+    if (metal(base)) { spec = 0.45; shine = 64.0; } // pins, leads, shields
+    float over = vWorld.y - uFaces.x, under = uFaces.y - vWorld.y;
+    if (lead(base, max(over, under))) lit = max(lit, smoothstep(0.3, 0.7, over > under ? front.g : back.g));
   }
-  base = mix(base, uTint, vOn * 0.55);
+  base = mix(base, uTint, lit * 0.9);
   vec3 v = normalize(-vView);
   vec3 key = normalize(vec3(-0.35, 0.75, 0.55)), fill = normalize(vec3(0.55, -0.15, 0.6));
   float hemi = dot(n, uSky) * 0.5 + 0.5;
   vec3 c = base * (0.28 + 0.32 * hemi)
          + base * (0.72 * max(dot(n, key), 0.0) + 0.22 * max(dot(n, fill), 0.0))
          + vec3(spec) * pow(max(dot(n, normalize(key + v)), 0.0), shine);
-  c = mix(c, vec3(0.03, 0.035, 0.045), uDim * (1.0 - vOn) * (vBoard > 0.5 ? 0.25 : 0.45));
-  o = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
+  // dimmed as the flat views are: by how it looks on the screen, not in linear light
+  o = vec4(mix(pow(c, vec3(1.0 / 2.2)), vec3(0.02, 0.022, 0.03), uDim * (1.0 - lit) * 0.72), 1.0);
 }`;
-// for picking: each part in its own colour (the board, part 0, in black: it hides what is behind it)
+// for picking: each part in its own colour (the board, part 0, in black: it hides what is behind
+// it), alpha less than 1 on its leads
 const PICK_FS = `#version 300 es
 precision highp float;
-flat in float vPart;
+flat in float vPart; flat in float vBoard; in vec3 vColour; in vec3 vWorld;
+uniform vec2 uFaces;
 out vec4 o;
+${LEAD}
 void main() {
   int id = int(vPart + 0.5);
-  o = vec4(float(id & 255), float((id >> 8) & 255), float((id >> 16) & 255), 255.0) / 255.0;
+  float alpha = lead(vColour, max(vWorld.y - uFaces.x, uFaces.y - vWorld.y)) ? 128.0 : 255.0;
+  o = vec4(float(id & 255), float((id >> 8) & 255), float((id >> 16) & 255), alpha) / 255.0;
+}`;
+// and where on the board that is: x and y within uTexBox, 16 bits each
+const PLACE_FS = `#version 300 es
+precision highp float;
+in vec3 vWorld;
+uniform vec4 uTexBox;
+out vec4 o;
+void main() {
+  vec2 p = floor(clamp((vWorld.xz - uTexBox.xy) / (uTexBox.zw - uTexBox.xy), 0.0, 1.0) * 65535.0 + 0.5);
+  o = vec4(floor(p.x / 256.0), mod(p.x, 256.0), floor(p.y / 256.0), mod(p.y, 256.0)) / 255.0;
+}`;
+// the nets' copper where something hides it (parts, or the board itself): faint, over the picture
+const THROUGH_VS = `#version 300 es
+uniform mat4 uView, uProj; uniform vec4 uHiBox; uniform float uHeight;
+out vec2 vAt;
+void main() {
+  vAt = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
+  vec2 p = mix(uHiBox.xy, uHiBox.zw, vAt);
+  gl_Position = uProj * uView * vec4(p.x, uHeight, p.y, 1.0);
+}`;
+const THROUGH_FS = `#version 300 es
+precision highp float;
+in vec2 vAt;
+uniform sampler2D uHi; uniform float uAlpha;
+out vec4 o;
+void main() {
+  float a = texture(uHi, vAt).r * uAlpha;
+  o = vec4(vec3(0.98, 0.65, 0.1) * a, a);
 }`;
 
 function program(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram {
@@ -249,7 +300,7 @@ function buildScene(gl: WebGL2RenderingContext, model: Model, source: Source) {
   const extents = new Map<number, number[]>(); // part -> min x, y, z, max x, y, z (mm)
   let boardTop = -Infinity, boardBottom = Infinity;
   // a mesh placed by matrix m; rgb as sRGB bytes
-  const place = (pos: ArrayLike<number>, nrm: ArrayLike<number> | null, idx: ArrayLike<number> | null, m: M4, rgb: number[], part: number, board: boolean) => {
+  const place = (pos: ArrayLike<number>, nrm: ArrayLike<number> | null, idx: ArrayLike<number> | null, m: M4, rgb: number[], part: number, board: boolean, standin = false) => {
     const n = pos.length / 3, P = new Float32Array(n * 3), N = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) {
       const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
@@ -271,7 +322,7 @@ function buildScene(gl: WebGL2RenderingContext, model: Model, source: Source) {
       N[i * 3 + 1] = c / l;
       N[i * 3 + 2] = d / l;
     }
-    pieces.push({ pos: P, nrm: N, idx: I, rgba: [...rgb, board ? 255 : 0], part });
+    pieces.push({ pos: P, nrm: N, idx: I, rgba: [...rgb, board ? 255 : standin ? 128 : 0], part });
     if (part > 0) {
       const box = extents.get(part) ?? [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
       for (let i = 0; i < P.length; i += 3)
@@ -401,8 +452,10 @@ function buildScene(gl: WebGL2RenderingContext, model: Model, source: Source) {
     boardTop = b.look?.thickness ?? 1.6;
     boardBottom = 0;
   }
-  // stand-ins: a unit box, placed and sized per part
+  // stand-ins: a unit box, placed and sized per part (not where KiCad's export brings one already,
+  // as KiCad 10's does: two in the same place flicker)
   if (b.standins?.length) {
+    const there = new Set(extents.keys());
     const P: number[] = [], N: number[] = [], I: number[] = [];
     const faces: [V3, V3, V3][] = [[[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 1, 0], [0, 0, -1]], [[0, 1, 0], [0, 0, 1], [1, 0, 0]],
       [[0, -1, 0], [0, 0, -1], [1, 0, 0]], [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [-1, 0, 0], [0, 1, 0]]];
@@ -415,13 +468,20 @@ function buildScene(gl: WebGL2RenderingContext, model: Model, source: Source) {
       I.push(k, k + 1, k + 2, k, k + 2, k + 3);
     }
     for (const [ref, x, y, lx, ly, h, angle, side, colour] of b.standins) {
+      const part = (refIndex.get(ref) ?? -1) + 1;
+      if (there.has(part)) continue;
       const a = (angle * Math.PI) / 180, yc = side === "B" ? boardBottom - h / 2 : boardTop + h / 2;
       place(P, N, I, trs([x, yc, y], [0, Math.sin(a / 2), 0, Math.cos(a / 2)], [lx, h, ly]),
-            [1, 3, 5].map((i) => parseInt(colour.slice(i, i + 2), 16)), (refIndex.get(ref) ?? -1) + 1, false);
+            [1, 3, 5].map((i) => parseInt(colour.slice(i, i + 2), 16)), part, false, true);
     }
   }
 
-  // all of it in one set of buffers
+  // all of it in one set of buffers; the stand-ins (KiCad's export brings them as bodies like any
+  // other) last, so that they are left out by drawing less
+  const generated = new Set((b.standins ?? []).map(([ref]) => (refIndex.get(ref) ?? -1) + 1));
+  generated.delete(0);
+  pieces.sort((p, q) => +generated.has(p.part) - +generated.has(q.part));
+  const real = pieces.reduce((s, p) => s + (generated.has(p.part) ? 0 : p.idx.length), 0);
   const nv = pieces.reduce((s, p) => s + p.pos.length / 3, 0), ni = pieces.reduce((s, p) => s + p.idx.length, 0);
   const pos = new Float32Array(nv * 3), nrm = new Float32Array(nv * 3), col = new Uint8Array(nv * 4), part = new Float32Array(nv), idx = new Uint32Array(ni);
   let v0 = 0, i0 = 0;
@@ -452,7 +512,7 @@ function buildScene(gl: WebGL2RenderingContext, model: Model, source: Source) {
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
   gl.bindVertexArray(null);
-  return { vao, count: ni, boardTop, boardBottom, extents };
+  return { vao, count: ni, real, generated, boardTop, boardBottom, extents };
 }
 
 // ---------------------------------------------------------------------------- the view
@@ -464,24 +524,33 @@ interface Camera {
 }
 const FOV = (32 * Math.PI) / 180;
 
-export function Board3D({ model, selection, onSelect, handle, dim, labels }: {
+export function Board3D({ model, selection, onSelect, handle, dim, labels, generated, pick, autoZoom }: {
   model: Model;
   selection: Selection | null;
   onSelect: (s: Selection) => void;
   handle: RefObject<Board3DHandle | null>;
   dim: boolean; // fade what is not selected
   labels: boolean; // the parts' references over them
+  generated: boolean; // show the stand-in bodies of parts without a 3D model
+  pick: string; // what a click selects (see PICKS in BoardPane)
+  autoZoom: boolean; // turn to what is selected elsewhere
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const overlay = useRef<HTMLCanvasElement>(null);
   const labelsRef = useRef(labels);
   labelsRef.current = labels;
+  const generatedRef = useRef(generated);
+  generatedRef.current = generated;
   const [status, setStatus] = useState<string>("Loading the 3D model…");
-  const api = useRef<{ draw: () => void; setView: (v: "above" | "below" | "fit") => void; setSelected: (refs: Set<string>, jump: boolean) => void } | null>(null);
+  const api = useRef<{ draw: () => void; setView: (v: "above" | "below" | "fit") => void; setSelected: (s: Selection | null, jump: boolean) => void } | null>(null);
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
   const dimRef = useRef(dim);
   dimRef.current = dim;
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
   useImperativeHandle(handle, () => ({ view: (v) => api.current?.setView(v) }), []);
 
   useEffect(() => {
@@ -496,7 +565,7 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels }: {
     (async () => {
       const source: Source = window.KV_3D ? { compact: await gunzipBytes(window.KV_3D) } : { glb: parseGlb(await gunzipBytes(window.KV_GLB!)) };
       if (!alive) return;
-      const prog = program(gl, VS, FS), pick = program(gl, VS, PICK_FS);
+      const prog = program(gl, VS, FS), pick = program(gl, VS, PICK_FS), place = program(gl, VS, PLACE_FS), through = program(gl, THROUGH_VS, THROUGH_FS);
       const U = (p: WebGLProgram, n: string) => gl.getUniformLocation(p, n);
       const scene = buildScene(gl, model, source), { boardTop, boardBottom } = scene;
       const b = model.data.board;
@@ -534,7 +603,7 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels }: {
       };
       const home = (phi = (50 * Math.PI) / 180): Camera => ({ target: [...centre], dist: fitDist(phi), theta: 0, phi });
       let cam = home();
-      let selected = new Set<number>();
+      let selected = new Set<number>(), nets = new Set<number>();
       let anim: { from: Camera; to: Camera; t0: number } | null = null;
       // the wheel's zoom, reached over a few frames: how far, and the board point that stays put
       let zoomTo: { dist: number; at: V3 | null } | null = null;
@@ -581,6 +650,84 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels }: {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       };
       upload();
+      // what is lit on each side, for the shaders (see VS): painted once per selection over the
+      // selected copper's box, black when nothing is selected
+      const index = { F: sideIndex(model, "F"), B: sideIndex(model, "B") };
+      const litTex = { F: gl.createTexture()!, B: gl.createTexture()! };
+      const paper = document.createElement("canvas");
+      let litBox: Box = [0, 0, 1, 1];
+      const light = (): Record<Side, Box[]> => {
+        const parts = [...selected].map((i) => b.footprints[i]);
+        const paths = { F: netHighlight(index.F, "F", nets, b.footprints, true), B: netHighlight(index.B, "B", nets, b.footprints, true) };
+        const pads = { F: parts.flatMap((f) => f.pads.filter((p) => p[8].includes("F"))), B: parts.flatMap((f) => f.pads.filter((p) => p[8].includes("B"))) };
+        const pours = (["F", "B"] as Side[]).flatMap((s) => index[s].zones.filter((z) => nets.has(z.net)).map((z) => z.box));
+        const vias = index.F.vias.filter((v) => nets.has(v[0])).map((v): Box => [v[1], v[2], v[1], v[2]]);
+        const all = boxUnion([...paths.F.boxes, ...paths.B.boxes, ...pours, ...vias, ...parts.map((f) => f.box)]);
+        litBox = all ? [all[0] - 1, all[1] - 1, all[2] + 1, all[3] + 1] : [0, 0, 1, 1]; // black at the edges
+        const [w, h] = [litBox[2] - litBox[0], litBox[3] - litBox[1]];
+        const scale = all ? Math.min(60, 2048 / Math.max(w, h)) : 1;
+        paper.width = Math.max(1, Math.round(w * scale));
+        paper.height = Math.max(1, Math.round(h * scale));
+        const ctx = paper.getContext("2d")!;
+        for (const s of ["F", "B"] as Side[]) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.globalCompositeOperation = "source-over";
+          ctx.fillStyle = "#000";
+          ctx.fillRect(0, 0, paper.width, paper.height);
+          if (all) {
+            ctx.setTransform(paper.width / w, 0, 0, paper.height / h, (-litBox[0] * paper.width) / w, (-litBox[1] * paper.height) / h);
+            ctx.globalCompositeOperation = "lighten"; // the channels apart, nothing brighter for overlapping
+            ctx.lineCap = ctx.lineJoin = "round";
+            const fill = (d: string, colour: string) => {
+              ctx.fillStyle = colour;
+              if (d) ctx.fill(new Path2D(d));
+            };
+            fill(paths[s].zones, "#00004d");
+            fill(padsPath(pads[s]), "#0000ff");
+            ctx.strokeStyle = "#ff0000";
+            for (const [width, d] of paths[s].tracks) {
+              ctx.lineWidth = Math.max(width, 0.12);
+              ctx.stroke(new Path2D(d));
+            }
+            fill(paths[s].vias, "#ff0000");
+            fill(paths[s].pads, "#ffff00");
+          }
+          gl.bindTexture(gl.TEXTURE_2D, litTex[s]);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, paper);
+          gl.generateMipmap(gl.TEXTURE_2D);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        }
+        return { F: [...paths.F.boxes, ...vias], B: [...paths.B.boxes, ...vias] };
+      };
+      light();
+      const nothing = gl.createVertexArray()!; // the see-through pass takes no attributes
+      const drawThrough = () => {
+        if (!nets.size) return;
+        const { view, proj } = matrices(), above = eyeOf(cam)[1] > (boardTop + boardBottom) / 2;
+        gl.useProgram(through);
+        gl.uniformMatrix4fv(U(through, "uView"), false, view);
+        gl.uniformMatrix4fv(U(through, "uProj"), false, proj);
+        gl.uniform4fv(U(through, "uHiBox"), litBox);
+        gl.uniform1i(U(through, "uHi"), 0);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.depthFunc(gl.GREATER); // only where something is in front of it
+        gl.depthMask(false);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.bindVertexArray(nothing);
+        for (const s of ["F", "B"] as Side[]) {
+          gl.bindTexture(gl.TEXTURE_2D, litTex[s]);
+          gl.uniform1f(U(through, "uHeight"), s === "F" ? boardTop + 0.03 : boardBottom - 0.03);
+          gl.uniform1f(U(through, "uAlpha"), (s === "F") === above ? 0.45 : 0.25);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+        gl.bindVertexArray(null);
+        gl.disable(gl.BLEND);
+        gl.depthMask(true);
+        gl.depthFunc(gl.LESS);
+      };
       // the picture, or (picking) each part in its own colour
       const drawScene = (p: WebGLProgram, picking: boolean) => {
         const { w, h, view, proj } = matrices();
@@ -594,20 +741,27 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels }: {
         gl.bindTexture(gl.TEXTURE_2D, selTex);
         gl.uniform1i(U(p, "uSel"), 2);
         gl.uniform1i(U(p, "uSelW"), selW);
+        gl.uniform4fv(U(p, "uTexBox"), box);
+        gl.uniform2f(U(p, "uFaces"), boardTop, boardBottom);
         if (!picking) {
           gl.uniform3fv(U(p, "uSky"), [view[4], view[5], view[6]]); // world up, in view space
-          gl.uniform4fv(U(p, "uTexBox"), [box[0], box[1], box[2], box[3]]);
           gl.uniform1i(U(p, "uTexF"), 0);
           gl.uniform1i(U(p, "uTexB"), 1);
           gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, textures[0]);
           gl.activeTexture(gl.TEXTURE1);
           gl.bindTexture(gl.TEXTURE_2D, textures[1]);
-          gl.uniform3fv(U(p, "uTint"), [1.0, 0.55, 0.08]);
-          gl.uniform1f(U(p, "uDim"), dimRef.current && selected.size > 0 ? 1 : 0);
+          (["F", "B"] as Side[]).forEach((s, i) => {
+            gl.activeTexture(gl.TEXTURE3 + i);
+            gl.bindTexture(gl.TEXTURE_2D, litTex[s]);
+            gl.uniform1i(U(p, s === "F" ? "uHiF" : "uHiB"), 3 + i);
+          });
+          gl.uniform4fv(U(p, "uHiBox"), litBox);
+          gl.uniform3fv(U(p, "uTint"), [0.96, 0.36, 0.01]); // amber, in linear light
+          gl.uniform1f(U(p, "uDim"), dimRef.current && selected.size + nets.size > 0 ? 1 : 0);
         }
         gl.bindVertexArray(scene.vao);
-        gl.drawElements(gl.TRIANGLES, scene.count, gl.UNSIGNED_INT, 0);
+        gl.drawElements(gl.TRIANGLES, generatedRef.current ? scene.count : scene.real, gl.UNSIGNED_INT, 0);
         gl.bindVertexArray(null);
       };
       // each part's label: over its middle, at its top (bottom for parts on the back); the bigger
@@ -640,7 +794,8 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels }: {
         const order = [...anchors.filter((a) => selected.has(a.i)), ...anchors.filter((a) => !selected.has(a.i))];
         for (const a of order) {
           if (a.back === above) continue; // the side turned away
-          const [x, y, z] = a.at;
+          const [x, , z] = a.at, bare = !generatedRef.current && scene.generated.has(a.i + 1); // on its pads then
+          const y = bare ? (a.back ? boardBottom : boardTop) : a.at[1];
           const cw = vp[3] * x + vp[7] * y + vp[11] * z + vp[15];
           if (cw <= 1e-3) continue;
           const sx = (vp[0] * x + vp[4] * y + vp[8] * z + vp[12]) / cw, sy = (vp[1] * x + vp[5] * y + vp[9] * z + vp[13]) / cw;
@@ -686,6 +841,7 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels }: {
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
           drawScene(prog, false);
+          drawThrough();
           drawLabels();
         });
       };
@@ -698,10 +854,11 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels }: {
         draw();
       };
 
-      // the part under a point, from an ID picture drawn for this one click
+      // what is under a point, from pictures drawn for this one click: the part (0: the board),
+      // whether it is one of its leads, and where on the board that is; null beside the board
       const fbo = gl.createFramebuffer()!, rbColour = gl.createRenderbuffer()!, rbDepth = gl.createRenderbuffer()!;
-      const partAt = (x: number, y: number): number => {
-        const { w, h } = size();
+      const under = (x: number, y: number): { part: number; lead: boolean; at: [number, number] } | null => {
+        const { w, h } = size(), dpr = w / el.clientWidth, px = Math.round(x * dpr), py = Math.round(h - y * dpr);
         gl.bindRenderbuffer(gl.RENDERBUFFER, rbColour);
         gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, w, h);
         gl.bindRenderbuffer(gl.RENDERBUFFER, rbDepth);
@@ -709,13 +866,43 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels }: {
         gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
         gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rbColour);
         gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rbDepth);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(px, py, 1, 1);
         gl.clearColor(0, 0, 0, 0);
-        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-        drawScene(pick, true);
-        const px = new Uint8Array(4), dpr = w / el.clientWidth;
-        gl.readPixels(Math.round(x * dpr), Math.round(h - y * dpr), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        const read = (p: WebGLProgram) => {
+          const out = new Uint8Array(4);
+          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+          drawScene(p, true);
+          gl.readPixels(px, py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+          return out;
+        };
+        const id = read(pick), pos = read(place);
+        gl.disable(gl.SCISSOR_TEST);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        return px[0] + (px[1] << 8) + (px[2] << 16);
+        if (!id[3]) return null;
+        return {
+          part: id[0] + (id[1] << 8) + (id[2] << 16), lead: id[3] < 200,
+          at: [box[0] + ((pos[0] * 256 + pos[1]) / 65535) * (box[2] - box[0]), box[1] + ((pos[2] * 256 + pos[3]) / 65535) * (box[3] - box[1])],
+        };
+      };
+      // what a click selects, by the same filter as in the flat views: a part by its body, its
+      // lead's net when pads are picked, and on the board's surface what lies there
+      const clicked = (x: number, y: number): Selection | null => {
+        const u = under(x, y), picks = pickRef.current.split(",");
+        if (!u) return null;
+        const near: Side = eyeOf(cam)[1] > (boardTop + boardBottom) / 2 ? "F" : "B";
+        const fp = u.part ? b.footprints[u.part - 1] : undefined;
+        if (fp) {
+          if (u.lead && picks.includes("pads"))
+            for (const s of [near, near === "F" ? "B" : "F"] as Side[]) {
+              const pad = hitPad(index[s], u.at[0], u.at[1], 0.15);
+              if (pad && pad.ref === fp.ref && pad.net >= 0) return selectBoardNet(model, pad.net, "board");
+            }
+          return picks.includes("parts") ? selectParts([fp.ref], "board") : null;
+        }
+        const tol = (4 * 2 * cam.dist * Math.tan(FOV / 2)) / Math.max(el.clientHeight, 1); // 4 pixels
+        const hit = hitBoard([index[near]], pickRef.current, u.at[0], u.at[1], tol);
+        return hit?.ref ? selectParts([hit.ref], "board") : hit?.net !== undefined ? selectBoardNet(model, hit.net, "board") : null;
       };
 
       // pointer: drag turns, right-drag or shift-drag moves, wheel or pinch zooms, click selects
@@ -760,9 +947,8 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels }: {
         const was = pointers.size;
         pointers.delete(e.pointerId);
         if (was === 1 && moved < 5 && e.button === 0) {
-          const r = el.getBoundingClientRect(), id = partAt(e.clientX - r.left, e.clientY - r.top);
-          const fp = id ? b.footprints[id - 1] : undefined;
-          if (fp) onSelectRef.current({ ...selectParts([fp.ref], "board"), jump: false });
+          const r = el.getBoundingClientRect(), sel = clicked(e.clientX - r.left, e.clientY - r.top);
+          if (sel) onSelectRef.current({ ...sel, jump: false });
           draw();
         }
       };
@@ -812,22 +998,32 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels }: {
           if (v === "fit") fly(home());
           else fly({ ...home(v === "above" ? 1.56 : -1.56), theta: v === "above" ? 0 : Math.PI });
         },
-        setSelected: (refs, jump) => {
-          selected = new Set([...refs].map((r) => b.footprints.findIndex((f) => f.ref === r)).filter((i) => i >= 0));
+        setSelected: (sel, jump) => {
+          selected = new Set((sel?.refs ?? []).map((r) => b.footprints.findIndex((f) => f.ref === r)).filter((i) => i >= 0));
+          nets = new Set(sel?.boardNets ?? []);
           upload();
+          const copper = light();
+          const here: Side = cam.phi >= 0 ? "F" : "B", there: Side = here === "F" ? "B" : "F";
           if (jump && selected.size) {
             // turn to the selected parts: their middle, close enough to see them
             const fps = [...selected].map((i) => b.footprints[i]);
-            const x0 = Math.min(...fps.map((f) => f.box[0])), x1 = Math.max(...fps.map((f) => f.box[2]));
-            const y0 = Math.min(...fps.map((f) => f.box[1])), y1 = Math.max(...fps.map((f) => f.box[3]));
+            const [x0, y0, x1, y1] = boxUnion(fps.map((f) => f.box))!;
             const back = fps.every((f) => f.side === "B");
             const want = Math.max(x1 - x0, y1 - y0, 10) * 3;
             fly({ target: [(x0 + x1) / 2, back ? boardBottom : boardTop, (y0 + y1) / 2], dist: Math.min(cam.dist, want / Math.tan(FOV / 2)),
                   theta: back ? Math.PI : cam.theta, phi: back ? -Math.abs(cam.phi) : Math.abs(cam.phi) });
+          } else if (jump && copper.F.length + copper.B.length > 0) {
+            // turn to a net: all of it, from the side in view if it has copper there
+            const back = (copper[here].length ? here : there) === "B";
+            const [x0, y0, x1, y1] = boxUnion([...copper.F, ...copper.B])!;
+            const t = Math.tan(FOV / 2), aspect = Math.max(el.clientWidth, 1) / Math.max(el.clientHeight, 1);
+            const phi = (back ? -1 : 1) * Math.max(Math.abs(cam.phi), 0.6);
+            fly({ target: [(x0 + x1) / 2, back ? boardBottom : boardTop, (y0 + y1) / 2], theta: here === (back ? "B" : "F") ? cam.theta : back ? Math.PI : 0, phi,
+                  dist: Math.min(fitDist(phi), Math.max((Math.max((x1 - x0) / aspect, y1 - y0, 12) * 1.5) / (2 * t), 40)) });
           } else draw();
         },
       };
-      api.current.setSelected(new Set(selection?.refs ?? []), false);
+      api.current.setSelected(selectionRef.current, false);
       draw();
     })().catch((e) => alive && setStatus(`The 3D model could not be shown: ${e instanceof Error ? e.message : e}`));
     const lost = (e: Event) => {
@@ -846,9 +1042,9 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels }: {
   }, [model]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    api.current?.setSelected(new Set(selection?.refs ?? []), !!selection && selection.origin !== "board" && selection.jump !== false);
-  }, [selection]);
-  useEffect(() => api.current?.draw(), [dim, labels]);
+    api.current?.setSelected(selection, autoZoom && !!selection && selection.origin !== "board" && selection.jump !== false);
+  }, [selection]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => api.current?.draw(), [dim, labels, generated]);
 
   return (
     <div className="relative min-h-0 min-w-0 flex-1 bg-[radial-gradient(ellipse_at_50%_35%,#262b33_0%,#0b0d10_75%)]">

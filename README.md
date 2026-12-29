@@ -50,7 +50,8 @@ sides, and the inspector (folded here) lists its pages and pads.*
   a board names are fetched from KiCad's public library and kept for the next time; only
   the models' file names are sent. Parts without any 3D model get a simple stand-in body,
   sized from their IPC footprint name (`CAPC1005X06N` = 1.0 × 0.5 × 0.6 mm) or their
-  fabrication outline; stitching vias, test points, holes and logos get none.
+  fabrication outline; stitching vias, test points, holes and logos get none. **Generated**
+  hides these bodies in 3D.
 - **Lock** front and back: same zoom, and panning one side moves the other, mirrored,
   as if looking through the board.
 - **Dim** the board except what is highlighted.

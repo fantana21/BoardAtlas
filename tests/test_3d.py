@@ -56,11 +56,12 @@ def test_compact_3d():
     doc = {
         "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
         "nodes": [
-            {"children": [1, 2, 3, 4]},
+            {"children": [1, 2, 3, 4, 5]},
             {"name": "R1", "mesh": 0, "translation": [0.01, 0.0016, 0.005]},
             {"name": "R2", "mesh": 0, "translation": [0.02, 0.0016, 0.005]},
             {"name": "=>[0:1:1:9]", "mesh": 1},  # the board: no reference, as big as the board
             {"name": "=>[0:1:1:10]", "mesh": 0, "translation": [0.015, 0.0016, 0.012]},  # unnamed, where C1 is
+            {"name": "=>[0:1:1:11]", "mesh": 0, "translation": [0.026, 0.0016, 0.015]},  # over the loose pads of J3
         ],
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 2, "material": 0}]},
                    {"primitives": [{"attributes": {"POSITION": 1}, "indices": 2, "material": 1}]}],
@@ -75,13 +76,14 @@ def test_compact_3d():
                         {"buffer": 0, "byteOffset": 96, "byteLength": 12}],
         "buffers": [{"byteLength": 108}],
     }
-    footprints = [{"ref": "R1", "x": 10, "y": 5}, {"ref": "R2", "x": 20, "y": 5}, {"ref": "C1", "x": 15, "y": 12}]
+    footprints = [{"ref": "R1", "x": 10, "y": 5}, {"ref": "R2", "x": 20, "y": 5}, {"ref": "C1", "x": 15, "y": 12},
+                  {"ref": "J3", "x": 25, "y": 14, "box": [24, 13, 29, 17], "loose": [[25, 14, 0], [26, 14, 0]]}]
     out = compact_3d(glb(doc, data), footprints, [0, 0, 30, 20])
     pieces, matrices, placements = read_back(out)
-    assert len(pieces) == 2  # the square once, though placed three times; the board
+    assert len(pieces) == 2  # the square once, though placed four times; the board
     by_part = {part: (piece, where, flags) for piece, where, part, flags in placements}
-    assert set(by_part) == {1, 2, 3, 0}  # R1, R2, C1 (found where it sits) and the board
-    assert by_part[0][2] == 1 and all(by_part[p][2] == 0 for p in (1, 2, 3))
+    assert set(by_part) == {1, 2, 3, 4, 0}  # R1, R2, C1 (found where it sits), J3 and the board
+    assert by_part[0][2] == 1 and all(by_part[p][2] == 0 for p in (1, 2, 3, 4))
     # in mm: R2's square from (20, 5) to (21, 6) in x and z, at the board's top (1.6 mm)
     pos, faces, _ = pieces[by_part[2][0]]
     m = matrices[by_part[2][1]]

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from boardatlas import viewer
+from boardatlas.compare import compare, is_empty
 
 BOARD = """(kicad_pcb
 \t(footprint "R:R_0603"
@@ -114,10 +115,10 @@ def test_off(library, monkeypatch):
 
 def test_stand_ins_only_for_placed_parts(tmp_path, monkeypatch):
     monkeypatch.setattr(viewer, "model_dirs", lambda: [])
-    pad = '(pad "1" smd rect (at {x} 0) (size 0.8 0.9) (layers "F.Cu"))'
+    pad = '(pad "{n}" smd rect (at {x} 0) (size 0.8 0.9) (layers "F.Cu"))'
     board = "(kicad_pcb\n" + "".join(
         f'\t(footprint "Lib:{name}" (layer "F.Cu") (at 10 20 90) {attr}\n'
-        f'\t\t(property "Reference" "{ref}")\n\t\t{pad.format(x=-0.8)} {pad.format(x=0.8)}\n\t)\n'
+        f'\t\t(property "Reference" "{ref}")\n\t\t{pad.format(n=1, x=-0.8)} {pad.format(n=2, x=0.8)}\n\t)\n'
         for ref, name, attr in [("R1", "R_0603_1608Metric", "(attr smd)"),
                                 ("V1", "StitchingVia", "(attr through_hole board_only exclude_from_pos_files exclude_from_bom)"),
                                 ("TP1", "TestPoint", "(attr exclude_from_pos_files dnp)")]) + ")\n"
@@ -129,6 +130,79 @@ def test_stand_ins_only_for_placed_parts(tmp_path, monkeypatch):
     ref, x, y, length, width, height, angle, side, colour = standins[0]
     assert (x, y, angle, side) == (10, 20, 90, "F") and length > width and colour.startswith("#")
     assert out.read_text(encoding="utf-8").count("(model ") == 1
+
+
+def test_no_stand_ins_on_holes_and_single_pads():
+    pad = '(pad "{n}" {kind} circle (at {x} 0) (size 6 6) (layers "*.Cu"))'
+
+    def body(ref, *pads):
+        text = f'(footprint "Lib:Part" (layer "F.Cu") (at 0 0) (property "Reference" "{ref}") {" ".join(pads)})'
+        return viewer.body_spec(viewer.parse_sexpr(text))
+    ring = [pad.format(n="1", kind="thru_hole", x=x) for x in (0, 3, 6)]
+    assert body("", pad.format(n="", kind="thru_hole", x=0)) is None  # a plated hole without a number
+    assert body("", pad.format(n="3", kind="smd", x=0)) is None  # a loose pad
+    assert body("H1", *ring) is None  # a mounting hole with its ring of vias
+    assert body("U1", pad.format(n="1", kind="smd", x=0), pad.format(n="2", kind="np_thru_hole", x=5)) is None
+    assert body("H1", pad.format(n="1", kind="thru_hole", x=0), pad.format(n="2", kind="thru_hole", x=9))["lx"] > 9
+
+
+def test_stand_ins_from_altium_outlines():
+    """Without a fabrication outline the body is the one on Altium's mechanical layer 13 (its small
+    circle marks pin 1), not the box around the pads beside it."""
+    def outline(*corners):
+        return "".join(f'(fp_line (start {a} {b}) (end {c} {d}) (layer "User.13"))' for a, b, c, d in corners)
+    lines = outline((-7, -2.6, 7, -2.6), (7, -2.6, 7, 5.6), (7, 5.6, -7, 5.6), (-7, 5.6, -7, -2.6))
+    text = ('(footprint "Lib:HEADER" (layer "F.Cu") (at 50 50) (property "Reference" "J4")'
+            '(pad "1" smd rect (at 4 -6.85) (size 1 1.5) (layers "F.Cu")) (pad "2" smd rect (at -4 -6.85) (size 1 1.5) (layers "F.Cu"))'
+            f'(fp_circle (center 4 -8.25) (end 4 -8.35) (layer "User.13")) {lines})')
+    spec = viewer.body_spec(viewer.parse_sexpr(text))
+    assert (spec["lx"], round(spec["ly"], 3), spec["cx"], round(spec["cy"], 3)) == (14, 8.2, 0, 1.5)
+    own = text.replace("User.13", "F.Fab").replace("5.6", "3.6")[:-1] + lines + ")"  # a fabrication outline wins
+    assert round(viewer.body_spec(viewer.parse_sexpr(own))["ly"], 3) == 6.2
+    # the housing, and latches in front of it drawn on to it: the body is the housing
+    split = outline((-7, -2.6, 7, -2.6), (7, 2.6, 7, -2.6), (-7, 2.6, 7, 2.6), (-7, 2.6, -7, -2.6),
+                    (7, 5.6, 7, 2.6), (-7, 5.6, 7, 5.6), (-7, 5.6, -7, 2.6))
+    spec = viewer.body_spec(viewer.parse_sexpr(text.replace(lines, split)))
+    assert (spec["lx"], round(spec["ly"], 3), spec["cy"]) == (14, 5.2, 0)
+    # a bar across the body (a diode's cathode) does not cut it
+    bar = viewer.body_spec(viewer.parse_sexpr(text.replace(lines, lines + outline((-7, 4, 7, 4)))))
+    assert (bar["lx"], round(bar["ly"], 3)) == (14, 8.2)
+
+
+def test_a_part_whose_pads_lie_loose(tmp_path, monkeypatch):
+    """An exploded component: its pads are footprints of their own, found by number and net."""
+    monkeypatch.setattr(viewer, "model_dirs", lambda: [])
+
+    def fp(ref, x, y, pads, turn=0):
+        return (f'\t(footprint "" (layer "F.Cu") (at {x} {y} {turn})\n\t\t(property "Reference" "{ref}")\n' + "".join(
+            f'\t\t(pad "{n}" smd rect (at {px} 0 {turn}) (size 0.8 1.2) (layers "F.Cu"){f" (net {chr(34)}{net}{chr(34)})" if net else ""})\n'
+            for n, px, net in pads) + "\t)\n")
+    loose = [("3", 12.5, "GND"), ("1", 10, "RX"), ("2", 11.25, "TX")]
+    board = "(kicad_pcb\n" + fp("U1", 30, 20, [("1", 0, "RX"), ("2", 2, "TX"), ("3", 4, "GND")]) \
+        + "".join(fp("", x, 20, [(n, 0, net)], 90) for n, x, net in loose) \
+        + fp("", 14.5, 22, [("4", 0, "")]) + fp("", 40, 40, [("4", 0, "")]) + fp("", 40, 45, [("1", 0, "GND")]) + ")\n"
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text(board, encoding="utf-8")
+    nets = {"/RX": [("U1", "1"), ("J3", "1")], "/TX": [("U1", "2"), ("J3", "2")], "GND": [("U1", "3"), ("J3", "3"), ("J9", "1")]}
+    parts = {"U1": {"footprint": ""}, "J3": {"footprint": "Lib:DEBUG"}, "J9": {"footprint": ""}}
+    before = viewer.load_board(pcb)
+    on = [before["nets"].index(n) for n in ("RX", "TX", "GND")]
+    found = viewer.loose_parts(before, nets, on, parts)
+    assert found == {"J3": ("Lib:DEBUG", [2, 3, 1, 4])}  # its mounting pad too; not J9: one pin is not enough
+    after = viewer.load_board(pcb, found)
+    j3 = next(f for f in after["footprints"] if f["ref"] == "J3")
+    assert (j3["x"], j3["y"], j3["rot"]) == (10, 20, 90)  # where its pad 1 is
+    assert {p[1]: (p[3], p[4]) for p in j3["pads"]} == {"1": (10, 20), "2": (11.25, 20), "3": (12.5, 20), "4": (14.5, 22)}
+    assert after["pad_net"][("J3", "2")] == "TX" and len(after["footprints"]) == len(before["footprints"]) - 3
+    standins: list = []
+    out, _ = viewer.populated_board(pcb, tmp_path, standins, found)
+    assert [s[0] for s in standins] == ["U1", "J3"]
+    _, x, y, lx, ly, *_ = standins[1]
+    assert abs(x - 12.25) < 0.4 and abs(y - 21) < 0.3 and min(lx, ly) > 2  # over all its pads
+    assert out.read_text(encoding="utf-8").count("(model ") == 2
+    # a page made before they were put back together shows the same pads
+    page = lambda b: {"parts": parts, "schematic": {"nets": [], "sheets": []}, "netMap": {"schToBoard": [], "boardToSch": {}}, "board": b}
+    assert is_empty(compare(page(before), page(after))) and is_empty(compare(page(after), page(before)))
 
 
 def test_the_projects_own_models_stay_found_in_the_copy(tmp_path, monkeypatch):

@@ -419,7 +419,78 @@ def arc_length(p1: tuple, pm: tuple, p2: tuple) -> float:
     return math.hypot(ax - ux, ay - uy) * (to_end if to_mid <= to_end else math.tau - to_end)
 
 
-def load_board(pcb: Path) -> dict:
+Loose = dict[str, tuple[str, list[int]]]  # a part's reference: its footprint name, its pads' footprints
+
+
+def loose_parts(board: dict, nets: dict[str, list], sch_to_board: list[int], parts: dict) -> Loose:
+    """The schematic's parts that are missing on the board while their pads are there, each a
+    footprint of its own without a reference (Altium leaves them so when a component is exploded
+    into its primitives). A part gets its pads back only if each of its connected pins, on two
+    nets or more, finds exactly one with its number on its net, all of them close together;
+    numbered pads next to them that are on no net are its mounting pads."""
+    fps, there = board["footprints"], {f["ref"] for f in board["footprints"]}
+    loose = {i: f["pads"][0] for i, f in enumerate(fps) if f["ref"] == "?" and len(f["pads"]) == 1 and f["pads"][0][1]}
+    if not loose:
+        return {}
+    by_pin = defaultdict(list)
+    for i, p in loose.items():
+        by_pin[(p[1], p[0])].append(i)
+    by_name = {n.rsplit("/", 1)[-1]: i for i, n in enumerate(board["nets"])}
+    pins: dict[str, dict[str, int]] = defaultdict(dict)
+    for (name, nodes), on in zip(nets.items(), sch_to_board):
+        for ref, pin in nodes:
+            if ref in parts and ref not in there:
+                pins[ref][pin] = on if on >= 0 else by_name.get(name.rsplit("/", 1)[-1], -1)
+    out: Loose = {}
+    for ref, of in pins.items():
+        found = {pin: by_pin[(pin, net)] for pin, net in of.items() if net >= 0 or by_pin[(pin, net)]}
+        if any(len(c) != 1 for c in found.values()) or len({n for n in of.values() if n >= 0}) < 2:
+            continue
+        mine = [c[0] for c in found.values()]
+        at = [(loose[i][3], loose[i][4]) for i in mine]
+        if len({fps[i]["side"] for i in mine}) > 1 or any(
+                min(math.dist(a, b) for j, b in enumerate(at) if j != i) > 10 for i, a in enumerate(at)):
+            continue
+        x1, y1, x2, y2 = min(x for x, _ in at), min(y for _, y in at), max(x for x, _ in at), max(y for _, y in at)
+        near = max(3.0, (x2 - x1) / 2, (y2 - y1) / 2)
+        mine += [i for i, p in loose.items() if p[0] < 0 and p[1] not in of and fps[i]["side"] == fps[mine[0]]["side"]
+                 and x1 - near <= p[3] <= x2 + near and y1 - near <= p[4] <= y2 + near]
+        for i in mine:
+            del loose[i]
+        by_pin.clear()
+        for i, p in loose.items():
+            by_pin[(p[1], p[0])].append(i)
+        out[ref] = (parts[ref].get("footprint", ""), mine)
+    return out
+
+
+def join_loose(fps: list[list], loose: Loose | None) -> list[list | None]:
+    """The board's footprints with each of these parts as one footprint, in the place of its pad
+    with the first number; None in the place of its other pads."""
+    out: list[list | None] = list(fps)
+    for ref, (name, members) in (loose or {}).items():
+        def number(i: int) -> tuple:
+            n = str(child(fps[i], "pad")[1])
+            return (not n.isdigit(), int(n) if n.isdigit() else 0, n)
+        first = min(members, key=number)
+        at = child(fps[first], "at")
+        X, Y, turn = float(at[1]), float(at[2]), math.radians(float(at[3]) if len(at) > 3 else 0.0)
+        c, s = math.cos(turn), math.sin(turn)
+        whole = ["footprint", name, ["layer", child(fps[first], "layer")[1]], at, ["property", "Reference", ref]]
+        for i in members:
+            fp, pad = fps[i], child(fps[i], "pad")
+            fa, pa = child(fp, "at"), child(pad, "at")
+            r = math.radians(float(fa[3]) if len(fa) > 3 else 0.0)
+            px, py = float(pa[1]), float(pa[2])
+            dx, dy = float(fa[1]) + px * math.cos(r) + py * math.sin(r) - X, float(fa[2]) - px * math.sin(r) + py * math.cos(r) - Y
+            place = ["at", str(dx * c - dy * s), str(dx * s + dy * c), *pa[3:4]]  # into the first pad's footprint
+            whole.append([place if x is pa else x for x in pad])
+            out[i] = None
+        out[first] = whole
+    return out
+
+
+def load_board(pcb: Path, loose: Loose | None = None) -> dict:
     """Footprints with pads, front/back tracks, vias and zone outlines, in board mm."""
     b = parse_sexpr(pcb.read_text(encoding="utf-8"))
     numbers = {n[1]: n[2] for n in children(b, "net") if len(n) > 2 and isinstance(n[2], str)}
@@ -431,7 +502,10 @@ def load_board(pcb: Path) -> dict:
         return nets.setdefault(name, len(nets))
 
     footprints, pad_net = [], {}
-    for fp in children(b, "footprint"):
+    in_file = list(children(b, "footprint"))
+    for fp in join_loose(in_file, loose):
+        if fp is None:
+            continue
         ref = prop(fp, "Reference") or "?"
         side = "B" if child(fp, "layer")[1].startswith("B.") else "F"
         at = child(fp, "at")
@@ -470,6 +544,9 @@ def load_board(pcb: Path) -> dict:
         xs, ys = [q[0] for q in pts], [q[1] for q in pts]
         footprints.append({"ref": ref, "side": side, "x": r3(X), "y": r3(Y), "rot": round(math.degrees(A), 1),
                            "box": [r3(min(xs)), r3(min(ys)), r3(max(xs)), r3(max(ys))], "pads": pads})
+        if loose and ref in loose:  # where its pads are placed, each on its own (see compare)
+            places = [child(in_file[i], "at") for i in loose[ref][1]]
+            footprints[-1]["loose"] = [[r3(float(a[1])), r3(float(a[2])), round(float(a[3]) if len(a) > 3 else 0.0, 1)] for a in places]
 
     tracks = []
     for s in children(b, "segment"):
@@ -694,6 +771,27 @@ def _family(ref: str, name: str) -> str:
             "J": "J", "CON": "J", "P": "J"}.get(p, "IC")
 
 
+# Altium's mechanical layers 13 and 14 hold the parts' bodies, 15 and 16 their courtyards (front,
+# back); KiCad's import keeps them as user layers when the board does not say what they are
+OUTLINES = {"Fab": ("F.Fab", "B.Fab"), "CrtYd": ("F.CrtYd", "B.CrtYd"), "body": ("User.13", "User.14"), "court": ("User.15", "User.16")}
+
+
+def _main_rectangle(lines: set, box: tuple) -> tuple | None:
+    """The largest rectangle in an outline that has each side as a line of its own, if it is most
+    of the outline: a connector's housing, without the latches or leads drawn on to it."""
+    across: dict[tuple, list] = defaultdict(list)  # horizontal lines by where they begin and end
+    for (x1, y1), (x2, y2) in lines:
+        if y1 == y2 and x1 != x2:
+            across[(x1, x2)].append(y1)
+    found = [(x1, a, x2, b) for (x1, x2), ys in across.items() for a in ys for b in ys
+             if a < b and ((x1, a), (x1, b)) in lines and ((x2, a), (x2, b)) in lines]
+
+    def area(r: tuple) -> float:
+        return (r[2] - r[0]) * (r[3] - r[1])
+    best = max(found, key=area, default=None)
+    return best if best and area(best) > area(box) / 2 else None
+
+
 def _local_extents(fp: list) -> tuple[list, dict]:
     """Pad centres and the pad, fabrication-outline and courtyard boxes in the footprint's own
     (unrotated) frame."""
@@ -708,12 +806,22 @@ def _local_extents(fp: list) -> tuple[list, dict]:
             w, h = h, w
         centres.append((x, y))
         pts += [(x - w / 2, y - h / 2), (x + w / 2, y + h / 2)]
-    groups = {"pads": pts, "Fab": [], "CrtYd": []}
+    groups = {"pads": pts, **{k: [] for k in OUTLINES}}
+    lines: dict[str, set] = defaultdict(set)
     for g in fp[1:]:
         if isinstance(g, list) and g and g[0] in ("fp_line", "fp_rect", "fp_poly", "fp_arc", "fp_circle") \
                 and child(g, "layer") is not None:
-            kind = child(g, "layer")[1].split(".")[-1]
-            if kind in groups:
+            kind = next((k for k, names in OUTLINES.items() if child(g, "layer")[1] in names), None)
+            if kind and g[0] == "fp_circle":
+                (x, y), r = xy(child(g, "center")), math.dist(xy(child(g, "center")), xy(child(g, "end")))
+                if r > 0.5:  # a round part; a smaller one marks pin 1
+                    groups[kind] += [(x - r, y - r), (x + r, y + r)]
+            elif kind:
+                if g[0] in ("fp_line", "fp_rect"):
+                    (x1, y1), (x2, y2) = ((round(x, 2), round(y, 2)) for x, y in (xy(child(g, "start")), xy(child(g, "end"))))
+                    ends = [((x1, y1), (x2, y2))] if g[0] == "fp_line" else \
+                        [((x1, y1), (x2, y1)), ((x1, y2), (x2, y2)), ((x1, y1), (x1, y2)), ((x2, y1), (x2, y2))]
+                    lines[kind] |= {tuple(sorted(e)) for e in ends}
                 for k in ("start", "mid", "end"):
                     if child(g, k):
                         groups[kind].append(xy(child(g, k)))
@@ -725,6 +833,13 @@ def _local_extents(fp: list) -> tuple[list, dict]:
             xs, ys = [a[0] for a in q], [a[1] for a in q]
             if max(xs) - min(xs) > 0.1 and max(ys) - min(ys) > 0.1:
                 boxes[k] = (min(xs), min(ys), max(xs), max(ys))
+    for k in ("Fab", "body"):
+        if k in boxes:
+            boxes[k] = _main_rectangle(lines[k], boxes[k]) or boxes[k]
+    for k, altium in (("Fab", "body"), ("CrtYd", "court")):
+        box = boxes.pop(altium, None)
+        if box and k not in boxes:
+            boxes[k] = box
     return centres, boxes
 
 
@@ -733,6 +848,8 @@ def body_spec(fp: list) -> dict | None:
     name, ref = fp[1].split(":")[-1], prop(fp, "Reference") or ""
     if NO_BODY.match(ref) or NO_BODY_NAMES.search(name):
         return None
+    if len({p[1] for p in children(fp, "pad") if p[1] and p[2] != "np_thru_hole"}) < 2:
+        return None  # a hole (its ring of vias included), a single pad, a shield: no body to stand in for
     family = _family(ref, name)
     centres, boxes = _local_extents(fp)
     if not centres or "pads" not in boxes:
@@ -939,11 +1056,11 @@ def model_found(path: str, pcb: Path, libs: list[Path], exact: bool = False) -> 
     return False
 
 
-def populated_board(pcb: Path, tmp: Path, standins: list | None = None) -> tuple[Path, int]:
+def populated_board(pcb: Path, tmp: Path, standins: list | None = None, loose: Loose | None = None) -> tuple[Path, int]:
     """A copy of the board in which every part without a 3D model (none named, or none KiCad can
     find, as when its model library is not installed) gets a stand-in model. Each stand-in is also
     listed in standins, for the 3D view: [ref, x, y (board mm, its centre), length, width, height,
-    angle (degrees, KiCad's), side, colour]."""
+    angle (degrees, KiCad's), side, colour]. The parts of `loose` get theirs over their pads."""
     text = pcb.read_text(encoding="utf-8")
     tree = parse_sexpr(text)
     # each stand-in goes right after its footprint's name: KiCad reads a footprint's items in any
@@ -967,7 +1084,9 @@ def populated_board(pcb: Path, tmp: Path, standins: list | None = None) -> tuple
         if not model_found(path, pcb, libs, exact=True) and model_found(path[:-4] + ".step", pcb, libs, exact=True):
             text = text.replace(f'(model "{path}"', f'(model "{path[:-4]}.step"')
     heads = list(re.finditer(r'\(footprint ("(?:\\.|[^"\\])*")', text))
-    for head, fp in zip(heads, fps):
+    for head, fp in zip(heads, join_loose(fps, loose)):
+        if fp is None:
+            continue
         end = head.end()
         shown = [m for m in children(fp, "model") if len(m) > 1 and not any(isinstance(x, list) and x[:2] == ["hide", "yes"] for x in m)]
         if any(model_found(str(m[1]), pcb, libs) for m in shown):
@@ -1014,7 +1133,7 @@ def board_render(cli: KiCadCli, pcb: Path, side: str, size: int, tmp: Path) -> b
 
 def board_glb(cli: KiCadCli, pcb: Path, tmp: Path) -> bytes | None:
     """The board in 3D for the viewer: KiCad's glTF export of the board body and the parts' 3D
-    models (STEP; stand-ins are drawn by the viewer). None if KiCad could not make it."""
+    models (STEP, and with KiCad 10 the stand-ins; else the viewer draws those). None if KiCad could not make it."""
     out = tmp / "board.glb"
     try:
         cli("pcb", "export", "glb", "--subst-models", "-f", "-o", str(out), str(pcb), quiet=True)
@@ -1165,7 +1284,11 @@ def compact_3d(glb: bytes, footprints: list[dict], bbox: list[float]) -> bytes:
             n = nodes[ni]
             fp = refs.get(n.get("name", ""))
             if fp is None and "translation" in n:
-                fp = at_xy.get((round(n["translation"][0] * 1000, 2), round(n["translation"][2] * 1000, 2)))
+                x, y = n["translation"][0] * 1000, n["translation"][2] * 1000
+                fp = at_xy.get((round(x, 2), round(y, 2)))
+                if fp is None:  # the stand-in of a part whose pads lie loose: over them, without a name
+                    fp = next((i for i, f in enumerate(footprints) if f.get("loose") and
+                               f["box"][0] <= x <= f["box"][2] and f["box"][1] <= y <= f["box"][3]), None)
             board = fp is None and extent(ni, base) > board_area * 0.4
             place(ni, base, 0 if fp is None else fp + 1, 1 if board else 0)
 
@@ -1311,13 +1434,21 @@ def main() -> None:
             log(f"{sum(checks['counts']['drc'].values())} DRC and {sum(checks['counts']['erc'].values())} ERC findings")
 
         log("reading the board")
+
+        def matched(board: dict) -> list[int]:  # per schematic net the board's net, -1: none
+            index = {n: i for i, n in enumerate(board["nets"])}
+            counts = (Counter(board["pad_net"][n] for n in nodes if n in board["pad_net"]) for nodes in nets.values())
+            return [index[c.most_common(1)[0][0]] if c else -1 for c in counts]
+
         board = load_board(pcb)
-        bnet_index = {n: i for i, n in enumerate(board["nets"])}
-        sch_to_board, board_to_sch = [], defaultdict(list)
-        for i, (name, nodes) in enumerate(nets.items()):
-            c = Counter(board["pad_net"][n] for n in nodes if n in board["pad_net"])
-            bn = bnet_index[c.most_common(1)[0][0]] if c else -1
-            sch_to_board.append(bn)
+        sch_to_board = matched(board)
+        loose = loose_parts(board, nets, sch_to_board, parts)
+        if loose:
+            log(f"put back together from pads lying loose on the board: {', '.join(sorted(loose))}")
+            board = load_board(pcb, loose)
+            sch_to_board = matched(board)
+        board_to_sch = defaultdict(list)
+        for i, bn in enumerate(sch_to_board):
             if bn >= 0:
                 board_to_sch[bn].append(i)
         log(f"{len(board['footprints'])} footprints, {len(board['tracks'])} front/back track pieces, "
@@ -1358,7 +1489,7 @@ def main() -> None:
             if not args.no_model_download:
                 fetch_models(pcb, cli("version", quiet=True))
             if not args.no_standins:
-                shown, added = populated_board(pcb, tmp, standins)
+                shown, added = populated_board(pcb, tmp, standins, loose)
                 log(f"stand-in 3D bodies for {added} parts without a model")
         if not args.no_render:
             log("ray-tracing the board (front and back)")

@@ -335,17 +335,25 @@ def compare(old: dict, new: dict) -> dict:
         if what:
             moved.append([f["ref"], ", ".join(what)])
 
-    # footprints without a reference of their own: the same places, in any order, or not
-    def spots(data: dict) -> Counter:
-        return Counter((f["side"], round(f["x"], 2), round(f["y"], 2), round(f["rot"] % 360, 1))
-                       for f in data["board"]["footprints"] if f["ref"] in unnamed)
-    so, sn = spots(old), spots(new)
+    # footprints without a reference of their own: the same places, in any order, or not (a part
+    # put back together from loose pads counts as those pads where the other page has them loose)
+    refs_o, refs_n = {f["ref"] for f in old["board"]["footprints"]}, {f["ref"] for f in new["board"]["footprints"]}
+
+    def spots(data: dict, other: set) -> Counter:
+        fps = data["board"]["footprints"]
+        places = [(f["side"], f["x"], f["y"], f["rot"]) for f in fps if f["ref"] in unnamed]
+        places += [(f["side"], *p) for f in fps if f["ref"] not in other for p in f.get("loose", [])]
+        return Counter((side, round(x, 2), round(y, 2), round(rot % 360, 1)) for side, x, y, rot in places)
+    so, sn = spots(old, refs_n), spots(new, refs_o)
     if so != sn:
         moved.append(["(no reference)", f"{max(sum((sn - so).values()), sum((so - sn).values()))} placed differently"])
 
     # connections: each new net against the old net most of its pads were on; the pads of parts
-    # added or removed, or without a reference of their own, are left out (the parts are listed)
-    kept = po.keys() & pn.keys()
+    # added or removed, or without a reference of their own, are left out (the parts are listed),
+    # and so are those of a part that only one of the pages has put back together
+    joined_up = {f["ref"] for data, other in ((old, refs_n), (new, refs_o)) for f in data["board"]["footprints"]
+                 if f.get("loose") and f["ref"] not in other}
+    kept = (po.keys() & pn.keys()) - joined_up
     old_pad, new_pad = _pads(old, kept), _pads(new, kept)
     old_sets: dict[str, set] = {}
     for p, n in old_pad.items():

@@ -47,6 +47,7 @@ export interface Footprint {
   rot: number;
   box: Box;
   pads: Pad[];
+  loose?: [number, number, number][]; // put back together from pads lying loose on the board: where each is (x, y, angle)
 }
 export type Track = [number, Side, number, number, number, number, number]; // net, side, x1, y1, x2, y2, width
 export type Via = [number, number, number, number]; // net, x, y, diameter

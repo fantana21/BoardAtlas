@@ -1,10 +1,11 @@
-import { ArrowDownToLine, ArrowLeftRight, ArrowUpToLine, CircuitBoard, Combine, FlipHorizontal2, Layers, Link2, Maximize, MousePointerClick, RotateCw, SunDim, Tag } from "lucide-react";
+import { ArrowDownToLine, ArrowLeftRight, ArrowUpToLine, Box as BoxIcon, CircuitBoard, Combine, FlipHorizontal2, Layers, Link2, Maximize, MousePointerClick, RotateCw, SunDim, Tag } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { boxUnion, CAD_LAYERS, grow, renderedPicture, segDist, selectBoardNet, selectParts, stackedSvgUrl, type Box, type Footprint, type Marker, type Model, type Pad, type Picture, type Selection, type Side } from "./data";
+import { boxUnion, CAD_LAYERS, grow, renderedPicture, selectBoardNet, selectParts, stackedSvgUrl, type Box, type Footprint, type Marker, type Model, type Picture, type Selection, type Side } from "./data";
 import { Board3D, has3D, type Board3DHandle } from "./Board3D";
+import { hitBoard, netHighlight, sideIndex } from "./boardIndex";
 import { BACK_OPACITY, LAYER_COLOURS, throughSvgUrl } from "./boardLayers";
 import { boardDiff, DiffFrames, type DiffLook, type DiffModel } from "./diff";
-import { boxesOverlap, circlesPath, framesPath, GridIndex, inBox, padsPath, polygonsPath, segmentsPath } from "./geom";
+import { boxesOverlap, circlesPath, framesPath, padsPath } from "./geom";
 import { PanZoom, uprightTransform, type Focus, type PanZoomHandle } from "./PanZoom";
 import { usePref } from "./prefs";
 import { CheckRow, Dropdown, HIDE_FIRST, HIDE_SOON, IconButton, PaneHeader, Segmented, VectorToggle } from "./ui";
@@ -81,6 +82,9 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
   const [lock, setLock] = usePref<boolean>("boardLock", false);
   // dim: darken the board under the highlight, so only what is selected stands out
   const [dim, setDim] = usePref<boolean>("boardDim", false);
+  // generated: in 3D, the simple bodies BoardAtlas makes for parts without a 3D model
+  const [generated, setGenerated] = usePref<boolean>("boardGenerated", true);
+  const standins = model.data.board.standins?.length ?? 0;
   // the CAD look's layers that are shown (comma-separated keys, see CAD_LAYERS)
   const [cadLayers, setCadLayers] = usePref<string>("boardLayers", CAD_LAYERS.filter((l) => l.on).map((l) => l.key).join(","));
   const shownLayers = cadLayers.split(",");
@@ -171,13 +175,13 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
             ))}
           </Dropdown>
         )}
-        {!in3d && <Dropdown icon={<MousePointerClick size={14} />} label="Select" labelClassName={HIDE_FIRST} title="What a click on the board selects">
+        <Dropdown icon={<MousePointerClick size={14} />} label="Select" labelClassName={HIDE_FIRST} title="What a click on the board selects">
           {PICKS.map((p) => (
             <CheckRow key={p.key} checked={picks.includes(p.key)} onChange={(on) => setPickKey(p.key, on)}>
               <span title={p.title}>{p.label}</span>
             </CheckRow>
           ))}
-        </Dropdown>}
+        </Dropdown>
         {mode === "FB" && look === "cad" && !diff && (
           <IconButton title="Combine front and back in one view: the back drawn faint under the front, as seen through the board"
                       active={combine} onClick={() => setCombine(!combine)}>
@@ -210,6 +214,13 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
               <ArrowUpToLine size={14} />
               <span className={`text-[11px] font-medium ${HIDE_SOON}`}>Below</span>
             </IconButton>
+            {standins > 0 && (
+              <IconButton title={`${generated ? "Hide" : "Show"} the generated bodies: simple shapes for the ${standins} part${standins > 1 ? "s" : ""} without a 3D model`}
+                          active={generated} onClick={() => setGenerated(!generated)}>
+                <BoxIcon size={14} />
+                <span className={`text-[11px] font-medium ${HIDE_SOON}`}>Generated</span>
+              </IconButton>
+            )}
           </>
         )}
         <IconButton title="Reference labels on the board" active={labels} onClick={() => onLabels(!labels)}>
@@ -236,7 +247,7 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
         </IconButton>
       </PaneHeader>
       <div ref={wrap} className={`flex min-h-0 flex-1 gap-px bg-zinc-300 dark:bg-zinc-800 ${row ? "flex-row" : "flex-col"}`}>
-        {in3d && <Board3D model={model} selection={selection} onSelect={onSelect} handle={view3d} dim={dim} labels={labels} />}
+        {in3d && <Board3D model={model} selection={selection} onSelect={onSelect} handle={view3d} dim={dim} labels={labels} generated={generated} pick={pick} autoZoom={autoZoom} />}
         {!in3d && sides.map((s) => (
           <BoardSide key={through ? "combined" : s} side={s} model={model} selection={selection} onSelect={onSelect} labels={labels} marker={marker}
                      autoZoom={autoZoom} rotation={rotation} flip={mirrored} vector={vector} look={look} handle={handles[s]}
@@ -249,75 +260,6 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
 }
 
 const other = (s: Side): Side => (s === "F" ? "B" : "F");
-
-function inPolygon(x: number, y: number, pts: number[]): boolean {
-  let inside = false;
-  for (let i = 0, j = pts.length - 2; i < pts.length; j = i, i += 2) {
-    const xi = pts[i], yi = pts[i + 1], xj = pts[j], yj = pts[j + 1];
-    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
-}
-
-function polyBox(pts: number[]): Box {
-  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
-  for (let i = 0; i < pts.length; i += 2) {
-    x1 = Math.min(x1, pts[i]); x2 = Math.max(x2, pts[i]);
-    y1 = Math.min(y1, pts[i + 1]); y2 = Math.max(y2, pts[i + 1]);
-  }
-  return [x1, y1, x2, y2];
-}
-
-/** Everything one board side needs for hit tests, built once (none without a side). */
-function useSideIndex(model: Model, side: Side | null) {
-  return useMemo(() => {
-    if (!side) return null;
-    const b = model.data.board;
-    const fps = b.footprints.filter((f) => f.side === side);
-    const tracks = b.tracks.filter((t) => t[1] === side && t[0] >= 0);
-    const vias = b.vias.filter((v) => v[0] >= 0);
-    const zones = b.zones.filter((z) => z[1] === side && z[0] >= 0).map((z) => ({ net: z[0], pts: z[2], box: polyBox(z[2]) }));
-    zones.sort((a, c) => (a.box[2] - a.box[0]) * (a.box[3] - a.box[1]) - (c.box[2] - c.box[0]) * (c.box[3] - c.box[1]));
-    // pads on this side's copper, of any part (through-hole parts have them on both sides)
-    const pads = b.footprints.flatMap((f) => f.pads.filter((p) => p[8].includes(side)).map((p) => ({ p, ref: f.ref })));
-    const fpGrid = new GridIndex(5), trackGrid = new GridIndex(2), viaGrid = new GridIndex(2), padGrid = new GridIndex(2);
-    fps.forEach((f, i) => fpGrid.add(i, f.box));
-    pads.forEach(({ p }, i) => {
-      const r = Math.max(p[5], p[6]) / 2;
-      padGrid.add(i, [p[3] - r, p[4] - r, p[3] + r, p[4] + r]);
-    });
-    tracks.forEach((t, i) => {
-      const r = t[6] / 2;
-      trackGrid.add(i, [Math.min(t[2], t[4]) - r, Math.min(t[3], t[5]) - r, Math.max(t[2], t[4]) + r, Math.max(t[3], t[5]) + r]);
-    });
-    vias.forEach((v, i) => viaGrid.add(i, [v[1] - v[3] / 2, v[2] - v[3] / 2, v[1] + v[3] / 2, v[2] + v[3] / 2]));
-    return { fps, tracks, vias, zones, pads, fpGrid, trackGrid, viaGrid, padGrid };
-  }, [model, side]);
-}
-type SideIndex = NonNullable<ReturnType<typeof useSideIndex>>;
-
-/** A net's tracks, vias, pads and pours on one side, as a few combined paths, and their boxes. */
-function netHighlight(ix: SideIndex, side: Side, nets: Set<number>, footprints: Footprint[], withVias: boolean) {
-  const byWidth = new Map<number, [number, number, number, number][]>();
-  for (const t of ix.tracks) {
-    if (!nets.has(t[0])) continue;
-    const list = byWidth.get(t[6]) ?? [];
-    list.push([t[2], t[3], t[4], t[5]]);
-    byWidth.set(t[6], list);
-  }
-  const pads: Pad[] = [];
-  for (const f of footprints) for (const p of f.pads) if (nets.has(p[0]) && p[8].includes(side)) pads.push(p);
-  return {
-    tracks: [...byWidth].map(([w, segs]) => [w, segmentsPath(segs)] as const),
-    vias: withVias ? circlesPath(ix.vias.filter((v) => nets.has(v[0])).map((v) => [v[1], v[2], v[3] / 2])) : "",
-    pads: padsPath(pads),
-    zones: polygonsPath(ix.zones.filter((z) => nets.has(z.net)).map((z) => z.pts)),
-    boxes: [
-      ...ix.tracks.filter((t) => nets.has(t[0])).map((t): Box => [Math.min(t[2], t[4]), Math.min(t[3], t[5]), Math.max(t[2], t[4]), Math.max(t[3], t[5])]),
-      ...pads.map((p): Box => [p[3], p[4], p[3], p[4]]),
-    ],
-  };
-}
 
 function NetHighlight({ paths }: { paths: ReturnType<typeof netHighlight> }) {
   return (
@@ -343,48 +285,6 @@ function PartHighlight({ fps, pads, dashed }: { fps: Footprint[]; pads: string; 
       ))}
     </g>
   );
-}
-
-// what is under a board point on one side: a pad (the smallest one the point is on, within
-// margin), the nearest track or via (within tol), the smallest part outline, a pour
-function hitPad(ix: SideIndex, x: number, y: number, margin: number) {
-  let best: { ref: string; net: number } | null = null, area = Infinity;
-  for (const i of ix.padGrid.near(x, y, margin)) {
-    const { p, ref } = ix.pads[i];
-    const [, , shape, px, py, w, h, a] = p, dx = x - px, dy = y - py;
-    let on: boolean;
-    if (shape === "circle") on = Math.hypot(dx, dy) <= w / 2 + margin;
-    else {
-      const r = (-a * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r); // into the pad's frame (as padsPath draws it)
-      on = Math.abs(dx * c + dy * s) <= w / 2 + margin && Math.abs(-dx * s + dy * c) <= h / 2 + margin;
-    }
-    if (on && w * h < area) [area, best] = [w * h, { ref, net: p[0] }];
-  }
-  return best;
-}
-function hitPart(ix: SideIndex, x: number, y: number) {
-  let ref: string | undefined, area = Infinity;
-  for (const i of ix.fpGrid.near(x, y, 0)) {
-    const f = ix.fps[i], [x1, y1, x2, y2] = f.box;
-    if (inBox(f.box, x, y) && (x2 - x1) * (y2 - y1) < area) [area, ref] = [(x2 - x1) * (y2 - y1), f.ref];
-  }
-  return ref === undefined ? null : { ref, area };
-}
-function hitWire(ix: SideIndex, x: number, y: number, tol: number) {
-  let net: number | undefined, bestD = tol;
-  for (const i of ix.trackGrid.near(x, y, tol)) {
-    const t = ix.tracks[i], d = segDist(x, y, t[2], t[3], t[4], t[5]) - t[6] / 2;
-    if (d < bestD) [bestD, net] = [d, t[0]];
-  }
-  for (const i of ix.viaGrid.near(x, y, tol)) {
-    const v = ix.vias[i], d = Math.hypot(x - v[1], y - v[2]) - v[3] / 2;
-    if (d < bestD) [bestD, net] = [d, v[0]];
-  }
-  return net === undefined ? null : { net, d: bestD };
-}
-function hitPour(ix: SideIndex, x: number, y: number) {
-  for (const z of ix.zones) if (inBox(z.box, x, y) && inPolygon(x, y, z.pts)) return z.net;
-  return undefined;
 }
 
 function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotation, flip, vector, look, handle, locked, onView, dim, cadLayers, through, pick, marker, dark, diff, place }: {
@@ -429,8 +329,8 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
     if (place) setFocus({ box: grow(place.box, 8), seq: place.seq });
   }, [place?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const idx = useSideIndex(model, side)!;
-  const back = useSideIndex(model, through ? other(side) : null); // the side seen through the board
+  const idx = useMemo(() => sideIndex(model, side), [model, side]);
+  const back = useMemo(() => (through ? sideIndex(model, other(side)) : null), [model, side, through]); // the side seen through the board
   // pre-render the board area plus a margin for parts overhanging the edge
   const bitmapBox = useMemo<Box>(() => [b.bbox[0] - 6, b.bbox[1] - 6, b.bbox[2] + 6, b.bbox[3] + 6], [b.bbox]);
   const refs = useMemo(() => new Set(selection?.refs ?? []), [selection]);
@@ -464,31 +364,8 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
     if (u) setFocus({ box: grow(u, 6), seq: marker.seq });
   }, [marker?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // what a click selects, as the selection filter allows: a pad (its net, or its part), a track
-  // or via, a part's outline, a pour. In the combined view both sides count (this one's pads first)
-  const hit = (x: number, y: number, tol: number): { ref?: string; net?: number } | null => {
-    const ixs = back ? [idx, back] : [idx], on = pick.split(",");
-    if (on.includes("pads") || on.includes("parts")) {
-      const pad = ixs.map((ix) => hitPad(ix, x, y, tol * 0.3)).find((h) => h !== null);
-      if (pad && on.includes("pads") && pad.net >= 0) return { net: pad.net };
-      if (pad && on.includes("parts")) return { ref: pad.ref };
-    }
-    if (on.includes("tracks")) {
-      const wires = ixs.map((ix) => hitWire(ix, x, y, tol)).filter((w) => w !== null);
-      if (wires.length) return { net: wires.reduce((a, w) => (w.d < a.d ? w : a)).net };
-    }
-    if (on.includes("parts")) {
-      const parts = ixs.map((ix) => hitPart(ix, x, y)).filter((h) => h !== null);
-      if (parts.length) return { ref: parts.reduce((a, h) => (h.area < a.area ? h : a)).ref };
-    }
-    if (on.includes("pours")) {
-      for (const ix of ixs) {
-        const net = hitPour(ix, x, y);
-        if (net !== undefined) return { net };
-      }
-    }
-    return null;
-  };
+  // what a click selects; in the combined view both sides count
+  const hit = (x: number, y: number, tol: number) => hitBoard(back ? [idx, back] : [idx], pick, x, y, tol);
 
   return (
     <div className="relative min-h-0 min-w-0 flex-1 bg-[#0b0d10]">

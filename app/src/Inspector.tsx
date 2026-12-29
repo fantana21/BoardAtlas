@@ -180,6 +180,7 @@ export function Inspector({ model, selection, onSelect, onGotoSheet, onClose }: 
       <>
         {fp && <span className={tag}>{fp.side === "F" ? "FRONT" : "BACK"}</span>}
         {p.dnp === "yes" && <span className={tag} title="Do not populate">DNP</span>}
+        {fp?.loose && <span className={tag} title="On the board only as loose pads, not as a part: put back together here by their numbers and nets">LOOSE PADS</span>}
       </>
     );
     let list: ReactNode = null;
