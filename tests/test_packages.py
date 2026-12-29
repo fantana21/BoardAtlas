@@ -63,6 +63,32 @@ def test_packages_with_pins(angle):
     assert turn(balls, 17, 17) == ("BGA-256_17.0x17.0mm_Layout16x16_P1.0mm_Ball0.5mm_Pad0.4mm_NSMD", angle)
 
 
+@pytest.mark.parametrize("angle", [0, 90, 180, 270])
+def test_transistors(angle):
+    """SOT and TO packages: known by their pads, with the outline around the body or the leads too."""
+    def turn(pads, w, l, family="IC"):
+        return picked("X", family, turned(pads, angle), (l, w) if angle % 180 else (w, l))
+    three = [("1", -1.1, -0.95, 1, 0.6), ("2", -1.1, 0.95, 1, 0.6), ("3", 1.1, 0, 1, 0.6)]
+    five = [p for p in rows(6, 0.95, 1.2, 1.2, 0.6) if p[0] != "5"]
+    five = [*five[:3], ("4", *five[3][1:]), ("5", *five[4][1:])]
+    assert turn(three, 1.3, 2.9)[0] == "SOT-23" and turn(three, 2.6, 2.9)[0].startswith("SOT-23")
+    assert turn(five, 1.6, 2.9) == ("SOT-23-5", angle)
+    assert turn(rows(6, 0.95, 1.25, 1.2, 0.6), 1.6, 2.9) == ("SOT-23-6", angle)
+    assert turn(rows(6, 0.65, 1.1, 0.9, 0.4), 2.1, 2.0) == ("SOT-363_SC-70-6", angle)  # not a WSON of 2 x 2 mm
+    assert turn([("1", -3.2, -2.3, 1.5, 1), ("2", -3.2, 0, 1.5, 1), ("3", -3.2, 2.3, 1.5, 1), ("4", 3.2, 0, 1.5, 3.3)], 8.1, 6.9) == ("SOT-223", angle)
+    # its tab is much larger than its pins, and is one of them
+    dpak = [("1", -4.2, -2.28, 2.2, 1.2), ("3", -4.2, 2.28, 2.2, 1.2), ("4", 2.1, 0, 5.8, 6.4)]
+    assert turn(dpak, 9.98, 6.5) == ("TO-252-2", angle)
+    # the pads of an array, a filter or a connector can look the same
+    assert turn(rows(8, 0.5, 0.74, 0.5, 0.3), 1.2, 2.1, "R") is None
+    assert turn(three, 1.3, 2.9, "J") is None
+
+
+def test_outlines_around_the_leads():
+    assert picked("X", "IC", rows(16, 0.65, 2.85), (6.4, 5)) == ("TSSOP-16_4.4x5mm_P0.65mm", 0)
+    assert picked("X", "IC", rows(16, 0.65, 2.85), (9, 5)) is None  # past the pads: something else
+
+
 def test_only_what_fits():
     pads = rows(8, 0.65, 2.85)
     assert picked("X", "IC", pads, (4.4, 6)) is None  # another length
@@ -112,7 +138,9 @@ def test_on_the_board(tmp_path, monkeypatch):
 
 
 def test_the_list_is_whole():
-    known, paths = packages.library()
-    assert len(known) > 400 and len(paths) > 550
+    known, paths, shapes = packages.library()
+    assert len(known) > 400 and len(paths) > 600
+    assert {"SOT-23", "SOT-23-5", "SOT-23-6", "SOT-223", "SOT-323_SC-70", "SOT-89-3", "SOT-143", "TO-252-2", "TO-263-2"} \
+        <= {s.path.split("/")[1].removesuffix(".step") for s in shapes}
     for kind, (folder, letter) in packages.CHIP_KINDS.items():
         assert f"{folder}.3dshapes/{letter}_0603_1608Metric.step" in paths, kind

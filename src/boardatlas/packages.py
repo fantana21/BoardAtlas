@@ -2,7 +2,8 @@
 their spacing, as its footprint shows them. Never by part number, and none if nothing fits closely.
 
 KiCad names its models by those measures ("TSSOP-8_4.4x3mm_P0.65mm"), so a list of the names
-(kicad_packages.txt) is all that is needed here; the models come from KiCad's library (see
+(kicad_packages.txt) is all that is needed here; SOT and TO packages, whose names do not say them,
+have their body and pads in it, from KiCad's footprints. The models come from KiCad's library (see
 viewer.fetch_models). To make the list anew: python -m boardatlas.packages <KiCad's 3dmodels folder>"""
 from __future__ import annotations
 
@@ -29,20 +30,6 @@ IPC_CHIP = re.compile(r"^(CAPMP|CAPM|CAPC?|RESC?|INDC?|LEDC?|DIOC?|FUSC?)_?(\d{4
 IPC_KINDS = {"CAP": "C", "RES": "R", "IND": "L", "LED": "LED", "DIO": "D", "FUS": "F"}
 CODE = re.compile(r"(?<!\d)(01005|0201|0402|0603|0805|1008|1206|1210|1806|1808|1812|1825|2010|2220|2225|2512)(?!\d)")
 
-# packages whose names do not say their measures: the pads on the left (from the top) and on the
-# right as heights in mm, the body, how far out the pads' middles may be, the overall length
-SMALL = [
-    ("Package_TO_SOT_SMD", "SOT-23", (-0.95, 0.95), (0,), (1.3, 2.9), (0.8, 1.35)),
-    ("Package_TO_SOT_SMD", "SOT-23-5", (-0.95, 0, 0.95), (-0.95, 0.95), (1.6, 2.9), (1.0, 1.5)),
-    ("Package_TO_SOT_SMD", "SOT-23-6", (-0.95, 0, 0.95), (-0.95, 0, 0.95), (1.6, 2.9), (1.0, 1.5)),
-    ("Package_TO_SOT_SMD", "SOT-23-8", (-0.975, -0.325, 0.325, 0.975), (-0.975, -0.325, 0.325, 0.975), (1.6, 2.9), (1.0, 1.5)),
-    ("Package_TO_SOT_SMD", "SOT-323_SC-70", (-0.65, 0.65), (0,), (1.25, 2.0), (0.75, 1.2)),
-    ("Package_TO_SOT_SMD", "SOT-353_SC-70-5", (-0.65, 0, 0.65), (-0.65, 0.65), (1.25, 2.0), (0.75, 1.2)),
-    ("Package_TO_SOT_SMD", "SOT-363_SC-70-6", (-0.65, 0, 0.65), (-0.65, 0, 0.65), (1.25, 2.0), (0.75, 1.2)),
-    ("Package_TO_SOT_SMD", "SOT-553", (-0.5, 0, 0.5), (-0.5, 0.5), (1.2, 1.6), (0.6, 0.95)),
-    ("Package_TO_SOT_SMD", "SOT-563", (-0.5, 0, 0.5), (-0.5, 0, 0.5), (1.2, 1.6), (0.6, 0.95)),
-    ("Package_TO_SOT_SMD", "SOT-223", (-2.3, 0, 2.3), (0,), (3.5, 6.5), (2.7, 3.5)),
-]
 DIODES = [  # name, body, overall length
     ("D_SOD-923", (0.8, 0.6), 1.0), ("D_SOD-523", (1.2, 0.8), 1.6), ("D_SOD-323", (1.7, 1.25), 2.5), ("D_SOD-123", (2.7, 1.6), 3.7),
     ("D_SOD-128", (3.8, 2.5), 4.7), ("D_SMA", (4.3, 2.6), 5.1), ("D_SMB", (4.3, 3.6), 5.3), ("D_SMC", (6.8, 5.9), 7.9)]
@@ -57,6 +44,15 @@ class Package(NamedTuple):
     pitch: float
     pad: bool  # with a pad under it
     plain: bool  # a standard name, not one maker's
+
+
+class Shape(NamedTuple):
+    """A package known by its pads (KiCad's footprint: pin 1 at the top left)."""
+    path: str
+    w: float  # its body
+    l: float
+    left: tuple  # (number, x, y) from the top
+    right: tuple
 
 
 class Fit(NamedTuple):
@@ -85,18 +81,25 @@ def _read(name: str, folder: str) -> Package | None:
 
 
 @lru_cache(maxsize=1)
-def library() -> tuple[tuple[Package, ...], frozenset[str]]:
-    """KiCad's packages that say their measures in their names, and all paths in the list."""
-    found, paths, folder = [], set(), ""
+def library() -> tuple[tuple[Package, ...], frozenset[str], tuple[Shape, ...]]:
+    """KiCad's packages that say their measures in their names, all paths in the list, and the
+    packages known by their pads."""
+    found, paths, shapes, folder = [], set(), [], ""
     for line in NAMES.read_text(encoding="utf-8").splitlines():
         if line and not line.startswith((" ", "#")):
             folder = line
+        elif "\t" in line:  # name, body, pads
+            name, body, *sides = line.strip().split("\t")
+            path = f"{folder}.3dshapes/{name}.step"
+            paths.add(path)
+            pads = [tuple((n, float(x), float(y)) for n, x, y in (p.split(",") for p in side.split())) for side in sides]
+            shapes.append(Shape(path, *(float(v) for v in body.split("x")), *pads))
         elif line.startswith(" "):
             paths.add(f"{folder}.3dshapes/{line.strip()}.step")
             package = _read(line.strip(), folder)
             if package:
                 found.append(package)
-    return tuple(found), frozenset(paths)
+    return tuple(found), frozenset(paths), tuple(shapes)
 
 
 def _turn(x: float, y: float, angle: int) -> tuple[float, float]:
@@ -186,6 +189,8 @@ def fit(name: str, family: str, pads: list[tuple[str, float, float, float, float
             path = _crystal(2, size)
         return Fit(path, angle) if path else None
 
+    if family == "J":  # a connector can have an IC's pads, but not its body
+        return None
     # a pad under the middle (and vias of the same number) is not one of the pins
     sizes = sorted(p[3] * p[4] for p in pads)
     usual = sizes[len(sizes) // 2]
@@ -200,6 +205,10 @@ def fit(name: str, family: str, pads: list[tuple[str, float, float, float, float
             if path and x < 0 and y > 0:  # as KiCad has them: pin 1 at the bottom left
                 return Fit(path, angle)
         return Fit(path, 90 if body[0] < body[1] else 0) if path else None
+    if not through and len(pads) > 2:  # a transistor's tab is one of its pins
+        fits = [f for angle in (0, 90, 180, 270) if (f := _shape(pads, body, angle, family))]
+        if fits:
+            return min(fits)[-1]
     if n < 3:
         return None
     if all(re.fullmatch(r"[A-Z]{1,2}\d{1,2}", p[0]) for p in pins):
@@ -213,10 +222,8 @@ def fit(name: str, family: str, pads: list[tuple[str, float, float, float, float
         left, right = sorted(sides["left"], key=lambda p: p[2]), sorted(sides["right"], key=lambda p: p[2])
         size = (body if angle % 180 == 0 else body[::-1]) if body else None
         path = None
-        if not through and (left[0][0] == "1" or len(left) != len(right)):  # else its shape says which way round it is
-            path = _small(left, right, sides, size)
         if left[0][0] == "1":
-            path = path or _rows(name, left, right, sides, n, size, bool(under), through)
+            path = _rows(name, left, right, sides, n, size, bool(under) or sizes[-1] > 2.5 * usual, through)
         if path and through:  # KiCad's have pin 1 at their origin
             return Fit(path, angle, *next(p[1:3] for p in pins if p[0] == "1"))
         if path:
@@ -249,14 +256,41 @@ def _balls(pins: list, body: tuple | None) -> Fit | None:
     return None
 
 
-def _small(left: list, right: list, sides: dict, size: tuple | None) -> str | None:
-    if sides["top"] or sides["bottom"]:
-        return None
-    fits = [(sum(abs(a - b) for a, b in zip(size, body)) if size else 0, f"{folder}.3dshapes/{name}.step")
-            for folder, name, l, r, body, (near, far) in SMALL
-            if len(l) == len(left) and len(r) == len(right) and all(abs(a - p[2]) < 0.08 for a, p in zip((*l, *r), (*left, *right)))
-            and near <= (right[0][1] - left[0][1]) / 2 <= far and (not size or all(abs(a - b) < 0.35 for a, b in zip(size, body)))]
-    return min(fits)[1] if fits else None
+def _shape(pins: list, body: tuple | None, angle: int, family: str) -> tuple | None:
+    """The package known by its pads that these are, turned by angle: how far off, and the Fit."""
+    at = [(p[0], *_turn(p[1], p[2], -angle % 360), p[4] if angle % 180 else p[3]) for p in pins]
+    middle = (min(p[1] for p in at) + max(p[1] for p in at)) / 2
+    left, right = (sorted((p for p in at if (p[1] < middle) == side), key=lambda p: p[2]) for side in (True, False))
+    size = (body if angle % 180 == 0 else body[::-1]) if body else None
+    best = None
+    for s in library()[2]:
+        if len(left) != len(s.left) or len(right) != len(s.right):
+            continue
+        if len(left) == len(right) and (left[0][0] != s.left[0][0] or family not in ("IC", "D")):
+            continue  # the other way round; or an array, a filter, a connector
+        both = [*zip(left, s.left), *zip(right, s.right)]
+        down = sum(p[2] - q[2] for p, q in both) / len(both)
+        if any(abs(p[2] - q[2] - down) > 0.06 + 0.04 * abs(q[2]) for p, q in both):
+            continue
+        # each side's pads may lie a little further out or in: by how much, and where the middle is
+        a, b = (sum(p[1] - q[1] for p, q in zip(*z)) / len(z[0]) for z in ((left, s.left), (right, s.right)))
+        out, across = (b - a) / 2, (a + b) / 2
+        if not -0.3 <= out <= 0.4 or any(abs(p[1] - q[1] - (a if p in left else b)) > 0.15 for p, q in both):
+            continue
+        off = 0.3 * abs(out)  # that differs from one library to the next
+        if size:
+            # the outline: the body, or the leads too; of a package with a tab also without them
+            least = 0.55 * s.w if len(left) != len(right) and s.w > 5 else s.w - 0.3
+            reach = max(p[1] + p[3] / 2 for p in right) - min(p[1] - p[3] / 2 for p in left)
+            if abs(size[1] - s.l) > 0.15 + 0.1 * s.l or not least <= size[0] <= reach + 0.3:
+                continue
+            off += abs(size[1] - s.l) + min(abs(size[0] - s.w), 0.3)
+        name = s.path.split("/")[1]
+        plain = re.match(r"(SOT|TO)-\d+(-\d+)?[._]", name) is not None
+        score = (round(off + 0.3 * (not plain), 2), len(name), name)
+        if best is None or score < best[0]:
+            best = score, Fit(s.path, angle, *_turn(across, down, angle))
+    return (*best[0], best[1]) if best else None
 
 
 def _rows(name: str, left: list, right: list, sides: dict, n: int, size: tuple | None, pad: bool, through: bool) -> str | None:
@@ -282,18 +316,26 @@ def _rows(name: str, left: list, right: list, sides: dict, n: int, size: tuple |
             if four != ("QFP" in p.path or ("QFN" in p.path or "LFCSP" in p.path or "MLF" in p.path) and "DFN-" not in p.path.split("/")[1]):
                 continue
             out = reach - p.w / 2  # the pads' middles past the body's edge
-            if not (0.25 <= out <= 1.6 if p.kind == "gull" else -0.6 <= out < 0.25):
+            if not (0.15 <= out <= 1.6 if p.kind == "gull" else -0.6 <= out < 0.25):
                 continue
             if size:
                 off = abs(p.w - size[0]) + abs(p.l - size[1])
                 if abs(p.w - size[0]) > 0.3 or abs(p.l - size[1]) > 0.35:
-                    continue
+                    # the outline may go around the leads: then as far as the pads at most, with the
+                    # body where such leads begin
+                    edge = 2 * reach + right[0][3] + 0.3
+                    if 0.2 < edge - size[0] < 0.7:
+                        continue  # just inside the pads' ends: that of a package with its leads underneath
+                    if p.kind != "gull" or not p.w + 0.3 < size[0] <= edge or abs(out - 0.65) > 0.3 \
+                            or not (p.w + 0.3 < size[1] <= edge if four else abs(p.l - size[1]) <= 0.25):
+                        continue
+                    off = 0.3 + abs(out - 0.65) + (0 if four else abs(p.l - size[1]))
             else:  # no body drawn: only if the footprint's name says the package, and the pins fit along it
                 kind = re.match(r"(?:.*_)?([A-Z]+)-\d", p.path.split("/")[1])
                 if not kind or not re.search(rf"(?<![A-Z]){kind[1]}(?![A-Z])", name.upper()) or p.l < pitch * (len(left) - 1):
                     continue
                 off = abs(out - (0.65 if p.kind == "gull" else 0))
-        score = (round(off, 2) + 0.1 * (p.pad != pad) + 0.05 * (not p.plain), len(p.path), p.path)
+        score = (round(off, 2) + (0 if p.pad == pad else 0.6 if p.kind == "flat" and p.pad else 0.1) + 0.05 * (not p.plain), len(p.path), p.path)
         if best is None or score < best:
             best = score
     return best[2] if best else None
@@ -312,8 +354,30 @@ def main() -> None:
         else:
             names = [n for n in names if _read(n, folder)]
         out += [folder, *(f" {n}" for n in names)]
+    out += ["Package_TO_SOT_SMD", *_measured(root.parent / "footprints" / "Package_TO_SOT_SMD.pretty", root / "Package_TO_SOT_SMD.3dshapes")]
     NAMES.write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
     print(f"{NAMES}: {sum(x.startswith(' ') for x in out)} models")
+
+
+def _measured(footprints: Path, models: Path) -> list[str]:
+    """The packages whose names do not say their measures: name, body, and the pads on either side."""
+    from boardatlas.kicad import child, children, parse_sexpr
+    out = {}
+    for file in sorted(footprints.glob("*.kicad_mod"), key=lambda f: (len(f.stem), f.stem)):
+        fp = parse_sexpr(file.read_text(encoding="utf-8"))
+        model = child(fp, "model")
+        name = re.sub(r"\.\w+$", "", str(model[1]).split("/")[-1]) if model else ""
+        pads = [(str(p[1]), *(float(v) for v in child(p, "at")[1:3])) for p in children(fp, "pad") if p[1]]
+        lines = [n for kind in ("fp_line", "fp_rect", "fp_poly") for n in children(fp, kind) if (child(n, "layer") or ["", ""])[1] == "F.Fab"]
+        points = [(float(p[1]), float(p[2])) for n in lines for p in ([child(n, "start"), child(n, "end")] if child(n, "start") else children(child(n, "pts"), "xy"))]
+        if name in out or not points or not (models / f"{name}.step").is_file() or "handsolder" in (file.stem + name).lower() or len(pads) > 12 \
+                or any(float(v) for k in ("offset", "rotate") for v in child(child(model, k), "xyz")[1:]):
+            continue
+        xs, ys, middle = [p[0] for p in points], [p[1] for p in points], (min(p[1] for p in pads) + max(p[1] for p in pads)) / 2
+        sides = [" ".join(f"{n},{x:g},{y:g}" for n, x, y in sorted((p for p in pads if (p[1] < middle) == side), key=lambda p: p[2])) for side in (True, False)]
+        if all(sides) and len(pads) > 2:
+            out[name] = f" {name}\t{max(xs) - min(xs):.4g}x{max(ys) - min(ys):.4g}\t" + "\t".join(sides)
+    return [out[n] for n in sorted(out)]
 
 
 if __name__ == "__main__":
