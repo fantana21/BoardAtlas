@@ -11,7 +11,7 @@ import { SystemPage, SystemsPage } from "./Systems";
 import { BackLink, Chip, Link, primary, quiet, Skeleton, usePath } from "./ui";
 import { usePref } from "../src/prefs";
 import {
-  ago, api, compareUrl, openUrl, when, type Kind, type Me, type ProjectDetail, type ProjectSummary,
+  ago, api, called, compareUrl, openUrl, when, type Kind, type Me, type ProjectDetail, type ProjectSummary,
   type Status, type Version,
 } from "./api";
 
@@ -160,7 +160,7 @@ function Origin({ p }: { p: ProjectSummary }) {
 }
 
 function VersionBadge({ v }: { v: Version }) {
-  const text = v.kind === "commit" ? v.ref : v.label;
+  const text = v.kind === "commit" ? v.ref : called(v);
   return (
     <Chip tone={v.kind} icon={KIND_ICON[v.kind]}>
       {text}
@@ -370,7 +370,7 @@ function ProjectPage({ name, go, stamp, uploads, designs }: {
         {uploads && <button className={quiet} onClick={() => setUploading(!uploading)} title={designs ? "Upload the board's design files (or an atlas) as a new version" : "Upload an atlas file as a new version"}><Upload size={14} /> Upload version</button>}
         {latest && (
           <a href={openUrl(latest)} className={primary}>
-            Open {latest.kind === "commit" ? "latest" : latest.label} <ArrowRight size={14} />
+            Open {latest.kind === "commit" ? "latest" : called(latest)} <ArrowRight size={14} />
           </a>
         )}
       </div>
@@ -397,7 +397,7 @@ function ProjectPage({ name, go, stamp, uploads, designs }: {
 function CompareBar({ versions }: { versions: Version[] }) {
   const [older, setOlder] = useState(versions[1].id);
   const [newer, setNewer] = useState(versions[0].id);
-  const label = (v: Version) => `${v.kind === "commit" ? `${v.ref} ${v.sha.slice(0, 7)}` : v.label} · ${when(v.created)}`;
+  const label = (v: Version) => `${v.kind === "commit" ? `${v.ref} ${v.sha.slice(0, 7)}` : called(v)} · ${when(v.created)}`;
   const swap = () => {
     setOlder(newer);
     setNewer(older);

@@ -4,7 +4,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  api, MAPPINGS, mappingText, openUrl, ranges, systemsApi, type Found, type Mapping, type Issue, type PinMap, type PinRow, type PinTable, type ProjectSummary,
+  api, called, MAPPINGS, mappingText, openUrl, ranges, systemsApi, type Found, type Mapping, type Issue, type PinMap, type PinRow, type PinTable, type ProjectSummary,
   type Suggestion,
   type SystemDefinition, type SystemInfo, type SystemSummary, type Trace, type TraceNet, type Version,
 } from "./api";
@@ -448,10 +448,11 @@ function NetCard({ n, version, order, first }: { n: TraceNet; version?: number; 
   );
 }
 
-/** A project's version labels by kind, for a version choice: releases, builds, files. */
-function versionGroups(all: Version[]): [string, string[]][] {
-  const group = (kind: string) => [...new Set(all.filter((v) => v.kind === kind).map((v) => v.label))];
-  return ([["Releases", group("release")], ["Commits", group("commit")], ["Uploads and files", group("file")]] as [string, string[]][])
+/** A project's versions by kind, for a version choice (releases, builds, files): each label, and
+ *  what the version is called (with the other tags on its commit). */
+function versionGroups(all: Version[]): [string, [string, string][]][] {
+  const group = (kind: string) => [...new Map(all.filter((v) => v.kind === kind).map((v) => [v.label, called(v)]))];
+  return ([["Releases", group("release")], ["Commits", group("commit")], ["Uploads and files", group("file")]] as [string, [string, string][]][])
     .filter(([, labels]) => labels.length > 0);
 }
 
@@ -700,18 +701,18 @@ function BoardsPanel({ info, order, busy, onSave }: {
               </div>
               <p className="mt-1 truncate font-mono text-[11px] text-zinc-500">{b.project}</p>
               <div className="mt-3 flex items-center gap-2">
-                <Select value={b.version} onChange={(v) => setVersion(name, v)} className="flex-1">
+                <Select value={all.find((v) => v.tags.includes(b.version))?.label ?? b.version} onChange={(v) => setVersion(name, v)} className="flex-1">
                   <option value="latest">Latest tag (release, else upload, else build)</option>
                   <option value="newest">Newest, commits included</option>
                   <option value="release">Latest release only</option>
                   {groups.map(([title, labels]) => (
-                    <optgroup key={title} label={title}>{labels.map((l) => <option key={l} value={l}>{l}</option>)}</optgroup>
+                    <optgroup key={title} label={title}>{labels.map(([l, text]) => <option key={l} value={l}>{text}</option>)}</optgroup>
                   ))}
-                  {b.version !== "latest" && b.version !== "release" && !all.some((v) => v.label === b.version) && <option value={b.version}>{b.version} (gone)</option>}
+                  {b.version !== "latest" && b.version !== "release" && !all.some((v) => v.label === b.version || v.tags.includes(b.version)) && <option value={b.version}>{b.version} (gone)</option>}
                 </Select>
               </div>
               <p className={`mt-2 text-xs ${b.resolved ? "text-zinc-500" : "text-red-600 dark:text-red-400"}`}>
-                {b.resolved ? <>Using <a className="font-medium hover:underline" href={openUrl(b.resolved)} target="_blank" rel="noreferrer">{b.resolved.kind === "commit" ? `${b.resolved.ref} ${b.resolved.sha.slice(0, 7)}` : b.resolved.label}</a> · {b.connectors.length} connectors</> : "No such version"}
+                {b.resolved ? <>Using <a className="font-medium hover:underline" href={openUrl(b.resolved)} target="_blank" rel="noreferrer">{b.resolved.kind === "commit" ? `${b.resolved.ref} ${b.resolved.sha.slice(0, 7)}` : called(b.resolved)}</a> · {b.connectors.length} connectors</> : "No such version"}
               </p>
             </div>
           );

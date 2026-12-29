@@ -152,7 +152,7 @@ class GitHub:
         """Releases renamed or deleted on GitHub (or their viewer file): the same here."""
         renamed, gone = [], []
         prefix = f"github:{repo}:asset:"
-        for v in store.versions(repo):
+        for v in store.versions(repo, every=True):
             if v.kind != "release" or not v.source.startswith(prefix):
                 continue
             tag = current.get(v.source)
@@ -359,15 +359,16 @@ class Poller:
         return self._tags[repo.lower()]
 
     def look_after(self, repo: str) -> None:
-        """At each check: renew the copy of the newest commits and of the tags, and place releases
-        fetched before their commit was noted."""
+        """At each check: renew the copy of the newest commits and of the tags, place releases
+        fetched before their commit was noted, and note the other tags on the releases' commits."""
         self._fetch_page((repo, self.branch(repo), 1))
-        self._tags[repo.lower()] = self.gh.tags(repo)
-        for v in self.store.versions(repo):
+        tags = self._tags[repo.lower()] = self.gh.tags(repo)
+        for v in self.store.versions(repo, every=True):
             if v.kind == "release" and not v.sha:
                 head = self.gh.head(repo, v.ref)
                 if head:
                     self.store.set_sha(v.id, head[0])
+        self.store.set_tags(repo, tags)
 
     def poll_once(self) -> None:
         before = self.store.max_version_id()

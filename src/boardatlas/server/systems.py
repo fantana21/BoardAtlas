@@ -65,7 +65,7 @@ class Systems:
     def version_of(self, board: dict) -> Version | None:
         """The version a board names: "latest" (the latest tagged version: the newest release,
         else the newest upload or file, else the newest build), "newest" (builds included),
-        "release" (the newest release only) or a label (e.g. a tag)."""
+        "release" (the newest release only) or a label (e.g. a tag, or another tag on its commit)."""
         versions = self.store.versions(board["project"])
         wanted = board.get("version") or "latest"
         if wanted == "latest":
@@ -74,7 +74,7 @@ class Systems:
             return versions[0] if versions else None
         if wanted == "release":
             return next((v for v in versions if v.kind == "release"), None)
-        return next((v for v in versions if v.label == wanted), None)
+        return next((v for v in versions if v.label == wanted), None) or next((v for v in versions if v.called(wanted)), None)
 
     def board(self, name: str, v: Version) -> Board:
         """A version's board, read once and kept while it is in use."""

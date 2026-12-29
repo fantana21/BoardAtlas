@@ -13,6 +13,7 @@ export interface Version {
   title: string;
   atlas: string;
   size: number;
+  tags: string[]; // a release's: the other tags on its commit
   uploaded: boolean; // uploaded on the page
   built: boolean; // built by the server itself
   removable: boolean; // an upload or a server build: can be removed on the page
@@ -20,6 +21,9 @@ export interface Version {
   link: string; // its lasting address (else by the server's number)
   picture: string; // its board's front, an address that changes with its atlas
 }
+
+/** What a version is called: its label, and the other tags on its commit (the same version). */
+export const called = (v: Version) => [v.label, ...v.tags].join(" / ");
 
 export interface ProjectSummary {
   project: string;

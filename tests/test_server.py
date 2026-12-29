@@ -5,6 +5,7 @@ import base64
 import gzip
 import io
 import json
+import sqlite3
 import zipfile
 from pathlib import Path
 
@@ -14,8 +15,9 @@ from fastapi.testclient import TestClient
 
 from boardatlas.compare import page_data
 from boardatlas.server.config import Settings
-from boardatlas.server.sources import GitHub, scan_folder
+from boardatlas.server.sources import GitHub, Poller, scan_folder
 from boardatlas.server.store import Store
+from boardatlas.server.systems import Systems
 from boardatlas.server.web import create_app
 
 
@@ -425,7 +427,7 @@ def test_releases_renamed_or_gone_on_github(tmp_path: Path):
         if path.startswith("/repos/o/r/releases/assets/"):
             return httpx.Response(200, content=atlas(path[-1], {"R1": "1k", "R" + path[-1]: "2k"}))
         if path.startswith("/repos/o/r/commits/"):
-            return httpx.Response(200, json={"sha": "f" * 40, "commit": {"committer": {"date": "2026-01-01T00:00:00Z"}}})
+            return httpx.Response(200, json={"sha": ("e" if path.endswith("v2") else "f") * 40, "commit": {"committer": {"date": "2026-01-01T00:00:00Z"}}})
         return httpx.Response(404)
 
     s = Settings()
@@ -444,3 +446,68 @@ def test_releases_renamed_or_gone_on_github(tmp_path: Path):
     assert len(list((tmp_path / "atlases").rglob("*.html"))) == 1
     log = [r[0] for r in store._db.execute("select text from events where kind = 'synced' order by id")]
     assert log == ["1 release renamed: v1 → old-v1", "1 release gone: old-v1"]
+
+
+def test_several_tags_on_one_commit_are_one_version(tmp_path: Path):
+    """A commit with several tags is one version that goes by all of them, whether only one of
+    the tags has a release or each has its own."""
+    commit = {"v1": "1" * 40, "v2": "2" * 40, "final": "2" * 40, "loose": "3" * 40}
+    releases = [{"tag_name": "v1", "published_at": "2026-01-01T00:00:00Z", "assets": [{"id": 1, "name": "b_viewer.html", "updated_at": "t"}]},
+                {"tag_name": "v2", "published_at": "2026-01-02T00:00:00Z", "assets": [{"id": 2, "name": "b_viewer.html", "updated_at": "t"}]}]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/repos/o/r/releases":
+            return httpx.Response(200, json=releases)
+        if path.startswith("/repos/o/r/releases/assets/"):
+            return httpx.Response(200, content=atlas(path[-1], {"R1": "1k", "R" + path[-1]: "2k"}))
+        if path == "/repos/o/r/tags":
+            return httpx.Response(200, json=[{"name": n, "commit": {"sha": c}} for n, c in commit.items()])
+        if path.startswith("/repos/o/r/commits/") and path.rsplit("/", 1)[1] in commit:
+            return httpx.Response(200, json={"sha": commit[path.rsplit("/", 1)[1]], "commit": {"committer": {"date": "2026-01-01T00:00:00Z"}}})
+        return httpx.Response(200, json={"artifacts": []}) if path.endswith("/artifacts") else httpx.Response(404)
+
+    s = Settings()
+    s.data, s.repos, s.no_auth, s.github_token, s.github_api = tmp_path, ["o/r"], True, "t0ken", "https://api.example"
+    client = TestClient(create_app(s, poll=False))
+    store: Store = client.app.state.store
+    poller = Poller(store, s)
+    poller.gh = GitHub(s, transport=httpx.MockTransport(handler))
+
+    def listed() -> list[tuple[str, list[str]]]:
+        return [(v["label"], v["tags"]) for v in client.get("/api/projects/o/r").json()["versions"]]
+
+    poller.poll_once()
+    assert listed() == [("v2", ["final"]), ("v1", [])]  # "final" has no release of its own
+    v2 = client.get("/p/o/r/v/v2").text
+    assert '"label": "v2"' in v2 and client.get("/p/o/r/v/final").text == v2  # a link by either name
+    assert client.get("/p/o/r/v/loose").status_code == 404  # a tag without an atlas is no version
+    assert Systems(store).version_of({"project": "o/r", "version": "final"}).label == "v2"
+
+    releases.insert(0, {"tag_name": "final", "published_at": "2026-01-03T00:00:00Z",  # now it has one, later than v2's
+                        "assets": [{"id": 3, "name": "b_viewer.html", "updated_at": "t"}]})
+    poller.poll_once()
+    assert listed() == [("v2", ["final"]), ("v1", [])] and len(store.versions("o/r", every=True)) == 3
+    assert client.get("/api/projects").json()[0]["count"] == 2
+    assert client.get("/p/o/r/latest").text == v2
+
+    releases.pop()  # v2's release deleted, its tag kept: the other tag's release stands for the commit
+    poller.poll_once()
+    assert listed() == [("final", ["v2"]), ("v1", [])]
+    del commit["v2"]  # and the tag too
+    poller.poll_once()
+    assert listed() == [("final", []), ("v1", [])]
+
+
+def test_an_older_index_gets_the_tags(tmp_path: Path):
+    store = Store(tmp_path)
+    store.add("o/r", "v1", "release", "v1", "a" * 40, "2026-01-01T00:00:00Z", "asset:1:a", atlas("v1", {"R1": "1k"}))
+    store._db.close()
+    db = sqlite3.connect(tmp_path / "index.db")
+    db.execute("alter table versions drop column tags")
+    db.commit()
+    db.close()
+    store = Store(tmp_path)
+    assert [(v.label, v.tags) for v in store.versions("o/r")] == [("v1", [])]
+    store.set_tags("o/r", {"a" * 40: ["v1", "final"]})
+    assert [(v.label, v.tags) for v in store.versions("o/r")] == [("v1", ["final"])]

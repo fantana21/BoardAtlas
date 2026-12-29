@@ -7,6 +7,7 @@ export interface ServerVersion {
   label: string;
   kind: "release" | "commit" | "file";
   created: string;
+  tags?: string[]; // a release's: the other tags on its commit (the same version)
   name?: string; // its lasting name (a label, a commit's hash), if it has one
   link?: string; // its lasting address on the server
 }
@@ -83,7 +84,7 @@ export function VersionSelect({ value, versions, onChange, title, className = ""
           const of = versions.filter((v) => v.kind === kind);
           return of.length > 0 && (
             <optgroup key={kind} label={name}>
-              {of.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+              {of.map((v) => <option key={v.id} value={v.id}>{[v.label, ...(v.tags ?? [])].join(" / ")}</option>)}
             </optgroup>
           );
         })}

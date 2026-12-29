@@ -69,12 +69,13 @@ HEX = re.compile(r"[0-9a-f]{7,40}")
 def find_version(versions: list[Version], ref: str) -> Version | None:
     """A project's version (versions: newest first) by a name that lasts: "latest" (the newest
     release, else the version the project is shown by), a label (a release's tag, an upload's
-    name), or a commit (7 to 40 hex digits: CI's atlas of it, else one made here, else a release)."""
+    name), another tag on a release's commit, or a commit (7 to 40 hex digits: CI's atlas of it, else one made here, else a release)."""
     if not versions:
         return None
     if ref == "latest":
         return next((v for v in versions if v.kind == "release"), None) or preferred(versions)
-    same = [v for v in versions if v.label == ref] or [v for v in versions if v.label.lower() == ref.lower()]
+    same = ([v for v in versions if v.label == ref] or [v for v in versions if v.called(ref)]
+            or [v for v in versions if ref.lower() in (x.lower() for x in (v.label, *v.tags))])
     if same:
         return same[0]
     if HEX.fullmatch(ref.lower()):
@@ -108,7 +109,7 @@ def version_json(v: Version, names: dict[int, str] | None = None) -> dict:
     link = (f"/v/{v.id}" if not name else f"/p/{project_path(v.project)}/c/{name}" if v.kind == "commit" and HEX.fullmatch(name)
             else f"/p/{project_path(v.project)}/v/{quote(name, safe='')}")
     return {**{k: getattr(v, k) for k in ("id", "project", "label", "kind", "ref", "sha", "created", "title", "atlas",
-                                          "size")}, "uploaded": v.source.startswith("upload:"),
+                                          "size", "tags")}, "uploaded": v.source.startswith("upload:"),
             "built": v.source.startswith("build:"),  # built by this server
             "removable": v.source.startswith(("upload:", "build:")),  # can be removed on the page
             "name": name, "link": link,  # its lasting name and link (else its number)
@@ -353,7 +354,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         """Delete a project added on the page: no longer watched, and its versions, the atlases
         generated here with their logs, its build settings and its comparisons are deleted from
         the server (nothing on GitHub changes)."""
-        versions, watched = store.versions(project), poller.repos.find(project)
+        versions, watched = store.versions(project, every=True), poller.repos.find(project)
         if not versions and not watched:
             raise HTTPException(404, "No such project")
         name = versions[0].project if versions else watched["repo"]
@@ -362,6 +363,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
             raise HTTPException(409, why)
         if store.builds(name, status="running"):
             raise HTTPException(409, "One of its atlases is being generated: delete it when that has ended")
+        shown = len(store.versions(name))
         if watched:
             poller.repos.remove(watched["repo"])
         for v in versions:
@@ -372,7 +374,7 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         for sha in uploaded:
             builder.forget_upload(sha)
         recipes.forget(name)
-        store.event_add("watch", f"deleted, with {plural(len(versions), 'version', 'versions')}", name, by=user(request) or "")
+        store.event_add("watch", f"deleted, with {plural(shown, 'version', 'versions')}", name, by=user(request) or "")
         return {"ok": True}
 
     @app.get("/api/status")

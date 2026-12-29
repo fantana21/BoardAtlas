@@ -28,7 +28,9 @@ export function Releases({ versions, onRemove }: { versions: Version[]; onRemove
           return (
             <li key={v.id} className={rowCls}>
               <span className={`size-[9px] shrink-0 rounded-full ${v.kind === "release" ? "bg-emerald-500" : "bg-amber-500"}`} />
-              <Chip tone={v.kind === "release" ? "release" : "file"} icon={v.kind === "release" ? <Tag size={12} /> : <FileText size={12} />}>{v.label}</Chip>
+              {[v.label, ...v.tags].map((name) => (
+                <Chip key={name} tone={v.kind === "release" ? "release" : "file"} icon={v.kind === "release" ? <Tag size={12} /> : <FileText size={12} />}>{name}</Chip>
+              ))}
               {v.kind !== "release" && <span className="text-xs text-zinc-500">{v.uploaded ? "uploaded" : "file"}</span>}
               {v.sha && <span className="font-mono text-xs text-zinc-500">{v.sha.slice(0, 7)}</span>}
               <span className="text-sm text-zinc-500" title={when(v.created)}>{ago(v.created)}</span>
@@ -182,7 +184,7 @@ export function Commits({ repo, versions, onChanged, onRemove }: {
               const v = c.versions[0];
               const b = c.build;
               const running = b && (b.status === "queued" || b.status === "running");
-              const tags = [...new Set([...(c.tags ?? []), ...c.versions.filter((x) => x.kind === "release").map((x) => x.label)])];
+              const tags = [...new Set([...(c.tags ?? []), ...c.versions.filter((x) => x.kind === "release").flatMap((x) => [x.label, ...x.tags])])];
               return (
                 <li key={c.sha} className={rowCls}>
                   <span className={`size-[9px] shrink-0 rounded-full ${v ? "bg-zinc-400 dark:bg-zinc-500" : "border-[1.5px] border-zinc-400 dark:border-zinc-600"}`} />

@@ -13,7 +13,9 @@ the GitHub Action write; nothing about how they are made changes.
 - **A project's page:** its **releases** (and uploads), each with the changes since the one
   before, and its **commits**, collapsed at first: for a watched repository every commit of the
   branch with its tags, those with an atlas (built by CI or generated here) to open, the others with
-  **Generate**, which makes that commit's atlas on the server (below). A release file built
+  **Generate**, which makes that commit's atlas on the server (below). Several tags on one
+  commit are one version, shown with all of them (`v1.0 / final`): its release is that of any of
+  the tags, or the first one if several have a release. A release file built
   again replaces the one before. CI artifacts expire on GitHub after a while; the server keeps
   its copy.
 - **Find boards in the organisation:** **Add project → Find in the organisation** looks through
@@ -42,8 +44,8 @@ the GitHub Action write; nothing about how they are made changes.
 - **Generated on this server:** the server can make atlases itself from a repository's commits,
   without releases or GitHub Actions (below).
 - **Lasting links:** a version's address names it, so it can be shared and keeps working when a
-  release file is built again: `/p/<owner>/<name>/v/<label>` (a release's tag, an upload's
-  name), `/p/<owner>/<name>/c/<commit>` (CI's or the server's atlas of a commit),
+  release file is built again: `/p/<owner>/<name>/v/<label>` (a release's tag or
+  another tag on its commit, an upload's name), `/p/<owner>/<name>/c/<commit>` (CI's or the server's atlas of a commit),
   `/p/<owner>/<name>/latest` (the newest release) and `/p/<owner>/<name>/compare/<older>...<newer>`.
   The address follows what is shown (the sheet, the selected part or net, and whether the
   changes are shown, overlaid or one version), so copying it shares that view. Addresses with the server's numbers (`/v/12`, `/compare?a=..&b=..`) still work.

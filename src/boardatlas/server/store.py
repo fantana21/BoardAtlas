@@ -6,7 +6,7 @@ import re
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from boardatlas.compare import page_data
@@ -24,7 +24,8 @@ create table if not exists versions (
     file text not null,         -- relative to the data folder
     size integer not null,
     title text not null default '',
-    atlas text not null default ''  -- the version label the atlas carries
+    atlas text not null default '', -- the version label the atlas carries
+    tags text not null default ''   -- a release's: the other tags on its commit, separated by spaces
 );
 create index if not exists versions_project on versions(project, created);
 create table if not exists builds (     -- atlases the server builds itself (builds.py)
@@ -76,6 +77,15 @@ class Version:
     size: int
     title: str
     atlas: str
+    tags: list[str] = field(default_factory=list)  # a release's: the other tags on its commit
+
+    def called(self, name: str) -> bool:
+        """Whether the version goes by this name: its label, or another tag on its commit."""
+        return name == self.label or name in self.tags
+
+
+def _version(row: sqlite3.Row) -> Version:
+    return Version(**{**dict(row), "tags": row["tags"].split()})
 
 
 def preferred(versions: list[Version]) -> Version | None:
@@ -96,6 +106,9 @@ class Store:
         # an index from an earlier version: what it lacks
         if "requested_by" not in {r[1] for r in self._db.execute("PRAGMA table_info(builds)")}:
             self._db.execute("alter table builds add column requested_by text not null default ''")
+            self._db.commit()
+        if "tags" not in {r[1] for r in self._db.execute("PRAGMA table_info(versions)")}:
+            self._db.execute("alter table versions add column tags text not null default ''")
             self._db.commit()
         self._never_twice()
 
@@ -150,7 +163,7 @@ class Store:
 
     def _rows(self, sql: str, *args) -> list[Version]:
         with self._lock:
-            return [Version(**dict(r)) for r in self._db.execute(sql, args).fetchall()]
+            return [_version(r) for r in self._db.execute(sql, args).fetchall()]
 
     def set_created(self, source: str, created: str) -> None:
         """Correct a version's time (a release's, which was once its file's)."""
@@ -189,7 +202,7 @@ class Store:
                  source, rel.as_posix(), len(page), data.get("title", ""), data.get("version", "")))
             self._db.commit()
             row = self._db.execute("select * from versions where source = ?", (source,)).fetchone()
-        return Version(**dict(row))
+        return _version(row)
 
     # ------------------------------------------------------------ the log (events)
     def event_add(self, kind: str, text: str, project: str = "", versions: list[int] | None = None,
@@ -245,6 +258,16 @@ class Store:
     def set_sha(self, vid: int, sha: str) -> None:
         with self._lock:
             self._db.execute("update versions set sha = ? where id = ?", (sha, vid))
+            self._db.commit()
+
+    def set_tags(self, project: str, tags: dict[str, list[str]]) -> None:
+        """Note the other tags on the releases' commits (tags: a repository's, by commit)."""
+        with self._lock:
+            for vid, label, sha, had in self._db.execute(
+                    "select id, label, sha, tags from versions where project = ? and kind = 'release'", (project,)).fetchall():
+                others = " ".join(sorted(t for t in tags.get(sha, []) if t != label))
+                if others != had:
+                    self._db.execute("update versions set tags = ? where id = ?", (others, vid))
             self._db.commit()
 
     def remove(self, vid: int) -> None:
@@ -337,9 +360,18 @@ class Store:
         with self._lock:
             return [tuple(r) for r in self._db.execute(sql, args).fetchall()]
 
-    def versions(self, project: str) -> list[Version]:
-        """A project's versions, newest first."""
-        return self._rows("select * from versions where project = ? order by created desc, id desc", project)
+    def versions(self, project: str, every: bool = False) -> list[Version]:
+        """A project's versions, newest first. Releases of several tags on one commit are one
+        version, the one released first, with all the tags (every: each release by itself)."""
+        found = self._rows("select * from versions where project = ? order by created desc, id desc", project)
+        if every:
+            return found
+        first: dict[str, Version] = {}  # commit -> its release
+        for v in reversed(found):
+            if v.kind == "release" and v.sha:
+                shown = first.setdefault(v.sha, v)
+                shown.tags += [t for t in (v.label, *v.tags) if not shown.called(t)]
+        return [v for v in found if v.kind != "release" or not v.sha or first[v.sha] is v]
 
     def get(self, vid: int) -> Version | None:
         rows = self._rows("select * from versions where id = ?", vid)
