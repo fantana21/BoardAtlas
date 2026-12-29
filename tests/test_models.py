@@ -1,5 +1,6 @@
 """KiCad's standard 3D models, fetched when they are not installed: from where, how often, and what
 is remembered between builds. A local web server plays KiCad's two libraries (no network)."""
+import base64
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -261,3 +262,30 @@ def test_simple_connectors_open_away_from_their_pads():
     assert details("J", 8, 3, 3, tabs)[viewer.HOLLOW][0][2:4] == (-1.52, -1.5)  # the tabs that hold it do not count
     upright = details("J", 14, 5, 5, [("1", -4, 0, 1, 1, 0.6), ("2", 4, 0, 1, 1, 0.6)])
     assert upright[viewer.HOLLOW][0][4] == 5
+
+
+GLASS = b"#1=SURFACE_SIDE_STYLE('',(#2));\n#2=SURFACE_STYLE_RENDERING_WITH_PROPERTIES($,#3,(#4));\n#4=SURFACE_STYLE_TRANSPARENT(1.);\n"
+
+
+def test_models_of_clear_glass_are_drawn_solid(tmp_path):
+    assert viewer.made_solid(GLASS) == GLASS.replace(b"(1.)", b"(0.)")
+    assert viewer.made_solid(GLASS + b"#5=SURFACE_SIDE_STYLE('',(#6));") is None  # a window in a solid part
+    assert viewer.made_solid(GLASS.replace(b"(1.)", b"(0.5)")) is None
+    model, plain = tmp_path / "glass.step", tmp_path / "plain.step"
+    model.write_bytes(GLASS)
+    plain.write_bytes(b"ISO-10303-21;")
+    text = f'(model "{model.as_posix()}" (offset)) (model "{plain.as_posix()}") (model "${{KICAD10_3DMODEL_DIR}}/a.step") (model "kicad-embed://gone.step")'
+    got = viewer.solid_models(text, tmp_path)
+    assert got == text.replace(model.as_posix(), (tmp_path / "solid_0.step").as_posix())
+    assert b"(0.)" in (tmp_path / "solid_0.step").read_bytes()
+
+
+def test_embedded_models_are_unpacked(tmp_path):
+    # the text above as KiCad embeds it: a Zstandard frame with one block stored as it is
+    frame = b"\x28\xb5\x2f\xfd\x20" + bytes([len(GLASS)]) + (len(GLASS) << 3 | 1).to_bytes(3, "little") + GLASS
+    if viewer.unzstd(frame) is None:
+        pytest.skip("no Zstandard library here")
+    data = base64.b64encode(frame).decode()
+    text = f'(footprint (model "kicad-embed://a.STEP" (offset)))\n(embedded_files (file (name "a.STEP") (type other) (data |{data[:40]}\n{data[40:]}|) (checksum "0")))'
+    assert "solid_0.step" in viewer.solid_models(text, tmp_path)
+    assert viewer.unzstd(b"nothing") is None

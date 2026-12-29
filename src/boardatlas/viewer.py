@@ -1217,6 +1217,69 @@ def model_found(path: str, pcb: Path, libs: list[Path], exact: bool = False) -> 
     return False
 
 
+def unzstd(data: bytes) -> bytes | None:
+    """Zstandard data unpacked (KiCad packs a board's embedded files so), with the library KiCad
+    brings or the system's: Python has none of its own before 3.14. None if there is none."""
+    import ctypes
+    import ctypes.util
+    used = os.environ.get("KICAD_BIN")
+    near = [p for d, names in ((".", "*zstd*.dll"), ("../Frameworks", "libzstd*.dylib")) for p in sorted((Path(used) / d).glob(names))] if used else []
+    for name in (*map(str, near), "libzstd.so.1", ctypes.util.find_library("zstd")):
+        try:
+            lib = ctypes.CDLL(name) if name else None
+        except OSError:
+            continue
+        if lib is None:
+            continue
+        lib.ZSTD_getFrameContentSize.restype = ctypes.c_ulonglong
+        lib.ZSTD_getFrameContentSize.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+        lib.ZSTD_decompress.restype = ctypes.c_size_t
+        lib.ZSTD_decompress.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t]
+        size = lib.ZSTD_getFrameContentSize(data, len(data))
+        if size > 1 << 30:  # not said, or no such data
+            return None
+        out = ctypes.create_string_buffer(max(size, 1))
+        return out.raw[:size] if lib.ZSTD_decompress(out, size, data, len(data)) == size else None
+    return None
+
+
+def made_solid(step: bytes) -> bytes | None:
+    """A STEP model of which every surface says it is wholly transparent, made opaque: some
+    programs write that and mean the opposite, and KiCad then draws the part as clear glass.
+    None for any other model (a clear lens or window among solid surfaces stays as it is)."""
+    clear = re.compile(rb"SURFACE_STYLE_TRANSPARENT\s*\(\s*(?:1\.0*|0?\.99\d*)\s*\)")
+    n = len(clear.findall(step))
+    if not n or n < len(re.findall(rb"SURFACE_SIDE_STYLE\s*\(", step)):
+        return None
+    return clear.sub(b"SURFACE_STYLE_TRANSPARENT(0.)", step)
+
+
+def solid_models(text: str, folder: Path) -> str:
+    """The board file's text with its clear-glass models (see made_solid) replaced by solid ones,
+    written to folder. Its own models only, embedded or named by their full path, not KiCad's."""
+    named = sorted(set(re.findall(r'\(model "([^"]+\.(?:step|stp))"', text, re.I)))
+    embedded = {}
+    if any(p.startswith("kicad-embed://") for p in named):
+        embedded = {m[1]: m[2] for m in re.finditer(r'\(file\s+\(name "([^"]+)"\)\s+\(type \w+\)\s+\(data\s+\|([^|]*)\|', text)}
+    fixed = 0
+    for path in named:
+        name = path.removeprefix("kicad-embed://")
+        try:
+            step = unzstd(base64.b64decode(embedded[name])) if name != path and name in embedded \
+                else Path(path).read_bytes() if name == path and "$" not in path and Path(path).is_file() else None
+        except (OSError, ValueError):
+            continue
+        solid = made_solid(step) if step else None
+        if solid:
+            out = folder / f"solid_{fixed}.step"
+            out.write_bytes(solid)
+            text = text.replace(f'(model "{path}"', f'(model "{out.as_posix()}"')
+            fixed += 1
+    if fixed:
+        log(f"{fixed} 3D model{'s' if fixed > 1 else ''} with nothing but wholly transparent surfaces drawn solid")
+    return text
+
+
 def populated_board(pcb: Path, tmp: Path, standins: list | None = None, loose: Loose | None = None) -> tuple[Path, int, int]:
     """A copy of the board in which every part without a 3D model (none named, or none KiCad can
     find, as when its model library is not installed) gets a stand-in: KiCad's model of the same
@@ -1245,6 +1308,7 @@ def populated_board(pcb: Path, tmp: Path, standins: list | None = None, loose: L
     for path in sorted(set(re.findall(r'\(model "([^"]+\.wrl)"', text, re.I))):  # VRML named, only STEP there
         if not model_found(path, pcb, libs, exact=True) and model_found(path[:-4] + ".step", pcb, libs, exact=True):
             text = text.replace(f'(model "{path}"', f'(model "{path[:-4]}.step"')
+    text = solid_models(text, models_dir)
     heads = list(re.finditer(r'\(footprint ("(?:\\.|[^"\\])*")', text))
     for i, fp, spec in bodiless(pcb, fps, loose, libs):
         end = heads[i].end()
