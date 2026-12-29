@@ -32,6 +32,7 @@ import sys
 import tempfile
 import time
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from struct import error as struct_error
 from pathlib import Path
 
@@ -603,7 +604,48 @@ def load_board(pcb: Path, loose: Loose | None = None) -> dict:
         edge = [(f["box"][0], f["box"][1]) for f in footprints] + [(f["box"][2], f["box"][3]) for f in footprints]
     bbox = [r3(min(p[0] for p in edge)), r3(min(p[1] for p in edge)), r3(max(p[0] for p in edge)), r3(max(p[1] for p in edge))]
     return {"nets": list(nets), "footprints": footprints, "tracks": tracks, "vias": vias, "zones": zones,
-            "bbox": bbox, "pad_net": pad_net, "outline": outline, "copper": copper, "look": board_look(b)}
+            "bbox": bbox, "pad_net": pad_net, "outline": outline, "copper": copper, "look": board_look(b),
+            "inner": inner_copper(b, lambda item: nid(net_of(item, numbers)))}
+
+
+def inner_copper(b: list, net: Callable[[list], int]) -> dict | None:
+    """The tracks on the inner copper layers, for the 3D view. Layers are numbered from the front
+    (0: F.Cu) to the back; `depths` is where each lies in the board (0: front, 1: back), from the
+    stackup or, without one, evenly spaced; `tracks` are [net, layer, x1, y1, x2, y2, width] and
+    `spans` the blind and buried vias, [index in the vias, first layer, last layer]. None if the
+    board has nothing there."""
+    used = {child(s, "layer")[1] for s in [*children(b, "segment"), *children(b, "arc")]}
+    used |= {str(x[1]) for x in (child(b, "layers") or []) if isinstance(x, list) and len(x) > 1}
+    used |= {name for v in children(b, "via") for name in (child(v, "layers") or [])[1:]}
+    names = ["F.Cu", *sorted((n for n in used if re.fullmatch(r"In\d+\.Cu", n)), key=lambda n: int(n[2:-3])), "B.Cu"]
+    number = {n: i for i, n in enumerate(names)}
+    tracks = []
+    for s in [*children(b, "segment"), *children(b, "arc")]:
+        layer = number.get(child(s, "layer")[1], 0)
+        if 0 < layer < len(names) - 1 and net(s) >= 0:
+            points = [xy(child(s, k)) for k in ("start", "mid", "end") if child(s, k)]
+            for (x1, y1), (x2, y2) in zip(points, points[1:]):
+                tracks.append([net(s), layer, *(round(v, 3) for v in (x1, y1, x2, y2, float(child(s, "width")[1])))])
+    spans = []
+    for i, v in enumerate(children(b, "via")):
+        ends = sorted(number[n] for n in (child(v, "layers") or [])[1:] if n in number)
+        if len(ends) > 1 and (ends[0], ends[-1]) != (0, len(names) - 1):
+            spans.append([i, ends[0], ends[-1]])
+    if not tracks and not spans:
+        return None
+    # how deep each layer lies: to the middle of its copper, between those of the outer layers
+    at, middles = 0.0, {}
+    stackup = child(child(b, "setup") or [], "stackup")
+    for layer in children(stackup, "layer") if stackup else []:
+        thick = sum(float(t[1]) for t in children(layer, "thickness") if len(t) > 1)
+        if layer[1] in number:
+            middles[layer[1]] = at + thick / 2
+        at += thick
+    if len(middles) == len(names) and middles["B.Cu"] > middles["F.Cu"]:
+        depths = [(middles[n] - middles["F.Cu"]) / (middles["B.Cu"] - middles["F.Cu"]) for n in names]
+    else:
+        depths = [i / (len(names) - 1) for i in range(len(names))]
+    return {"depths": [round(d, 4) for d in depths], "tracks": tracks, "spans": spans}
 
 
 def board_look(b: list) -> dict:
@@ -1122,6 +1164,16 @@ def populated_board(pcb: Path, tmp: Path, standins: list | None = None, loose: L
     return out, added
 
 
+def bare_board(pcb: Path, tmp: Path) -> Path | None:
+    """A copy of the board that shows no parts: its 3D models named as files that do not exist.
+    None if it names none."""
+    text, n = re.subn(r'\(model "(?:\\.|[^"\\])*"', '(model "no-model"', pcb.read_text(encoding="utf-8"))
+    out = tmp / f"bare_{pcb.name}"
+    if n:
+        out.write_text(text, encoding="utf-8")
+    return out if n else None
+
+
 def board_render(cli: KiCadCli, pcb: Path, side: str, size: int, tmp: Path) -> bytes:
     """KiCad's ray-traced picture of one side (real materials, 3D models where the footprints have
     them), transparent around the board so the viewer can find the board in it."""
@@ -1477,7 +1529,7 @@ def main() -> None:
                 "labels": [[net_index.get(n, -1), k, text, r3(x), r3(y)] for n, k, text, x, y in sl],
             })
             svgs.append(gz64(text))
-        sides, renders, images = {}, {}, []
+        sides, renders, bare, images = {}, {}, {}, []
         for side in ("F", "B"):
             layers, w, h = board_layer_svgs(cli, pcb, side, tmp)
             sides[side] = {"layers": [], "w": w, "h": h}
@@ -1492,10 +1544,11 @@ def main() -> None:
                 shown, added = populated_board(pcb, tmp, standins, loose)
                 log(f"stand-in 3D bodies for {added} parts without a model")
         if not args.no_render:
-            log("ray-tracing the board (front and back)")
-            for side in ("F", "B"):
-                renders[side] = len(images)
-                images.append(base64.b64encode(board_render(cli, shown, side, args.render_size, tmp)).decode("ascii"))
+            log("ray-tracing the board (front and back, with its parts and without)")
+            for which, drawn in ((renders, shown), (bare, bare_board(shown, tmp))):
+                for side in ("F", "B") if drawn else ():
+                    which[side] = len(images)
+                    images.append(base64.b64encode(board_render(cli, drawn, side, args.render_size, tmp)).decode("ascii"))
         if not args.no_3d:
             log("the board in 3D")
             glb = board_glb(cli, shown, tmp)
@@ -1513,10 +1566,11 @@ def main() -> None:
         "generated": time.strftime("%Y-%m-%d %H:%M"),
         "parts": parts,
         "schematic": {"nets": list(nets), "sheets": sch_sheets, "busAliases": aliases},
-        "board": {"nets": board["nets"], "bbox": board["bbox"], "sides": sides, "renders": renders,
+        "board": {"nets": board["nets"], "bbox": board["bbox"], "sides": sides, "renders": renders, **({"bare": bare} if bare else {}),
                   "footprints": board["footprints"], "tracks": board["tracks"], "vias": board["vias"],
                   "zones": board["zones"], "copper": {str(k): c for k, c in sorted(board["copper"].items())},
-                  "look": board["look"], **({"standins": standins} if glb else {})},
+                  "look": board["look"], **({"standins": standins} if glb else {}),
+                  **({"inner": board["inner"]} if glb and board["inner"] else {})},
         "netMap": {"schToBoard": sch_to_board, "boardToSch": board_to_sch},
         **({"checks": checks} if checks else {}),
     }

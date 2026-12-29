@@ -23,7 +23,7 @@ interface Props {
   // true: draw the picture from pre-rendered bitmaps (heavy pictures, e.g. the board);
   // false: let the browser draw the SVG itself (sharp at any zoom, fine for light pictures)
   raster?: boolean;
-  picture?: { src: string; box: Box; flipX: boolean } | null; // a ready bitmap placed at `box` instead of `src`
+  pictures?: { src: string; box: Box; flipX: boolean; opacity?: number }[]; // ready bitmaps instead of `src`, each placed at its `box`, the last on top
   // paints a region of the picture instead of `src` (e.g. two versions as one); paintKey: what it shows
   paint?: ((box: Box, scale: number) => Promise<Bitmap>) | null;
   paintKey?: string;
@@ -355,11 +355,11 @@ export function PanZoom(p: Props) {
           className="pointer-events-none absolute will-change-transform"
           style={{ left: settled.x - W / 2, top: settled.y - H / 2, width: W, height: H, transformOrigin: "50% 50%" }}
         >
-          {p.picture && (
-            <img src={p.picture.src} alt="" draggable={false} className="absolute max-w-none"
-                 style={{ left: p.picture.box[0] * lz, top: p.picture.box[1] * lz, width: (p.picture.box[2] - p.picture.box[0]) * lz,
-                          height: (p.picture.box[3] - p.picture.box[1]) * lz, transform: p.picture.flipX ? "scaleX(-1)" : undefined }} />
-          )}
+          {p.pictures?.map((q) => (
+            <img key={q.src} src={q.src} alt="" draggable={false} className="absolute max-w-none"
+                 style={{ left: q.box[0] * lz, top: q.box[1] * lz, width: (q.box[2] - q.box[0]) * lz, opacity: q.opacity,
+                          height: (q.box[3] - q.box[1]) * lz, transform: q.flipX ? "scaleX(-1)" : undefined }} />
+          ))}
           {!raster && p.src && (
             <img src={p.src} alt="" draggable={false} decoding="async"
                  className={`absolute inset-0 h-full w-full max-w-none ${p.imgClassName ?? ""}`} />

@@ -3,6 +3,7 @@ the viewer reads it."""
 import json
 import struct
 
+from boardatlas import viewer
 from boardatlas.viewer import compact_3d
 
 
@@ -92,3 +93,41 @@ def test_compact_3d():
     assert all(abs(a - b) < 1e-3 for p, q in zip(world, [(20, 1.6, 5), (21, 1.6, 5), (21, 1.6, 6), (20, 1.6, 6)]) for a, b in zip(p, q))
     assert faces == idx
     assert len(out) < 1000
+
+
+BOARD = """(kicad_pcb
+\t(general (thickness 1.6))
+\t(layers (0 "F.Cu" signal) (4 "In1.Cu" signal "GND PLANE") (6 "In2.Cu" signal) (2 "B.Cu" signal))
+\t(setup {stackup})
+\t(gr_rect (start 0 0) (end 20 10) (layer "Edge.Cuts"))
+\t(segment (start 1 1) (end 5 1) (width 0.2) (layer "F.Cu") (net "A"))
+\t(segment (start 5 1) (end 9 1) (width 0.1) (layer "In2.Cu") (net "A"))
+\t(arc (start 9 1) (mid 10 2) (end 9 3) (width 0.1) (layer "In2.Cu") (net "A"))
+\t(via (at 5 1) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "A"))
+\t(via buried (at 9 3) (size 0.4) (drill 0.2) (layers "In1.Cu" "In2.Cu") (net "A"))
+)
+"""
+
+
+def test_inner_copper(tmp_path):
+    """The inner layers' tracks and which layers a via joins, for the see-through board."""
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text(BOARD.format(stackup=""), encoding="utf-8")
+    inner = viewer.load_board(pcb)["inner"]
+    assert inner["tracks"] == [[0, 2, 5, 1, 9, 1, 0.1], [0, 2, 9, 1, 10, 2, 0.1], [0, 2, 10, 2, 9, 3, 0.1]]
+    assert inner["spans"] == [[1, 1, 2]]  # the buried one; the other goes all the way through
+    assert inner["depths"] == [0, 0.3333, 0.6667, 1]  # no stackup: evenly spaced
+    layers = [("F.Cu", 0.04), ("dielectric 1", 0.16), ("In1.Cu", 0.04), ("dielectric 2", 1.12), ("In2.Cu", 0.04), ("dielectric 3", 0.16), ("B.Cu", 0.04)]
+    pcb.write_text(BOARD.format(stackup="(stackup " + " ".join(f'(layer "{n}" (thickness {t}))' for n, t in layers) + ")"), encoding="utf-8")
+    assert viewer.load_board(pcb)["inner"]["depths"] == [0, 0.1282, 0.8718, 1]
+    pcb.write_text("\n".join(x for x in BOARD.format(stackup="").splitlines() if "In2" not in x or "layers (0" in x), encoding="utf-8")
+    assert viewer.load_board(pcb)["inner"] is None
+
+
+def test_bare_board(tmp_path):
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text('(kicad_pcb (footprint "A" (model "${KICAD9_3DMODEL_DIR}/x.step" (offset (xyz 0 0 0)))) (footprint "B" (model "C:/a \\"b\\".wrl")))', encoding="utf-8")
+    text = viewer.bare_board(pcb, tmp_path).read_text(encoding="utf-8")
+    assert text.count('(model "no-model"') == 2 and "x.step" not in text and ".wrl" not in text
+    pcb.write_text("(kicad_pcb)", encoding="utf-8")
+    assert viewer.bare_board(pcb, tmp_path) is None

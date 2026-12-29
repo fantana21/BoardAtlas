@@ -52,6 +52,9 @@ sides, and the inspector (folded here) lists its pages and pads.*
   sized from their IPC footprint name (`CAPC1005X06N` = 1.0 × 0.5 × 0.6 mm) or their
   fabrication outline; stitching vias, test points, holes and logos get none. **Generated**
   hides these bodies in 3D.
+- **Opacity:** how solid the parts are, in 3D and in the rendered look, down to hidden: see
+  what is under them. In 3D also the board itself: a selected net stays lit, with its tracks
+  and vias on the inner layers (their pours are not drawn).
 - **Lock** front and back: same zoom, and panning one side moves the other, mirrored,
   as if looking through the board.
 - **Dim** the board except what is highlighted.

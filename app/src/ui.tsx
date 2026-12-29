@@ -35,9 +35,10 @@ export function IconButton({ active, className, ...rest }: ButtonHTMLAttributes<
   );
 }
 
-/** A header button that opens a small panel below it; a click elsewhere closes it. */
-export function Dropdown({ icon, label, labelClassName, title, children }: {
-  icon: ReactNode; label: string; labelClassName?: string; title: string; children: ReactNode;
+/** A header button that opens a small panel below it; a click elsewhere closes it. marked: lit
+ *  also when closed (something in it is not as usual). */
+export function Dropdown({ icon, label, labelClassName, title, marked, children }: {
+  icon: ReactNode; label: string; labelClassName?: string; title: string; marked?: boolean; children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -51,7 +52,7 @@ export function Dropdown({ icon, label, labelClassName, title, children }: {
   }, [open]);
   return (
     <div ref={ref} className="relative">
-      <IconButton title={title} active={open} onClick={() => setOpen(!open)}>
+      <IconButton title={title} active={open || marked} onClick={() => setOpen(!open)}>
         {icon}
         <span className={`text-[11px] font-medium ${labelClassName ?? ""}`}>{label}</span>
       </IconButton>
@@ -70,6 +71,17 @@ export function CheckRow({ checked, onChange, children }: { checked: boolean; on
     <label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800">
       <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="accent-sky-600" />
       {children}
+    </label>
+  );
+}
+
+/** A row with a slider from 0 to 100 %, for dropdown panels. */
+export function SliderRow({ label, title, value, onChange }: { label: string; title: string; value: number; onChange: (v: number) => void }) {
+  return (
+    <label title={title} className="flex items-center gap-2 px-2 py-1.5 text-xs text-zinc-700 dark:text-zinc-300">
+      <span className="w-10">{label}</span>
+      <input type="range" min={0} max={100} step={5} value={value} onChange={(e) => onChange(+e.target.value)} className="w-32 cursor-pointer accent-sky-600" />
+      <span className="w-9 text-right font-mono text-[11px] text-zinc-500 dark:text-zinc-400">{value} %</span>
     </label>
   );
 }

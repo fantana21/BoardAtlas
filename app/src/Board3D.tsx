@@ -176,7 +176,7 @@ precision highp float;
 in vec3 vN; in vec3 vWN; in vec3 vWorld; in vec3 vView; in vec3 vColour;
 flat in float vBoard; flat in float vOn; flat in float vPart;
 uniform sampler2D uTexF, uTexB, uHiF, uHiB; uniform vec4 uTexBox, uHiBox; uniform vec2 uFaces;
-uniform vec3 uSky; uniform vec3 uTint; uniform float uDim;
+uniform vec3 uSky; uniform vec3 uTint; uniform float uDim, uOpacity;
 out vec4 o;
 ${LEAD}
 void main() {
@@ -206,7 +206,7 @@ void main() {
          + base * (0.72 * max(dot(n, key), 0.0) + 0.22 * max(dot(n, fill), 0.0))
          + vec3(spec) * pow(max(dot(n, normalize(key + v)), 0.0), shine);
   // dimmed as the flat views are: by how it looks on the screen, not in linear light
-  o = vec4(mix(pow(c, vec3(1.0 / 2.2)), vec3(0.02, 0.022, 0.03), uDim * (1.0 - lit) * 0.72), 1.0);
+  o = vec4(mix(pow(c, vec3(1.0 / 2.2)), vec3(0.02, 0.022, 0.03), uDim * (1.0 - lit) * 0.72), 1.0) * (board ? mix(uOpacity, 1.0, lit) : uOpacity); // lit copper stays when the board fades
 }`;
 // for picking: each part in its own colour (the board, part 0, in black: it hides what is behind
 // it), alpha less than 1 on its leads
@@ -246,9 +246,29 @@ in vec2 vAt;
 uniform sampler2D uHi; uniform float uAlpha;
 out vec4 o;
 void main() {
-  float a = texture(uHi, vAt).r * uAlpha;
-  o = vec4(vec3(0.98, 0.65, 0.1) * a, a);
+  float a = texture(uHi, vAt).r;
+  if (a < 0.02) discard;
+  o = vec4(vec3(0.98, 0.65, 0.1), 1.0) * a * uAlpha;
 }`;
+// the same of the inner layers, as shapes in the board: tracks flat, vias as posts (a bit darker).
+// Each corner is a point of the middle line and how far it is from it (direction, half the width),
+// so that a thin track is still a few pixels wide from afar
+const INNER_VS = `#version 300 es
+in vec4 aAt; in vec3 aOff;
+uniform mat4 uView, uProj; uniform float uPixel;
+out float vShade;
+void main() {
+  vShade = aAt.w;
+  vec4 v = uView * vec4(aAt.xyz, 1.0);
+  vec2 off = aOff.xy * max(aOff.z, 1.1 * uPixel * -v.z);
+  gl_Position = uProj * uView * vec4(aAt.x + off.x, aAt.y, aAt.z + off.y, 1.0);
+}`;
+const INNER_FS = `#version 300 es
+precision highp float;
+in float vShade;
+uniform float uAlpha;
+out vec4 o;
+void main() { o = vec4(vec3(0.98, 0.65, 0.1) * vShade, 1.0) * uAlpha; }`;
 
 function program(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram {
   const p = gl.createProgram()!;
@@ -476,12 +496,21 @@ function buildScene(gl: WebGL2RenderingContext, model: Model, source: Source) {
     }
   }
 
-  // all of it in one set of buffers; the stand-ins (KiCad's export brings them as bodies like any
-  // other) last, so that they are left out by drawing less
+  // all of it in one set of buffers, in groups that can be drawn or left out on their own: the
+  // board, the parts on the front and on the back, the stand-ins (KiCad's export brings them as
+  // bodies like any other) on the front and on the back
   const generated = new Set((b.standins ?? []).map(([ref]) => (refIndex.get(ref) ?? -1) + 1));
   generated.delete(0);
-  pieces.sort((p, q) => +generated.has(p.part) - +generated.has(q.part));
-  const real = pieces.reduce((s, p) => s + (generated.has(p.part) ? 0 : p.idx.length), 0);
+  const middle = (boardTop + boardBottom) / 2;
+  const below = (p: Piece) => (p.part ? b.footprints[p.part - 1].side === "B" : p.pos[1] < middle);
+  const group = (p: Piece) => (p.rgba[3] === 255 ? 0 : (generated.has(p.part) ? 3 : 1) + +below(p));
+  pieces.sort((p, q) => group(p) - group(q));
+  const groups: [number, number][] = []; // where each begins in the indices, and how many it has
+  for (let g = 0, from = 0; g < 5; g++) {
+    const n = pieces.reduce((s, p) => s + (group(p) === g ? p.idx.length : 0), 0);
+    groups.push([from, n]);
+    from += n;
+  }
   const nv = pieces.reduce((s, p) => s + p.pos.length / 3, 0), ni = pieces.reduce((s, p) => s + p.idx.length, 0);
   const pos = new Float32Array(nv * 3), nrm = new Float32Array(nv * 3), col = new Uint8Array(nv * 4), part = new Float32Array(nv), idx = new Uint32Array(ni);
   let v0 = 0, i0 = 0;
@@ -512,7 +541,7 @@ function buildScene(gl: WebGL2RenderingContext, model: Model, source: Source) {
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
   gl.bindVertexArray(null);
-  return { vao, count: ni, real, generated, boardTop, boardBottom, extents };
+  return { vao, groups, generated, boardTop, boardBottom, extents };
 }
 
 // ---------------------------------------------------------------------------- the view
@@ -524,7 +553,7 @@ interface Camera {
 }
 const FOV = (32 * Math.PI) / 180;
 
-export function Board3D({ model, selection, onSelect, handle, dim, labels, generated, pick, autoZoom }: {
+export function Board3D({ model, selection, onSelect, handle, dim, labels, generated, opacity, boardOpacity, pick, autoZoom }: {
   model: Model;
   selection: Selection | null;
   onSelect: (s: Selection) => void;
@@ -532,6 +561,8 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
   dim: boolean; // fade what is not selected
   labels: boolean; // the parts' references over them
   generated: boolean; // show the stand-in bodies of parts without a 3D model
+  opacity: number; // of the parts: 1 solid, 0 hidden
+  boardOpacity: number; // of the board itself; what is selected stays, on the inner layers too
   pick: string; // what a click selects (see PICKS in BoardPane)
   autoZoom: boolean; // turn to what is selected elsewhere
 }) {
@@ -541,6 +572,10 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
   labelsRef.current = labels;
   const generatedRef = useRef(generated);
   generatedRef.current = generated;
+  const opacityRef = useRef(opacity);
+  opacityRef.current = opacity;
+  const boardOpacityRef = useRef(boardOpacity);
+  boardOpacityRef.current = boardOpacity;
   const [status, setStatus] = useState<string>("Loading the 3D model…");
   const api = useRef<{ draw: () => void; setView: (v: "above" | "below" | "fit") => void; setSelected: (s: Selection | null, jump: boolean) => void } | null>(null);
   const onSelectRef = useRef(onSelect);
@@ -555,7 +590,7 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
 
   useEffect(() => {
     const el = canvas.current!;
-    const gl = el.getContext("webgl2", { antialias: true, alpha: true, premultipliedAlpha: true });
+    const gl = el.getContext("webgl2", { antialias: true, alpha: true, premultipliedAlpha: true, stencil: true });
     if (!gl) {
       setStatus("This browser cannot show 3D (no WebGL 2).");
       return;
@@ -565,7 +600,7 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
     (async () => {
       const source: Source = window.KV_3D ? { compact: await gunzipBytes(window.KV_3D) } : { glb: parseGlb(await gunzipBytes(window.KV_GLB!)) };
       if (!alive) return;
-      const prog = program(gl, VS, FS), pick = program(gl, VS, PICK_FS), place = program(gl, VS, PLACE_FS), through = program(gl, THROUGH_VS, THROUGH_FS);
+      const prog = program(gl, VS, FS), pick = program(gl, VS, PICK_FS), place = program(gl, VS, PLACE_FS), through = program(gl, THROUGH_VS, THROUGH_FS), innerProg = program(gl, INNER_VS, INNER_FS);
       const U = (p: WebGLProgram, n: string) => gl.getUniformLocation(p, n);
       const scene = buildScene(gl, model, source), { boardTop, boardBottom } = scene;
       const b = model.data.board;
@@ -703,28 +738,92 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
       };
       light();
       const nothing = gl.createVertexArray()!; // the see-through pass takes no attributes
-      const drawThrough = () => {
+      // the selected nets inside the board: a strip per track with round ends, a post per via from
+      // its first to its last layer; made once per selection, the layers in order, the posts last
+      const inside = { vao: gl.createVertexArray()!, buffer: gl.createBuffer()!, ranges: [] as [number, number][] };
+      gl.bindVertexArray(inside.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, inside.buffer);
+      for (const [name, size, at] of [["aAt", 4, 0], ["aOff", 3, 16]] as const) {
+        const loc = gl.getAttribLocation(innerProg, name);
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 28, at);
+      }
+      gl.bindVertexArray(null);
+      const spans = new Map((b.inner?.spans ?? []).map(([i, from, to]) => [i, [from, to]]));
+      const layInside = () => {
+        inside.ranges = [];
+        if (!nets.size || !b.inner) return;
+        const { depths, tracks } = b.inner, v: number[] = [];
+        const height = (layer: number) => boardTop + (boardBottom - boardTop) * depths[layer];
+        const on = tracks.filter((t) => nets.has(t[0])).sort((p, q) => p[1] - q[1]);
+        for (let i = 0, from = 0; i < on.length; i++) {
+          const [, layer, x1, y1, x2, y2, width] = on[i], y = height(layer), a = Math.atan2(y2 - y1, x2 - x1) - Math.PI / 2;
+          // its outline as a fan: half a circle around each end
+          const rim = [0, 1].flatMap((end) => [0, 1, 2, 3, 4, 5].map((k) => {
+            const q = a + end * Math.PI + (k * Math.PI) / 5;
+            return end ? [x1, y, y1, 1, Math.cos(q), Math.sin(q), width / 2] : [x2, y, y2, 1, Math.cos(q), Math.sin(q), width / 2];
+          }));
+          for (let k = 1; k + 1 < rim.length; k++) v.push(...rim[0], ...rim[k], ...rim[k + 1]);
+          if (i + 1 === on.length || on[i + 1][1] !== layer) {
+            inside.ranges.push([from, v.length / 7 - from]);
+            from = v.length / 7;
+          }
+        }
+        const posts = v.length / 7;
+        b.vias.forEach(([net, x, z, d], i) => {
+          if (!nets.has(net)) return;
+          const [from, to] = spans.get(i) ?? [0, depths.length - 1], y1 = height(from), y2 = height(to);
+          for (let k = 0; k < 8; k++) {
+            const a = (k * Math.PI) / 4, c = ((k + 1) * Math.PI) / 4;
+            for (const [y, q] of [[y1, a], [y1, c], [y2, a], [y1, c], [y2, c], [y2, a]]) v.push(x, y, z, 0.72, Math.cos(q), Math.sin(q), d / 4); // about its hole
+          }
+        });
+        inside.ranges.push([posts, v.length / 7 - posts]);
+        gl.bindBuffer(gl.ARRAY_BUFFER, inside.buffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
+      };
+      // the selected nets where something is in front of them, each spot once (the stencil), what
+      // is nearest first: `near` is how strong on the side in view, `far` inside and on the other side
+      const drawThrough = (near: number, far: number) => {
         if (!nets.size) return;
-        const { view, proj } = matrices(), above = eyeOf(cam)[1] > (boardTop + boardBottom) / 2;
-        gl.useProgram(through);
-        gl.uniformMatrix4fv(U(through, "uView"), false, view);
-        gl.uniformMatrix4fv(U(through, "uProj"), false, proj);
-        gl.uniform4fv(U(through, "uHiBox"), litBox);
-        gl.uniform1i(U(through, "uHi"), 0);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.depthFunc(gl.GREATER); // only where something is in front of it
+        const { h, view, proj } = matrices(), above = eyeOf(cam)[1] > (boardTop + boardBottom) / 2;
+        gl.clear(gl.STENCIL_BUFFER_BIT);
+        gl.enable(gl.STENCIL_TEST);
+        gl.stencilFunc(gl.EQUAL, 0, 255);
+        gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
+        gl.depthFunc(gl.GREATER);
         gl.depthMask(false);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-        gl.bindVertexArray(nothing);
-        for (const s of ["F", "B"] as Side[]) {
+        const face = (s: Side, alpha: number) => {
+          if (alpha <= 0) return;
+          gl.useProgram(through);
+          gl.uniformMatrix4fv(U(through, "uView"), false, view);
+          gl.uniformMatrix4fv(U(through, "uProj"), false, proj);
+          gl.uniform4fv(U(through, "uHiBox"), litBox);
+          gl.uniform1i(U(through, "uHi"), 0);
+          gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, litTex[s]);
           gl.uniform1f(U(through, "uHeight"), s === "F" ? boardTop + 0.03 : boardBottom - 0.03);
-          gl.uniform1f(U(through, "uAlpha"), (s === "F") === above ? 0.45 : 0.25);
+          gl.uniform1f(U(through, "uAlpha"), alpha);
+          gl.bindVertexArray(nothing);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        };
+        face(above ? "F" : "B", near);
+        if (inside.ranges.length) {
+          gl.useProgram(innerProg);
+          gl.uniformMatrix4fv(U(innerProg, "uView"), false, view);
+          gl.uniformMatrix4fv(U(innerProg, "uProj"), false, proj);
+          gl.uniform1f(U(innerProg, "uAlpha"), far);
+          gl.uniform1f(U(innerProg, "uPixel"), (2 * Math.tan(FOV / 2)) / h); // a pixel's size at distance 1
+          gl.bindVertexArray(inside.vao);
+          const layers = inside.ranges.slice(0, -1);
+          for (const [from, n] of [...(above ? layers : layers.reverse()), inside.ranges[inside.ranges.length - 1]]) if (n) gl.drawArrays(gl.TRIANGLES, from, n);
         }
+        face(above ? "B" : "F", far);
         gl.bindVertexArray(null);
         gl.disable(gl.BLEND);
+        gl.disable(gl.STENCIL_TEST);
         gl.depthMask(true);
         gl.depthFunc(gl.LESS);
       };
@@ -760,8 +859,51 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
           gl.uniform3fv(U(p, "uTint"), [0.96, 0.36, 0.01]); // amber, in linear light
           gl.uniform1f(U(p, "uDim"), dimRef.current && selected.size + nets.size > 0 ? 1 : 0);
         }
-        gl.bindVertexArray(scene.vao);
-        gl.drawElements(gl.TRIANGLES, generatedRef.current ? scene.count : scene.real, gl.UNSIGNED_INT, 0);
+        const [board, front, back, madeFront, madeBack] = scene.groups;
+        const parts = opacityRef.current, base = boardOpacityRef.current;
+        const shown = parts <= 0 ? [] : generatedRef.current ? [front, back, madeFront, madeBack] : [front, back];
+        const put = (list: [number, number][]) => {
+          gl.bindVertexArray(scene.vao);
+          for (let i = 0; i < list.length; i++) {
+            const from = list[i][0];
+            let n = list[i][1];
+            while (i + 1 < list.length && list[i + 1][0] === from + n) n += list[++i][1]; // neighbours in one go
+            if (n) gl.drawElements(gl.TRIANGLES, n, gl.UNSIGNED_INT, from * 4);
+          }
+        };
+        if (picking) put(base > 0 ? [board, ...shown] : shown); // a click goes through what is hidden
+        else if ((parts >= 1 || !shown.length) && base >= 1) {
+          gl.uniform1f(U(p, "uOpacity"), 1);
+          put([board, ...shown]);
+        } else {
+          // see-through, from the far side to the near one: first how far away the group is, then
+          // the nearest of it over what is behind, so that its own inside does not show
+          const fade = (list: [number, number][], opacity: number) => {
+            gl.useProgram(p);
+            gl.uniform1f(U(p, "uOpacity"), opacity);
+            if (opacity >= 1) return put(list);
+            gl.colorMask(false, false, false, false);
+            put(list);
+            gl.colorMask(true, true, true, true);
+            gl.depthFunc(gl.LEQUAL);
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+            put(list);
+            gl.disable(gl.BLEND);
+            gl.depthFunc(gl.LESS);
+          };
+          const above = eyeOf(cam)[1] > (boardTop + boardBottom) / 2;
+          const onFront = shown.filter((g) => g === front || g === madeFront), onBack = shown.filter((g) => g === back || g === madeBack);
+          if (shown.length) fade(above ? onBack : onFront, parts);
+          fade([board], base);
+          if (base < 1) drawThrough(0, 1 - base); // what the board lets through
+          if (shown.length) {
+            // drawThrough bound a picture of its own
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, textures[0]);
+            fade(above ? onFront : onBack, parts);
+          }
+        }
         gl.bindVertexArray(null);
       };
       // each part's label: over its middle, at its top (bottom for parts on the back); the bigger
@@ -794,7 +936,7 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
         const order = [...anchors.filter((a) => selected.has(a.i)), ...anchors.filter((a) => !selected.has(a.i))];
         for (const a of order) {
           if (a.back === above) continue; // the side turned away
-          const [x, , z] = a.at, bare = !generatedRef.current && scene.generated.has(a.i + 1); // on its pads then
+          const [x, , z] = a.at, bare = opacityRef.current <= 0 || (!generatedRef.current && scene.generated.has(a.i + 1)); // on its pads then
           const y = bare ? (a.back ? boardBottom : boardTop) : a.at[1];
           const cw = vp[3] * x + vp[7] * y + vp[11] * z + vp[15];
           if (cw <= 1e-3) continue;
@@ -841,7 +983,7 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
           drawScene(prog, false);
-          drawThrough();
+          drawThrough(0.45 * opacityRef.current, 0.25);
           drawLabels();
         });
       };
@@ -1003,6 +1145,7 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
           nets = new Set(sel?.boardNets ?? []);
           upload();
           const copper = light();
+          layInside();
           const here: Side = cam.phi >= 0 ? "F" : "B", there: Side = here === "F" ? "B" : "F";
           if (jump && selected.size) {
             // turn to the selected parts: their middle, close enough to see them
@@ -1044,7 +1187,7 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
   useEffect(() => {
     api.current?.setSelected(selection, autoZoom && !!selection && selection.origin !== "board" && selection.jump !== false);
   }, [selection]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => api.current?.draw(), [dim, labels, generated]);
+  useEffect(() => api.current?.draw(), [dim, labels, generated, opacity, boardOpacity]);
 
   return (
     <div className="relative min-h-0 min-w-0 flex-1 bg-[radial-gradient(ellipse_at_50%_35%,#262b33_0%,#0b0d10_75%)]">

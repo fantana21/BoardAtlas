@@ -1,4 +1,4 @@
-import { ArrowDownToLine, ArrowLeftRight, ArrowUpToLine, Box as BoxIcon, CircuitBoard, Combine, FlipHorizontal2, Layers, Link2, Maximize, MousePointerClick, RotateCw, SunDim, Tag } from "lucide-react";
+import { ArrowDownToLine, ArrowLeftRight, ArrowUpToLine, Blend, Box as BoxIcon, CircuitBoard, Combine, FlipHorizontal2, Layers, Link2, Maximize, MousePointerClick, RotateCw, SunDim, Tag } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { boxUnion, CAD_LAYERS, grow, renderedPicture, selectBoardNet, selectParts, stackedSvgUrl, type Box, type Footprint, type Marker, type Model, type Picture, type Selection, type Side } from "./data";
 import { Board3D, has3D, type Board3DHandle } from "./Board3D";
@@ -8,7 +8,7 @@ import { boardDiff, DiffFrames, type DiffLook, type DiffModel } from "./diff";
 import { boxesOverlap, circlesPath, framesPath, padsPath } from "./geom";
 import { PanZoom, uprightTransform, type Focus, type PanZoomHandle } from "./PanZoom";
 import { usePref } from "./prefs";
-import { CheckRow, Dropdown, HIDE_FIRST, HIDE_SOON, IconButton, PaneHeader, Segmented, VectorToggle } from "./ui";
+import { CheckRow, Dropdown, HIDE_FIRST, HIDE_SOON, IconButton, PaneHeader, Segmented, SliderRow, VectorToggle } from "./ui";
 
 export type BoardMode = "F" | "B" | "FB";
 // CAD: layer colours as in KiCad; render: KiCad ray-traced picture; 3d: the board in 3D, to turn
@@ -85,6 +85,11 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
   // generated: in 3D, the simple bodies BoardAtlas makes for parts without a 3D model
   const [generated, setGenerated] = usePref<boolean>("boardGenerated", true);
   const standins = model.data.board.standins?.length ?? 0;
+  // how solid the parts and the board are drawn (%): 0 hides them. The board only in 3D; the parts
+  // in the rendered look where the page has the pictures without them
+  const [partOpacity, setPartOpacity] = usePref<number>("boardPartOpacity", 100);
+  const [boardOpacity, setBoardOpacity] = usePref<number>("boardBoardOpacity", 100);
+  const fades = in3d || (look === "render" && !!model.data.board.bare);
   // the CAD look's layers that are shown (comma-separated keys, see CAD_LAYERS)
   const [cadLayers, setCadLayers] = usePref<string>("boardLayers", CAD_LAYERS.filter((l) => l.on).map((l) => l.key).join(","));
   const shownLayers = cadLayers.split(",");
@@ -223,6 +228,13 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
             )}
           </>
         )}
+        {fades && (
+          <Dropdown icon={<Blend size={14} />} label="Opacity" labelClassName={HIDE_SOON} marked={partOpacity < 100 || (in3d && boardOpacity < 100)}
+                    title={in3d ? "How solid the parts and the board are drawn: see what is under the parts and inside the board" : "How solid the parts are drawn: see what is under them"}>
+            <SliderRow label="Parts" title="Down to 0: hidden, and a click goes to the board under them" value={partOpacity} onChange={setPartOpacity} />
+            {in3d && <SliderRow label="Board" title="A selected net stays, with its tracks and vias on the inner layers" value={boardOpacity} onChange={setBoardOpacity} />}
+          </Dropdown>
+        )}
         <IconButton title="Reference labels on the board" active={labels} onClick={() => onLabels(!labels)}>
           <Tag size={14} />
         </IconButton>
@@ -247,12 +259,13 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
         </IconButton>
       </PaneHeader>
       <div ref={wrap} className={`flex min-h-0 flex-1 gap-px bg-zinc-300 dark:bg-zinc-800 ${row ? "flex-row" : "flex-col"}`}>
-        {in3d && <Board3D model={model} selection={selection} onSelect={onSelect} handle={view3d} dim={dim} labels={labels} generated={generated} pick={pick} autoZoom={autoZoom} />}
+        {in3d && <Board3D model={model} selection={selection} onSelect={onSelect} handle={view3d} dim={dim} labels={labels} generated={generated}
+                           opacity={partOpacity / 100} boardOpacity={boardOpacity / 100} pick={pick} autoZoom={autoZoom} />}
         {!in3d && sides.map((s) => (
           <BoardSide key={through ? "combined" : s} side={s} model={model} selection={selection} onSelect={onSelect} labels={labels} marker={marker}
                      autoZoom={autoZoom} rotation={rotation} flip={mirrored} vector={vector} look={look} handle={handles[s]}
                      locked={locked} onView={onView(s)} dim={dim} cadLayers={cadLayers} through={through} pick={pick}
-                     dark={dark} diff={look === "cad" ? diff : null} place={place?.side === s ? place : null} />
+                     dark={dark} diff={look === "cad" ? diff : null} partOpacity={partOpacity / 100} place={place?.side === s ? place : null} />
         ))}
       </div>
     </div>
@@ -287,7 +300,7 @@ function PartHighlight({ fps, pads, dashed }: { fps: Footprint[]; pads: string; 
   );
 }
 
-function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotation, flip, vector, look, handle, locked, onView, dim, cadLayers, through, pick, marker, dark, diff, place }: {
+function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotation, flip, vector, look, handle, locked, onView, dim, cadLayers, through, pick, marker, dark, diff, partOpacity, place }: {
   side: Side; model: Model; selection: Selection | null; onSelect: (s: Selection) => void; labels: boolean; marker?: Marker | null;
   autoZoom: boolean; rotation: number; flip: boolean; vector: boolean; look: BoardLook; handle: RefObject<PanZoomHandle | null>;
   locked: boolean; onView?: (c: [number, number], z: number, immediate: boolean) => void; dim: boolean; cadLayers: string;
@@ -295,20 +308,22 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
   pick: string; // what a click selects (see PICKS)
   dark: boolean;
   diff: { dm: DiffModel; look: DiffLook } | null | undefined; // draw the changes (CAD look)
+  partOpacity: number; // of the parts in the rendered look, over the picture without them
   place: { box: Box; seq: number } | null; // show this place (a part that is no longer there)
 }) {
   const b = model.data.board;
   const info = b.sides[side];
   const mirror = (side === "B") !== flip; // the back is seen from below; the mirror button turns both
   const [src, setSrc] = useState<string | null>(null);
-  const [picture, setPicture] = useState<Picture | null>(null);
+  const [pictures, setPictures] = useState<Picture[]>([]); // rendered: without its parts (if the page has that) and with them
   const [focus, setFocus] = useState<Focus | null>(null);
   useEffect(() => {
     let live = true;
     setSrc(null);
-    setPicture(null);
-    const r = b.renders?.[side];
-    if (look === "render" && r !== undefined) renderedPicture(r, side, b.bbox).then((p) => live && setPicture(p));
+    setPictures([]);
+    const r = b.renders?.[side], bare = b.bare?.[side];
+    if (look === "render" && r !== undefined)
+      Promise.all((bare === undefined ? [r] : [bare, r]).map((i) => renderedPicture(i, side, b.bbox))).then((p) => live && setPictures(p));
     else {
       const shown = cadLayers.split(",");
       const ids = (s: Side) => b.sides[s].layers.filter(([key]) => shown.includes(key)).map(([, i]) => i);
@@ -380,7 +395,7 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
         fitBox={b.bbox}
         bitmapBox={bitmapBox}
         raster={!vector}
-        picture={picture}
+        pictures={pictures.map((p, i) => (i ? { ...p, opacity: partOpacity } : p))}
         paint={bd?.paint ?? null}
         paintKey={bd?.key}
         focus={focus}

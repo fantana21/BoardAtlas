@@ -65,6 +65,7 @@ export interface Data {
     // CAD layers ([key, SVG index], bottom to top) and the populated-look SVG
     sides: Record<Side, { layers: [string, number][]; real?: number; w: number; h: number }>; // real: older atlases' populated look
     renders: Partial<Record<Side, number>>; // ray-traced PNG per side (index into KV_IMGS)
+    bare?: Partial<Record<Side, number>>; // the same without the parts (from 0.3.10)
     footprints: Footprint[];
     tracks: Track[];
     vias: Via[];
@@ -74,6 +75,10 @@ export interface Data {
     look?: { mask: Partial<Record<Side, string>>; silk: Partial<Record<Side, string>>; finish: string; thickness: number };
     // parts the 3D view draws as boxes (no 3D model): ref, x, y (centre), length, width, height, angle, side, colour
     standins?: [string, number, number, number, number, number, number, Side, string][];
+    // the inner copper layers for the 3D view (from 0.3.10). Layers count from the front (0) to the back;
+    // how deep each lies (0 to 1); tracks: net, layer, x1, y1, x2, y2, width; vias that do not go all the
+    // way through: index in vias, first and last layer
+    inner?: { depths: number[]; tracks: [number, number, number, number, number, number, number][]; spans: [number, number, number][] };
   };
   netMap: { schToBoard: number[]; boardToSch: Record<string, number[]> };
   // KiCad's DRC and ERC: severity, type, text, (ERC: sheet,) items [x, y, text] in board / sheet mm
