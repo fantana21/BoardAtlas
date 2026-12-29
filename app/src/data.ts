@@ -73,7 +73,7 @@ export interface Data {
     copper?: Record<string, { len: Record<string, number>; vias: number }>; // routed copper per board net
     // the board's stackup: solder mask and silkscreen colours (KiCad's names or #RRGGBBAA), finish, thickness (mm)
     look?: { mask: Partial<Record<Side, string>>; silk: Partial<Record<Side, string>>; finish: string; thickness: number };
-    // parts the 3D view draws as boxes (no 3D model): ref, x, y (centre), length, width, height, angle, side, colour
+    // parts without a 3D model of their own, drawn as boxes where the export has no body for them: ref, x, y (centre), length, width, height, angle, side, colour
     standins?: [string, number, number, number, number, number, number, Side, string][];
     // the inner copper layers for the 3D view (from 0.3.10). Layers count from the front (0) to the back;
     // how deep each lies (0 to 1); tracks: net, layer, x1, y1, x2, y2, width; vias that do not go all the

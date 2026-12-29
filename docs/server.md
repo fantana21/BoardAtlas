@@ -109,10 +109,10 @@ settings, on a watched repository's page under **Generated on this server**, cha
 - **Title**, **branches** (default `BOARDATLAS_BRANCHES`), **pictures** (KiCad's ray-traced
   pictures, a few minutes per build).
 
-Every atlas has the board in 3D. KiCad's standard 3D models that a board names are fetched
-from KiCad's public library the first time they are needed (only their file names are sent)
+Every atlas has the board in 3D. KiCad's standard 3D models that a board names, and those of
+the same package for its parts without a model, are fetched from KiCad's public library the first time they are needed (only their file names are sent)
 and kept in the data folder (`3dmodels`) for all later builds; `BOARDATLAS_MODEL_DOWNLOAD=0`
-switches that off, and parts then show stand-in bodies.
+switches that off, and these parts then show simple bodies.
 
 Nothing is made by itself at first. **Generate** on a commit (in the project's commit list)
 makes that commit's atlas; **Generate newest** the branch's newest. With **Each new commit** switched on (it starts off) the server makes each branch's newest commit when it
@@ -174,8 +174,8 @@ Every release publishes the server's images to the GitHub container registry:
 
 | Image | |
 | --- | --- |
-| `ghcr.io/fantana21/boardatlas-server:0.3.10`, `:latest` | collects atlases |
-| `ghcr.io/fantana21/boardatlas-server:0.3.10-kicad`, `:latest-kicad` | also builds them (KiCad 10, a few GB) |
+| `ghcr.io/fantana21/boardatlas-server:0.4.0`, `:latest` | collects atlases |
+| `ghcr.io/fantana21/boardatlas-server:0.4.0-kicad`, `:latest-kicad` | also builds them (KiCad 10, a few GB) |
 
 `BOARDATLAS_TAG` in `.env` picks one (default `latest`); `compose.yaml` only ever pulls it.
 
@@ -189,7 +189,7 @@ Every release publishes the server's images to the GitHub container registry:
 | `BOARDATLAS_ARTIFACT` | the artifact's name (default `kicad-release-viewer`) |
 | `BOARDATLAS_ASSET_SUFFIX` | release files to take (default `_viewer.html`) |
 | `BOARDATLAS_FOLDER` | a folder of atlases to take as well |
-| `BOARDATLAS_TAG` | the published image to run: `latest` (default), `latest-kicad` (also builds atlases), or a version (`0.3.10`, `0.3.10-kicad`) |
+| `BOARDATLAS_TAG` | the published image to run: `latest` (default), `latest-kicad` (also builds atlases), or a version (`0.4.0`, `0.4.0-kicad`) |
 | `BOARDATLAS_PORT` | the port on the host (default 8000) |
 | `BOARDATLAS_IMAGE` | only for building from a checkout (`compose.build.yaml`): `server` (default) or `kicad` |
 | `BOARDATLAS_BUILDS` | `0`: no builds, even in the image with KiCad |

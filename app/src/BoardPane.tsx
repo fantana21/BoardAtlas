@@ -82,7 +82,7 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
   const [lock, setLock] = usePref<boolean>("boardLock", false);
   // dim: darken the board under the highlight, so only what is selected stands out
   const [dim, setDim] = usePref<boolean>("boardDim", false);
-  // generated: in 3D, the simple bodies BoardAtlas makes for parts without a 3D model
+  // generated: in 3D, the bodies BoardAtlas gives parts without a 3D model
   const [generated, setGenerated] = usePref<boolean>("boardGenerated", true);
   const standins = model.data.board.standins?.length ?? 0;
   // how solid the parts and the board are drawn (%): 0 hides them. The board only in 3D; the parts
@@ -220,7 +220,7 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
               <span className={`text-[11px] font-medium ${HIDE_SOON}`}>Below</span>
             </IconButton>
             {standins > 0 && (
-              <IconButton title={`${generated ? "Hide" : "Show"} the generated bodies: simple shapes for the ${standins} part${standins > 1 ? "s" : ""} without a 3D model`}
+              <IconButton title={`${generated ? "Hide" : "Show"} the generated bodies: a standard model of the package, or a simple shape, for the ${standins} part${standins > 1 ? "s" : ""} without a 3D model`}
                           active={generated} onClick={() => setGenerated(!generated)}>
                 <BoxIcon size={14} />
                 <span className={`text-[11px] font-medium ${HIDE_SOON}`}>Generated</span>

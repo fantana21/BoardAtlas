@@ -125,7 +125,7 @@ def test_stand_ins_only_for_placed_parts(tmp_path, monkeypatch):
     pcb = tmp_path / "b.kicad_pcb"
     pcb.write_text(board, encoding="utf-8")
     standins: list = []
-    out, added = viewer.populated_board(pcb, tmp_path, standins)
+    out, added, _ = viewer.populated_board(pcb, tmp_path, standins)
     assert added == 1 and [s[0] for s in standins] == ["R1"]
     ref, x, y, length, width, height, angle, side, colour = standins[0]
     assert (x, y, angle, side) == (10, 20, 90, "F") and length > width and colour.startswith("#")
@@ -195,7 +195,7 @@ def test_a_part_whose_pads_lie_loose(tmp_path, monkeypatch):
     assert {p[1]: (p[3], p[4]) for p in j3["pads"]} == {"1": (10, 20), "2": (11.25, 20), "3": (12.5, 20), "4": (14.5, 22)}
     assert after["pad_net"][("J3", "2")] == "TX" and len(after["footprints"]) == len(before["footprints"]) - 3
     standins: list = []
-    out, _ = viewer.populated_board(pcb, tmp_path, standins, found)
+    out, *_ = viewer.populated_board(pcb, tmp_path, standins, found)
     assert [s[0] for s in standins] == ["U1", "J3"]
     _, x, y, lx, ly, *_ = standins[1]
     assert abs(x - 12.25) < 0.4 and abs(y - 21) < 0.3 and min(lx, ly) > 2  # over all its pads
@@ -220,7 +220,7 @@ def test_the_projects_own_models_stay_found_in_the_copy(tmp_path, monkeypatch):
     pcb.write_text(board, encoding="utf-8")
     copy_dir = tmp_path / "elsewhere"
     copy_dir.mkdir()
-    out, added = viewer.populated_board(pcb, copy_dir)
+    out, added, _ = viewer.populated_board(pcb, copy_dir)
     text = out.read_text(encoding="utf-8")
     assert added == 0 and "${KIPRJMOD}" not in text
     assert text.count(f'(model "{project.resolve().as_posix()}/models/switch.step")') == 2

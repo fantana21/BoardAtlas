@@ -27,8 +27,8 @@ inputs:
     default: "true"
   standins:
     description: >-
-      In the ray-traced pictures and the 3D view, give parts without a 3D model a generated
-      stand-in body ("true" or "false").
+      In the ray-traced pictures and the 3D view, give parts without a 3D model KiCad's
+      model of the same package, or a simple body ("true" or "false").
     default: "true"
   view-3d:
     description: Include the board in 3D, to turn and zoom in the page ("true" or "false").

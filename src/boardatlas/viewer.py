@@ -26,6 +26,7 @@ import gzip
 import html as html_text
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -36,7 +37,7 @@ from collections.abc import Callable
 from struct import error as struct_error
 from pathlib import Path
 
-from boardatlas import __version__
+from boardatlas import __version__, packages
 from boardatlas.compare import compare, drawing_changes, is_empty, markdown as changes_markdown, read_atlas, svgs_of
 from boardatlas.kicad import KiCadCli, child, children, find_kicad_bin, log, parse_sexpr
 
@@ -950,15 +951,51 @@ def vrml_model(spec: dict) -> str:
     return out
 
 
+def standard_model(fp: list, spec: dict) -> packages.Fit | None:
+    """KiCad's model of the same package as this part, whose body is spec."""
+    at, back = child(fp, "at"), child(fp, "layer")[1] == "B.Cu"
+    turn = float(at[3]) if len(at) > 3 else 0.0
+    pads, drilled = [], 0
+    for p in children(fp, "pad"):
+        if not p[1] or p[2] == "np_thru_hole":
+            continue
+        a, size, says = child(p, "at"), child(p, "size"), str((child(p, "pinfunction") or ["", ""])[1]).upper()
+        w, h = (float(size[1]), float(size[2])) if size else (0.0, 0.0)
+        if round(((float(a[3]) if len(a) > 3 else 0.0) - turn) / 90) % 2:
+            w, h = h, w
+        # seen on the part: a bottom part's pads are mirrored in the file
+        pads.append(("K" if says in ("K", "C", "CATHODE", "KATHODE") else str(p[1]), float(a[1]) - spec["cx"],
+                     (float(a[2]) - spec["cy"]) * (-1 if back else 1), w, h))
+        drilled += p[2] == "thru_hole"
+    drawn = "Fab" in _local_extents(fp)[1]
+    return packages.fit(fp[1].split(":")[-1], spec["family"], pads, (spec["lx"], spec["ly"]) if drawn else None, drilled * 2 > len(pads))
+
+
+def bodiless(pcb: Path, fps: list[list], loose: Loose | None, libs: list[Path], found: Callable[[str], bool] | None = None):
+    """The board's placed parts without a 3D model (none named, or none KiCad can find): each
+    footprint's index and body (see body_spec)."""
+    found = found or (lambda path: model_found(path, pcb, libs))
+    for i, fp in enumerate(join_loose(fps, loose)):
+        if fp is None or any(found(str(m[1])) for m in children(fp, "model")
+                             if len(m) > 1 and not any(isinstance(x, list) and x[:2] == ["hide", "yes"] for x in m)):
+            continue
+        if set((child(fp, "attr") or [])[1:]) & {"board_only", "exclude_from_pos_files", "dnp"}:
+            continue  # not a part that is placed: stitching vias, test points, holes, logos, not fitted
+        spec = body_spec(fp)
+        if spec:
+            yield i, fp, spec
+
+
 def model_dirs() -> list[Path]:
     """Where KiCad's own 3D-model library may be installed (its path variables point there when
-    they are not set)."""
-    import os
+    they are not set): first that of the KiCad in use, which main names in $KICAD_BIN."""
     import shutil
     out = [Path(v) for k, v in os.environ.items() if re.fullmatch(r"KICAD\d*_3DMODEL_DIR", k)]
     cli = shutil.which("kicad-cli")
-    if cli:
-        root = Path(cli).resolve().parent.parent
+    for used in (os.environ.get("KICAD_BIN"), cli and Path(cli).resolve().parent):
+        if not used:
+            continue
+        root = Path(used).parent
         out += [root / "share" / "kicad" / "3dmodels", root / "SharedSupport" / "3dmodels"]
     out += [Path("/usr/share/kicad/3dmodels"), Path("/usr/local/share/kicad/3dmodels"),
             Path("/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels")]
@@ -975,14 +1012,14 @@ MODEL_SOURCES = ("https://raw.githubusercontent.com/KiCad/kicad-packages3D/maste
                  "https://gitlab.com/kicad/libraries/kicad-packages3D/-/raw/master/{path}")
 
 
-def fetch_models(pcb: Path, kicad_version: str = "", budget: float = 90) -> int:
-    """KiCad's standard 3D models the board names, when KiCad's model library is not installed
+def fetch_models(pcb: Path, kicad_version: str = "", budget: float = 90, loose: Loose | None = None, picked: bool = True) -> int:
+    """KiCad's standard 3D models the board names, and (with picked) those that standard_model picks
+    for its parts without one, when KiCad's model library is not installed
     here (as in the server image): each STEP model fetched once from KiCad's public library into
     a cache, and KiCad's path variables pointed at the cache (a model named as .wrl is drawn from
     its STEP, see populated_board). Only the models' file names are sent. When gitlab.com says
     too many requests, it is not asked again until it allows; what is missing then comes with a
     later build. Off with BOARDATLAS_MODEL_DOWNLOAD=0. Returns how many of the models are here."""
-    import os
     import threading
     import time as _time
     import urllib.error
@@ -998,6 +1035,14 @@ def fetch_models(pcb: Path, kicad_version: str = "", budget: float = 90) -> int:
             continue  # only plain library paths
         variables.add(var)
         wanted.add(rel.rsplit(".", 1)[0] + ".step")  # the library has STEP models (no VRML any more)
+    if picked:
+        # a part that names one of KiCad's models has that one
+        library = re.compile(r"^(\$\{|:)KICAD\d*_3DMODEL_DIR[}:]")
+        fps = list(children(parse_sexpr(text), "footprint"))
+        picks = {fit.path for _, fp, spec in bodiless(pcb, fps, loose, [], lambda path: bool(library.match(path)) or model_found(path, pcb, []))
+                 if (fit := standard_model(fp, spec))}
+        wanted |= picks
+        variables |= {"KICAD10_3DMODEL_DIR"} if picks and not variables else set()
     if not wanted:
         return 0
     cache = Path(os.environ.get("BOARDATLAS_MODEL_CACHE") or Path.home() / ".cache" / "boardatlas" / "3dmodels")
@@ -1073,7 +1118,6 @@ def fetch_models(pcb: Path, kicad_version: str = "", budget: float = 90) -> int:
 def model_found(path: str, pcb: Path, libs: list[Path], exact: bool = False) -> bool:
     """Whether KiCad will find a footprint's 3D model (else the part shows no body at all); with
     exact, only the file as named (else its other format counts too)."""
-    import os
     if path.startswith("kicad-embed://"):  # stored in the board file itself
         return True
     path = re.sub(r"^:(KICAD\d*_3DMODEL_DIR):", r"${\1}/", path)
@@ -1098,10 +1142,11 @@ def model_found(path: str, pcb: Path, libs: list[Path], exact: bool = False) -> 
     return False
 
 
-def populated_board(pcb: Path, tmp: Path, standins: list | None = None, loose: Loose | None = None) -> tuple[Path, int]:
+def populated_board(pcb: Path, tmp: Path, standins: list | None = None, loose: Loose | None = None) -> tuple[Path, int, int]:
     """A copy of the board in which every part without a 3D model (none named, or none KiCad can
-    find, as when its model library is not installed) gets a stand-in model. Each stand-in is also
-    listed in standins, for the 3D view: [ref, x, y (board mm, its centre), length, width, height,
+    find, as when its model library is not installed) gets a stand-in: KiCad's model of the same
+    package (see standard_model), else a simple body. Returned with how many got one, and how many
+    of these are KiCad's models. Each stand-in is also listed in standins, for the 3D view: [ref, x, y (board mm, its centre), length, width, height,
     angle (degrees, KiCad's), side, colour]. The parts of `loose` get theirs over their pads."""
     text = pcb.read_text(encoding="utf-8")
     tree = parse_sexpr(text)
@@ -1110,11 +1155,11 @@ def populated_board(pcb: Path, tmp: Path, standins: list | None = None, loose: L
     heads = list(re.finditer(r'\(footprint ("(?:\\.|[^"\\])*")', text))
     fps = list(children(tree, "footprint"))
     if len(heads) != len(fps):
-        return pcb, 0
+        return pcb, 0, 0
     models_dir = tmp / "standin_models"
     models_dir.mkdir(exist_ok=True)
     files: dict[str, Path] = {}
-    pieces, last, added = [], 0, 0
+    pieces, last, added, standard = [], 0, 0, 0
     libs = model_dirs()
     text = OLD_ALIAS.sub(r'(model "${\1}/', text)
     # the copy is elsewhere, so the project's own models are named by their full path (KiCad
@@ -1126,25 +1171,21 @@ def populated_board(pcb: Path, tmp: Path, standins: list | None = None, loose: L
         if not model_found(path, pcb, libs, exact=True) and model_found(path[:-4] + ".step", pcb, libs, exact=True):
             text = text.replace(f'(model "{path}"', f'(model "{path[:-4]}.step"')
     heads = list(re.finditer(r'\(footprint ("(?:\\.|[^"\\])*")', text))
-    for head, fp in zip(heads, join_loose(fps, loose)):
-        if fp is None:
-            continue
-        end = head.end()
-        shown = [m for m in children(fp, "model") if len(m) > 1 and not any(isinstance(x, list) and x[:2] == ["hide", "yes"] for x in m)]
-        if any(model_found(str(m[1]), pcb, libs) for m in shown):
-            continue
-        attrs = set((child(fp, "attr") or [])[1:])
-        if attrs & {"board_only", "exclude_from_pos_files", "dnp"}:
-            continue  # not a part that is placed: stitching vias, test points, holes, logos, not fitted
-        spec = body_spec(fp)
-        if not spec:
-            continue
+    for i, fp, spec in bodiless(pcb, fps, loose, libs):
+        end = heads[i].end()
+        back = child(fp, "layer")[1] == "B.Cu"
+        fit = standard_model(fp, spec)
+        path = next((d / fit.path for d in libs if (d / fit.path).is_file()), None) if fit else None
+        mx, my, turned = 0.0, 0.0, 0
+        if path:
+            mx, my, turned = fit.x, fit.y, -fit.angle  # KiCad turns models clockwise
+            standard += 1
         key = "%s_%s_%.2f_%.2f_%.2f_%s" % (spec["kind"], spec["family"], spec["lx"], spec["ly"], spec["h"], spec.get("along_x", ""))
-        if key not in files:
+        if not path and key not in files:
             files[key] = models_dir / f"body_{len(files)}.wrl"
             files[key].write_text(vrml_model(spec), encoding="utf-8")
         # model offsets have y pointing up; a bottom part's model is also flipped, which undoes that
-        oy = spec["cy"] if child(fp, "layer")[1] == "B.Cu" else -spec["cy"]
+        oy = (spec["cy"] if back else -spec["cy"]) - my
         if standins is not None:
             at = child(fp, "at")
             angle = float(at[3]) if len(at) > 3 else 0.0
@@ -1153,15 +1194,15 @@ def populated_board(pcb: Path, tmp: Path, standins: list | None = None, loose: L
             rgb = RGB.get(spec["family"], RGB["IC"])[0]
             standins.append([prop(fp, "Reference") or "?", round(x, 3), round(y, 3), round(spec["lx"], 3),
                              round(spec["ly"], 3), round(spec["h"], 3), angle,
-                             "B" if child(fp, "layer")[1] == "B.Cu" else "F",
+                             "B" if back else "F",
                              "#%02x%02x%02x" % tuple(round(v * 255) for v in rgb)])
-        pieces += [text[last:end], f'\n\t\t(model "{files[key].as_posix()}"\n\t\t\t(offset\n\t\t\t\t(xyz {spec["cx"]:.4f} {oy:.4f} 0)\n'
-                   f'\t\t\t)\n\t\t\t(scale\n\t\t\t\t(xyz 1 1 1)\n\t\t\t)\n\t\t\t(rotate\n\t\t\t\t(xyz 0 0 0)\n\t\t\t)\n\t\t)']
+        pieces += [text[last:end], f'\n\t\t(model "{(path or files[key]).as_posix()}"\n\t\t\t(offset\n\t\t\t\t(xyz {spec["cx"] + mx:.4f} {oy:.4f} 0)\n'
+                   f'\t\t\t)\n\t\t\t(scale\n\t\t\t\t(xyz 1 1 1)\n\t\t\t)\n\t\t\t(rotate\n\t\t\t\t(xyz 0 0 {turned})\n\t\t\t)\n\t\t)']
         last = end
         added += 1
     out = tmp / f"populated_{pcb.name}"
     out.write_text("".join(pieces) + text[last:], encoding="utf-8")
-    return out, added
+    return out, added, standard
 
 
 def bare_board(pcb: Path, tmp: Path) -> Path | None:
@@ -1193,6 +1234,59 @@ def board_glb(cli: KiCadCli, pcb: Path, tmp: Path) -> bytes | None:
         log(f"no 3D view: KiCad's 3D export failed ({e})")
         return None
     return out.read_bytes() if out.is_file() and out.stat().st_size else None
+
+
+def coarser_balls(pos: list, idx: list) -> tuple[list, list]:
+    """The same triangles with each small ball of a large BGA in 32 of them instead of hundreds:
+    they are hidden under the package, and would be most of what the 3D view has to draw. A ball:
+    a body of its own, of many triangles, about as wide as high and round, one of a hundred."""
+    if len(idx) < 60000:
+        return pos, idx
+    # bodies: the triangles that share corners (a corner is in the list once per face)
+    at: dict[tuple, int] = {}
+    same = [at.setdefault((round(pos[i], 7), round(pos[i + 1], 7), round(pos[i + 2], 7)), i // 3) for i in range(0, len(pos), 3)]
+    up = list(range(len(same)))
+
+    def top(i: int) -> int:
+        while up[i] != i:
+            up[i] = up[up[i]]
+            i = up[i]
+        return i
+    for i in range(0, len(idx), 3):
+        a, b, c = (top(same[v]) for v in idx[i:i + 3])
+        up[b] = up[top(c)] = a
+    bodies: dict[int, list[int]] = defaultdict(list)
+    for i in range(0, len(idx), 3):
+        bodies[top(same[idx[i]])].append(i)
+    balls = {}
+    for body, faces in bodies.items():
+        if len(faces) < 100:
+            continue
+        points = [pos[v * 3:v * 3 + 3] for v in {v for i in faces for v in idx[i:i + 3]}]
+        lo, hi = [min(p[k] for p in points) for k in range(3)], [max(p[k] for p in points) for k in range(3)]
+        mid, half = [(a + b) / 2 for a, b in zip(lo, hi)], [(b - a) / 2 for a, b in zip(lo, hi)]
+        if max(half) < 1.7 * min(half) and max(sum(((p[k] - mid[k]) / half[k]) ** 2 for k in range(3)) for p in points) < 1.7:
+            balls[body] = mid, half
+    if len(balls) < 100:
+        return pos, idx
+    out_pos, out_idx, moved = [], [], {}
+    for body, faces in bodies.items():
+        if body not in balls:
+            for v in (v for i in faces for v in idx[i:i + 3]):
+                if v not in moved:
+                    moved[v] = len(out_pos) // 3
+                    out_pos += pos[v * 3:v * 3 + 3]
+                out_idx.append(moved[v])
+            continue
+        mid, half = balls[body]
+        first = len(out_pos) // 3  # its top, two rings of eight, its bottom
+        ring = [(math.cos(k * math.pi / 4), math.sin(k * math.pi / 4)) for k in range(8)]
+        shape = [(0, 1, 0), *((0.87 * c, y, 0.87 * s) for y in (0.5, -0.5) for c, s in ring), (0, -1, 0)]
+        out_pos += (mid[k] + p[k] * half[k] for p in shape for k in range(3))
+        for k in range(8):
+            a, b = 1 + k, 1 + (k + 1) % 8
+            out_idx += (first + v for v in (0, b, a, a, b, a + 8, b, b + 8, a + 8, a + 8, b + 8, 17))
+    return out_pos, out_idx
 
 
 def compact_3d(glb: bytes, footprints: list[dict], bbox: list[float]) -> bytes:
@@ -1323,7 +1417,7 @@ def compact_3d(glb: bytes, footprints: list[dict], bbox: list[float]) -> bytes:
             key = tuple(round(v, 6) for v in (m[c * 4 + r] for c in range(4) for r in range(3)))
             where = matrices.setdefault(key, len(matrices))
             for colour, (ps, ix) in by_colour.items():
-                placements.append(struct.pack("<4I", piece(ps, ix, colour), where, part, flags))
+                placements.append(struct.pack("<4I", piece(*coarser_balls(ps, ix), colour), where, part, flags))
         for c in n.get("children", []):
             place(c, m, part, flags)
 
@@ -1440,7 +1534,7 @@ def main() -> None:
     ap.add_argument("--no-model-download", action="store_true",
                     help="do not fetch KiCad's standard 3D models from its public library when they are not installed")
     ap.add_argument("--no-standins", action="store_true",
-                    help="render only the 3D models the footprints have (no generated bodies for the rest)")
+                    help="render only the 3D models the footprints have (none picked by package and no simple bodies for the rest)")
     ap.add_argument("--render-size", type=int, default=2400, help="size of the ray-traced pictures in px")
     ap.add_argument("--no-checks", action="store_true", help="skip KiCad's DRC and ERC (their findings are listed in the page)")
     ap.add_argument("--compare", type=Path, metavar="OLD.html",
@@ -1462,7 +1556,8 @@ def main() -> None:
         sys.exit(f"{args.compare} not found")
     if args.changes and not args.compare:
         sys.exit("--changes needs --compare")
-    cli = KiCadCli(find_kicad_bin(args.kicad_bin))
+    os.environ["KICAD_BIN"] = str(find_kicad_bin(args.kicad_bin))
+    cli = KiCadCli(Path(os.environ["KICAD_BIN"]))
     started = time.time()
 
     with tempfile.TemporaryDirectory(prefix="kv") as tmp_s:
@@ -1539,10 +1634,10 @@ def main() -> None:
         shown, standins, glb = pcb, [], None
         if not (args.no_render and args.no_3d):
             if not args.no_model_download:
-                fetch_models(pcb, cli("version", quiet=True))
+                fetch_models(pcb, cli("version", quiet=True), loose=loose, picked=not args.no_standins)
             if not args.no_standins:
-                shown, added = populated_board(pcb, tmp, standins, loose)
-                log(f"stand-in 3D bodies for {added} parts without a model")
+                shown, added, standard = populated_board(pcb, tmp, standins, loose)
+                log(f"3D bodies for {added} parts without a model: {standard} with KiCad's model of their package, {added - standard} simple ones")
         if not args.no_render:
             log("ray-tracing the board (front and back, with its parts and without)")
             for which, drawn in ((renders, shown), (bare, bare_board(shown, tmp))):

@@ -1,6 +1,7 @@
 """The board in 3D: KiCad's glTF export made into the viewer's compact form, read back the way
 the viewer reads it."""
 import json
+import math
 import struct
 
 from boardatlas import viewer
@@ -131,3 +132,26 @@ def test_bare_board(tmp_path):
     assert text.count('(model "no-model"') == 2 and "x.step" not in text and ".wrl" not in text
     pcb.write_text("(kicad_pcb)", encoding="utf-8")
     assert viewer.bare_board(pcb, tmp_path) is None
+
+
+def test_the_balls_of_a_bga_are_drawn_coarser():
+    def ball(x: float, z: float, n: int = 12) -> tuple[list, list]:  # n x n faces, each with corners of its own
+        point = lambda i, j: (x + 0.3 * math.sin(math.pi * i / n) * math.cos(2 * math.pi * (j % n) / n), 0.3 * math.cos(math.pi * i / n),
+                              z + 0.3 * math.sin(math.pi * i / n) * math.sin(2 * math.pi * (j % n) / n))
+        pos = [v for i in range(n) for j in range(n) for p in ((i, j), (i, j + 1), (i + 1, j), (i + 1, j + 1)) for v in point(*p)]
+        return pos, [4 * k + v for k in range(n * n) for v in (0, 1, 2, 1, 3, 2)]
+    pos, idx = [-9, 1, -9, 9, 1, -9, 9, 1, 9], [0, 1, 2]  # the package over them, here one face
+    for k in range(100):
+        p, i = ball(k % 10, k // 10)
+        idx += [v + len(pos) // 3 for v in i]
+        pos += p
+    assert len(idx) == 3 + 100 * 144 * 6
+    small, faces = viewer.coarser_balls(pos, idx)
+    assert len(faces) == 3 + 100 * 32 * 3 and small[:9] == pos[:9]
+    assert max(faces) < len(small) // 3
+    for k in range(3):  # where they were
+        assert abs(min(small[9 + k::3]) - min(pos[9 + k::3])) < 0.05 and abs(max(small[9 + k::3]) - max(pos[9 + k::3])) < 0.05
+    a, b, c = (small[9 + v * 3:12 + v * 3] for v in (0, *(f - 3 for f in faces[4:6])))  # the first face looks up, outwards
+    u, w = [b[k] - a[k] for k in range(3)], [c[k] - a[k] for k in range(3)]
+    assert u[2] * w[0] - u[0] * w[2] > 0
+    assert viewer.coarser_balls(pos[:9 + 12 * 144 * 50], idx[:3 + 50 * 144 * 6])[1] == idx[:3 + 50 * 144 * 6]  # too few

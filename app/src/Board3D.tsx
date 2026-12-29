@@ -560,7 +560,7 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
   handle: RefObject<Board3DHandle | null>;
   dim: boolean; // fade what is not selected
   labels: boolean; // the parts' references over them
-  generated: boolean; // show the stand-in bodies of parts without a 3D model
+  generated: boolean; // show the bodies given to parts without a 3D model
   opacity: number; // of the parts: 1 solid, 0 hidden
   boardOpacity: number; // of the board itself; what is selected stays, on the inner layers too
   pick: string; // what a click selects (see PICKS in BoardPane)

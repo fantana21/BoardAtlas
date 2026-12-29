@@ -48,10 +48,13 @@ sides, and the inspector (folded here) lists its pages and pads.*
 
   When KiCad's library of 3D models is not installed (as on a server), the standard models
   a board names are fetched from KiCad's public library and kept for the next time; only
-  the models' file names are sent. Parts without any 3D model get a simple stand-in body,
-  sized from their IPC footprint name (`CAPC1005X06N` = 1.0 × 0.5 × 0.6 mm) or their
-  fabrication outline; stitching vias, test points, holes and logos get none. **Generated**
-  hides these bodies in 3D.
+  the models' file names are sent. Parts without any 3D model get KiCad's
+  model of the same package, found by its size, pins and their spacing, not by the part number:
+  chips, SOT, SO, QFP, QFN, BGA, DIP and more. It is the right shape but not the part's own
+  model: height and markings can differ. Where KiCad has none that fits, a simple body stands
+  in, sized by the IPC footprint name (`CAPC1005X06N` = 1.0 × 0.5 × 0.6 mm) or the fabrication
+  outline; stitching vias, test points, holes and logos get none. **Generated** hides all these
+  bodies in 3D.
 - **Opacity:** how solid the parts are, in 3D and in the rendered look, down to hidden: see
   what is under them. In 3D also the board itself: a selected net stays lit, with its tracks
   and vias on the inner layers (their pours are not drawn).
@@ -80,7 +83,7 @@ on the schematic.*
 ## Command line
 
 ```sh
-pipx install git+https://github.com/fantana21/boardatlas@v0.3.10
+pipx install git+https://github.com/fantana21/boardatlas@v0.4.0
 boardatlas path/to/board.kicad_pro -o board-atlas.html
 ```
 
@@ -95,7 +98,7 @@ as Markdown, without KiCad.
 | `--title TEXT` | title in the page (default: the project name) |
 | `--version-label TEXT` | shown next to the title (default: `git describe --tags` of the project folder) |
 | `--no-render` | leave out the ray-traced pictures (faster, smaller file) |
-| `--no-standins` | show only the 3D models the footprints have (no stand-in bodies) |
+| `--no-standins` | show only the 3D models the footprints have (none picked by package, no simple bodies) |
 | `--no-3d` | leave out the 3D view (smaller file) |
 | `--no-model-download` | do not fetch KiCad's standard 3D models when they are not installed (also `BOARDATLAS_MODEL_DOWNLOAD=0`) |
 | `--render-size PX` | size of the ray-traced pictures (default 2400) |
@@ -117,7 +120,7 @@ jobs:
           fetch-depth: 0  # the tags, for the version label
 
       - id: atlas
-        uses: fantana21/boardatlas@v0.3.10
+        uses: fantana21/boardatlas@v0.4.0
         with:
           project: hardware/board.kicad_pro
           output: board-atlas.html
@@ -138,7 +141,7 @@ first time in each job.
 | `title` | project name | title in the page |
 | `version-label` | `git describe --tags` | shown next to the title |
 | `render` | `true` | include the ray-traced pictures |
-| `standins` | `true` | stand-in bodies for parts without a 3D model |
+| `standins` | `true` | KiCad's model of the same package, or a simple body, for parts without a 3D model |
 | `view-3d` | `true` | include the board in 3D |
 | `checks` | `true` | include KiCad's DRC and ERC findings |
 | `compare` | | an atlas of an earlier version, to list what changed since |

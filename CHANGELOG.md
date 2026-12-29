@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+- **Standard 3D models for parts without one:** they get KiCad's model of the same package, in
+  3D and in the rendered look, on the right way round: chips, moulded capacitors, diodes, SOT,
+  SO, QFP, QFN, DFN, BGA, DIP and crystals. The package is found by its size, its pins and their
+  spacing, never by the part number, so height and markings can differ from the real part. Where
+  KiCad has none that fits, the simple body stays. **Generated** hides both. Without KiCad's
+  library (as on a server) the models are fetched from its public library and kept, like those a
+  board names. Atlases built before this version keep their simple bodies until built again.
+- **The library of a KiCad installed for one user only** (Windows) is found.
+- The balls hidden under a large BGA are drawn in fewer triangles, so that turning such a board
+  stays smooth.
+
 ## 0.3.10
 
 - **Opacity:** two sliders set how solid the parts and the board are drawn in 3D, down to
