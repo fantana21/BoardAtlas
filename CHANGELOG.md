@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.2
+
+- **The changes are the same every time:** where a net's pads had been spread evenly over several
+  nets of the old version, one of them was picked at random, so the same two files could give
+  different lists, and now and then a small net "was" a large one. Now it is the net of the same
+  name, else one that no other net was, else the most alike. A net split in two goes on under its
+  name, so its routing is compared with the right half.
+- **The time and day an export was made** are no change of a drawing any more, where a title block
+  prints them. The changed sheets are listed in the order of their pages.
+- **Parts drawn as several units** are read from their first unit, wherever the file has it.
+
+  A server compares two versions the new way at once. The changes inside an atlas and in release
+  notes stay as they are until built again.
+
 ## 0.4.1
 
 - **Part numbers on the chips:** ICs, transistors and diodes carry their part number in 3D and in
