@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.1
+
+- **Part numbers on the chips:** ICs, transistors and diodes carry their part number in 3D and in
+  the rendered look, as real ones do, in place of what their 3D model has there (makers' logos).
+  It is the maker's part number, else the value, and runs the way pin 1 tells; the mark at pin 1
+  stays. The **T** button in the board's header shows the models' own markings again. Atlases
+  built before this version have it too when opened on a server; they need their 3D view for it.
+- **KiCad's models for more packages:** SOT-89, SOT-143, SOT-343, SC-59, DPAK, D2PAK and the
+  like are found too, and an outline drawn around the leads no longer keeps a package from being
+  found.
+- **Simple bodies look more like parts:** they have leads or terminals, a mark at pin 1, and a
+  connector its opening.
+- **Models made of clear glass** are drawn solid in the rendered look; they were invisible there.
+
+  The last three need an atlas to be built again.
+
 ## 0.4.0
 
 - **Standard 3D models for parts without one:** they get KiCad's model of the same package, in
