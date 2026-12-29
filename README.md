@@ -76,7 +76,7 @@ on the schematic.*
 ## Command line
 
 ```sh
-pipx install git+https://github.com/fantana21/boardatlas@v0.3.8
+pipx install git+https://github.com/fantana21/boardatlas@v0.3.9
 boardatlas path/to/board.kicad_pro -o board-atlas.html
 ```
 
@@ -113,7 +113,7 @@ jobs:
           fetch-depth: 0  # the tags, for the version label
 
       - id: atlas
-        uses: fantana21/boardatlas@v0.3.8
+        uses: fantana21/boardatlas@v0.3.9
         with:
           project: hardware/board.kicad_pro
           output: board-atlas.html

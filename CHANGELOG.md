@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.9
+
+- **Several tags on one commit are one version:** the server lists such a commit once, with all
+  of its tags (`v1.0 / final`): on the project's page, in the version choices, in the viewer and
+  in systems. Links and systems find it by any of the tags. A tag without a release of its own
+  is shown too; if several of them have a release, the one released first stands for the commit.
+  Before, each release was a version of its own, and tags without a release were only shown in
+  the list of commits.
+
 ## 0.3.8
 
 - **No consent at every sign-in:** 0.3.7 revoked the person's GitHub token after the sign-in;
