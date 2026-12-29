@@ -282,6 +282,27 @@ export function renderedPicture(i: number, side: Side, board: Box): Promise<Pict
   return p;
 }
 
+/** A rendered picture's colours at places on the board (mm), the middle one of each list: what the
+ * faces of the parts there look like. */
+export async function pictureColours(i: number, side: Side, board: Box, places: [number, number][][]): Promise<number[][]> {
+  const { src, box, flipX } = await renderedPicture(i, side, board);
+  const img = new Image();
+  img.src = src;
+  await img.decode();
+  const c = document.createElement("canvas"), W = (c.width = img.naturalWidth), H = (c.height = img.naturalHeight);
+  const ctx = c.getContext("2d", { willReadFrequently: true })!;
+  ctx.drawImage(img, 0, 0);
+  const a = ctx.getImageData(0, 0, W, H).data;
+  return places.map((list) => {
+    const seen = list.map(([x, y]) => {
+      const fx = Math.floor(((x - box[0]) / (box[2] - box[0])) * W), py = Math.min(H - 1, Math.max(0, Math.floor(((y - box[1]) / (box[3] - box[1])) * H)));
+      const at = (py * W + Math.min(W - 1, Math.max(0, flipX ? W - 1 - fx : fx))) * 4;
+      return [a[at], a[at + 1], a[at + 2]];
+    });
+    return [0, 1, 2].map((k) => seen.map((s) => s[k]).sort((p, q) => p - q)[seen.length >> 1]);
+  });
+}
+
 export async function loadModel(): Promise<Model | null> {
   if (!window.KV_DATA) return null;
   const data: Data = JSON.parse(await gunzipText(window.KV_DATA));

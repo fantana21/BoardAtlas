@@ -1,13 +1,15 @@
-import { ArrowDownToLine, ArrowLeftRight, ArrowUpToLine, Blend, Box as BoxIcon, CircuitBoard, Combine, FlipHorizontal2, Layers, Link2, Maximize, MousePointerClick, RotateCw, SunDim, Tag } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { boxUnion, CAD_LAYERS, grow, renderedPicture, selectBoardNet, selectParts, stackedSvgUrl, type Box, type Footprint, type Marker, type Model, type Picture, type Selection, type Side } from "./data";
-import { Board3D, has3D, type Board3DHandle } from "./Board3D";
+import { ArrowDownToLine, ArrowLeftRight, ArrowUpToLine, Blend, Box as BoxIcon, CircuitBoard, Combine, FlipHorizontal2, Layers, Link2, Maximize, MousePointerClick, RotateCw, SunDim, Tag, Type } from "lucide-react";
+import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { boxUnion, CAD_LAYERS, grow, pictureColours, renderedPicture, selectBoardNet, selectParts, stackedSvgUrl, type Box, type Footprint, type Marker, type Model, type Picture, type Selection, type Side } from "./data";
+import { Board3D, type Board3DHandle } from "./Board3D";
 import { hitBoard, netHighlight, sideIndex } from "./boardIndex";
 import { BACK_OPACITY, LAYER_COLOURS, throughSvgUrl } from "./boardLayers";
 import { boardDiff, DiffFrames, type DiffLook, type DiffModel } from "./diff";
 import { boxesOverlap, circlesPath, framesPath, padsPath } from "./geom";
+import { CAPS, FONT, ink, LINE, WEIGHT, type Marking } from "./marking";
 import { PanZoom, uprightTransform, type Focus, type PanZoomHandle } from "./PanZoom";
 import { usePref } from "./prefs";
+import { has3D, partMarkings } from "./parts3d";
 import { CheckRow, Dropdown, HIDE_FIRST, HIDE_SOON, IconButton, PaneHeader, Segmented, SliderRow, VectorToggle } from "./ui";
 
 export type BoardMode = "F" | "B" | "FB";
@@ -84,6 +86,9 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
   const [dim, setDim] = usePref<boolean>("boardDim", false);
   // generated: in 3D, the bodies BoardAtlas gives parts without a 3D model
   const [generated, setGenerated] = usePref<boolean>("boardGenerated", true);
+  // the chips' part numbers printed on them, in place of the makers' logos (worked out from the 3D data)
+  const [numbers, setNumbers] = usePref<boolean>("boardNumbers", true);
+  const prints = has3d && look !== "cad";
   const standins = model.data.board.standins?.length ?? 0;
   // how solid the parts and the board are drawn (%): 0 hides them. The board only in 3D; the parts
   // in the rendered look where the page has the pictures without them
@@ -238,6 +243,11 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
         <IconButton title="Reference labels on the board" active={labels} onClick={() => onLabels(!labels)}>
           <Tag size={14} />
         </IconButton>
+        {prints && (
+          <IconButton title="Part numbers on the chips, as real ones are marked, in place of the makers' logos" active={numbers} onClick={() => setNumbers(!numbers)}>
+            <Type size={14} />
+          </IconButton>
+        )}
         <IconButton title="Dim the board except what is highlighted" active={dim} onClick={() => setDim(!dim)}>
           <SunDim size={14} />
           <span className={`text-[11px] font-medium ${HIDE_SOON}`}>Dim</span>
@@ -259,10 +269,10 @@ export function BoardPane({ model, selection, onSelect, mode, onMode, labels, on
         </IconButton>
       </PaneHeader>
       <div ref={wrap} className={`flex min-h-0 flex-1 gap-px bg-zinc-300 dark:bg-zinc-800 ${row ? "flex-row" : "flex-col"}`}>
-        {in3d && <Board3D model={model} selection={selection} onSelect={onSelect} handle={view3d} dim={dim} labels={labels} generated={generated}
+        {in3d && <Board3D model={model} selection={selection} onSelect={onSelect} handle={view3d} dim={dim} labels={labels} numbers={numbers} generated={generated}
                            opacity={partOpacity / 100} boardOpacity={boardOpacity / 100} pick={pick} autoZoom={autoZoom} />}
         {!in3d && sides.map((s) => (
-          <BoardSide key={through ? "combined" : s} side={s} model={model} selection={selection} onSelect={onSelect} labels={labels} marker={marker}
+          <BoardSide key={through ? "combined" : s} side={s} model={model} selection={selection} onSelect={onSelect} labels={labels} numbers={prints && numbers} marker={marker}
                      autoZoom={autoZoom} rotation={rotation} flip={mirrored} vector={vector} look={look} handle={handles[s]}
                      locked={locked} onView={onView(s)} dim={dim} cadLayers={cadLayers} through={through} pick={pick}
                      dark={dark} diff={look === "cad" ? diff : null} partOpacity={partOpacity / 100} place={place?.side === s ? place : null} />
@@ -300,8 +310,9 @@ function PartHighlight({ fps, pads, dashed }: { fps: Footprint[]; pads: string; 
   );
 }
 
-function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotation, flip, vector, look, handle, locked, onView, dim, cadLayers, through, pick, marker, dark, diff, partOpacity, place }: {
+function BoardSide({ side, model, selection, onSelect, labels, numbers, autoZoom, rotation, flip, vector, look, handle, locked, onView, dim, cadLayers, through, pick, marker, dark, diff, partOpacity, place }: {
   side: Side; model: Model; selection: Selection | null; onSelect: (s: Selection) => void; labels: boolean; marker?: Marker | null;
+  numbers: boolean; // print the chips' part numbers on them (rendered look)
   autoZoom: boolean; rotation: number; flip: boolean; vector: boolean; look: BoardLook; handle: RefObject<PanZoomHandle | null>;
   locked: boolean; onView?: (c: [number, number], z: number, immediate: boolean) => void; dim: boolean; cadLayers: string;
   through: boolean; // this side with the other seen through it (CAD look)
@@ -337,6 +348,18 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
       live = false;
     };
   }, [info, look, side, b, cadLayers, through]);
+
+  // the numbers on the chips, on their faces' colours in the picture
+  const [prints, setPrints] = useState<Print[]>([]);
+  useEffect(() => {
+    let live = true;
+    if (numbers && look === "render") picturePrints(model, side).then((p) => live && setPrints(p)).catch(() => {}); // 3D data that cannot be read: the picture as it is
+    else setPrints([]);
+    return () => {
+      live = false;
+    };
+  }, [numbers, look, side, model]);
+  const printed = useMemo(() => new Map(prints.map((p) => [p.ref, p])), [prints]);
 
   const bd = useMemo(() => (diff && !through ? boardDiff(model, diff.dm, side, cadLayers.split(","), diff.look, dark) : null),
     [diff, through, model, side, cadLayers, dark]);
@@ -410,6 +433,7 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
         {(z, visible) => (
           <>
             {bd && <DiffFrames frames={bd.frames} />}
+            {prints.length > 0 && partOpacity > 0 && <Numbers prints={prints} labels={labels} opacity={partOpacity} />}
             {dim && (refs.size > 0 || nets.size > 0) && (
               <rect x={-info.w} y={-info.h} width={info.w * 3} height={info.h * 3} fill="#000" opacity={0.7} />
             )}
@@ -419,7 +443,8 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
             {netPaths && <NetHighlight paths={netPaths} />}
             {partFps.length > 0 && <PartHighlight fps={partFps} pads={partPads} />}
             {labels && back && <Labels fps={back.fps} z={z} visible={visible} upright={uprightTransform(rotation, mirror)} refs={refs} faint />}
-            {labels && <Labels fps={idx.fps} z={z} visible={visible} upright={uprightTransform(rotation, mirror)} refs={refs} />}
+            {labels && <Labels fps={idx.fps} z={z} visible={visible} upright={uprightTransform(rotation, mirror)} refs={refs}
+                                printed={partOpacity > 0 ? printed : undefined} turned={(m) => reading(m, rotation, mirror)} />}
             {/* a finding: a white ring with a dark halo, seen on every layer colour */}
             {marker?.where === "board" && (!marker.side || marker.side === side || through) && (() => {
               const d = circlesPath(marker.pts.map(([x, y]) => [x, y, Math.max(0.3, 16 / z)]))
@@ -443,20 +468,90 @@ function BoardSide({ side, model, selection, onSelect, labels, autoZoom, rotatio
   );
 }
 
-// faint: the far side's labels in the combined view
-function Labels({ fps, z, visible, upright, refs, faint }: { fps: Footprint[]; z: number; visible: Box; upright: string; refs: Set<string>; faint?: boolean }) {
+/** A part's printed number, with its face's colour in the picture. */
+interface Print {
+  mark: Marking;
+  face: number[];
+  ref: string;
+}
+
+const pictured = new WeakMap<Model, Partial<Record<Side, Promise<Print[]>>>>();
+/** What is printed on the parts in a side's rendered picture; worked out once. */
+function picturePrints(model: Model, side: Side): Promise<Print[]> {
+  const known = pictured.get(model) ?? {};
+  pictured.set(model, known);
+  return (known[side] ??= (async () => {
+    const b = model.data.board, r = b.renders?.[side];
+    if (r === undefined) return [];
+    const marks = (await partMarkings(model)).filter((m) => m.back === (side === "B"));
+    const faces = await pictureColours(r, side, b.bbox, marks.map((m) => (m.plain.length ? m.plain : [m.at])));
+    return marks.map((mark, i) => ({ mark, face: faces[i], ref: b.footprints[mark.part].ref }));
+  })());
+}
+
+/** Which way a label along the text on a part runs, so that it can be read in this view whichever
+ * way the part lies: from the left or from below. */
+function reading(m: Marking, rotation: number, mirror: boolean): { right: [number, number]; down: [number, number] } {
+  const a = (rotation * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  const seen = ([x, y]: [number, number]): [number, number] => [(mirror ? -x : x) * c - y * s, (mirror ? -x : x) * s + y * c];
+  const flip = (v: [number, number], on: boolean): [number, number] => (on ? [-v[0], -v[1]] : v);
+  const r = seen(m.right), right = flip(m.right, r[0] < -0.01 || (r[0] < 0.01 && r[1] > 0));
+  const [rx, ry] = seen(right), d = seen(m.down);
+  return { right, down: flip(m.down, -ry * d[0] + rx * d[1] < 0) };
+}
+/** With the references shown, a part's own takes this much of the room its number is in. */
+const REF_ROOM = 0.36;
+const share = (m: Marking) => {
+  const tall = ((m.lines.length - 1) * LINE + CAPS) * m.size, ref = Math.min(REF_ROOM * m.room[1], 2.2);
+  return { ref, scale: Math.min(1, ((m.room[1] - ref) * 0.86) / tall) };
+};
+
+/** The chips' numbers in the rendered look, over patches that hide what the picture has there. */
+const Numbers = memo(function Numbers({ prints, labels, opacity }: { prints: Print[]; labels: boolean; opacity: number }) {
+  return (
+    <g opacity={opacity} style={{ fontFamily: FONT, fontWeight: WEIGHT }}>
+      {prints.map(({ mark: m, face, ref }) => {
+        const { right, down } = m, { ref: over, scale } = labels ? share(m) : { ref: 0, scale: 1 };
+        const x = m.at[0] + (down[0] * over) / 2, y = m.at[1] + (down[1] * over) / 2;
+        return (
+          <g key={ref}>
+            {m.patches.length > 0 && <path d={m.patches.map((p) => `M${p.map((q) => q.map((v) => v.toFixed(3)).join(" ")).join("L")}Z`).join("")} fill={`rgb(${face.join()})`} />}
+            <g transform={`matrix(${right.join()},${down.join()},${x},${y})`} fill={`rgb(${ink(face).join()})`} fontSize={m.size * scale} textAnchor="middle">
+              {m.lines.map((l, i) => (
+                <text key={i} y={((i - (m.lines.length - 1) / 2) * LINE + CAPS / 2) * m.size * scale}>{l}</text>
+              ))}
+            </g>
+          </g>
+        );
+      })}
+    </g>
+  );
+});
+
+// faint: the far side's labels in the combined view; printed: the parts with their number on them,
+// which have the reference over it, along with it
+function Labels({ fps, z, visible, upright, refs, faint, printed, turned }: {
+  fps: Footprint[]; z: number; visible: Box; upright: string; refs: Set<string>; faint?: boolean;
+  printed?: Map<string, Print>; turned?: (m: Marking) => { right: [number, number]; down: [number, number] };
+}) {
   return (
     <g className="font-mono" style={{ paintOrder: "stroke" }}>
       {fps.map((f) => {
         const w = f.box[2] - f.box[0], h = f.box[3] - f.box[1];
-        const size = Math.min(Math.max(Math.min(w, h) * 0.38, 0.25), 2.2);
+        const m = printed?.get(f.ref)?.mark, over = m ? share(m).ref : 0;
+        const size = m ? over * 0.95 : Math.min(Math.max(Math.min(w, h) * 0.38, 0.25), 2.2);
         const sel = refs.has(f.ref);
         if ((size * z < 7 && !sel) || !boxesOverlap(f.box, visible)) return null; // unreadable or off screen
-        const cx = (f.box[0] + f.box[2]) / 2, cy = (f.box[1] + f.box[3]) / 2;
+        let cx = (f.box[0] + f.box[2]) / 2, cy = (f.box[1] + f.box[3]) / 2, way = upright;
+        if (m && turned) {
+          const { right, down } = turned(m), up = (m.room[1] - over) / 2;
+          [cx, cy] = [m.at[0] - m.down[0] * up, m.at[1] - m.down[1] * up]; // over the text, as that lies
+          way = `matrix(${right.join()},${down.join()},0,0)`;
+        }
         return (
           <text
             key={f.ref}
-            transform={`translate(${cx} ${cy}) ${upright}`}
+            transform={`translate(${cx} ${cy}) ${way}`}
             fontSize={sel ? Math.max(size, 11 / z) : size}
             textAnchor="middle"
             dominantBaseline="central"

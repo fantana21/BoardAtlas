@@ -9,7 +9,8 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build && vite build -c vite.portal.config.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types tests/*.test.ts"
   },
   "dependencies": {
     "lucide-react": "^1.89.0",

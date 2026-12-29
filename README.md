@@ -55,6 +55,10 @@ sides, and the inspector (folded here) lists its pages and pads.*
   in, sized by the IPC footprint name (`CAPC1005X06N` = 1.0 × 0.5 × 0.6 mm) or the fabrication
   outline; stitching vias, test points, holes and logos get none. **Generated** hides all these
   bodies in 3D.
+- **Part numbers:** ICs, transistors and diodes carry their part number in the rendered look
+  and in 3D, as real ones do, in place of what their 3D model has there (makers' logos). It
+  comes from the fields `MPN` or `MANUFACTURER PART NUMBER 1`, else from the value, and runs
+  the way pin 1 tells. The **T** button shows the models' own markings again.
 - **Opacity:** how solid the parts are, in 3D and in the rendered look, down to hidden: see
   what is under them. In 3D also the board itself: a selected net stays lit, with its tracks
   and vias on the inner layers (their pours are not drawn).

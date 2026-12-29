@@ -6,54 +6,15 @@
 // selection), which lights up the board's surface and the leads standing on the net's pads.
 import { useEffect, useImperativeHandle, useRef, useState, type RefObject } from "react";
 import { hitBoard, hitPad, netHighlight, sideIndex } from "./boardIndex";
-import { boxUnion, gunzipBytes, selectBoardNet, selectParts, svgUrl, type Box, type Model, type Selection, type Side } from "./data";
+import { boxUnion, selectBoardNet, selectParts, svgUrl, type Box, type Model, type Selection, type Side } from "./data";
 import { padsPath } from "./geom";
+import { FONT, ink, LINE, WEIGHT, type Marking } from "./marking";
+import { loadScene, partMarkings } from "./parts3d";
+import { cross, dot, faceNormals, mul, norm, perspective, sub3, type M4, type Scene, type V3 } from "./scene";
 
 export interface Board3DHandle {
   view: (v: "above" | "below" | "fit") => void;
 }
-
-declare global {
-  interface Window {
-    KV_3D?: string; // gzipped, the compact form (see compact_3d in viewer.py)
-    KV_GLB?: string; // gzipped glTF (pages made by 0.3.0)
-  }
-}
-
-export const has3D = () => !!window.KV_3D || !!window.KV_GLB;
-
-// ---------------------------------------------------------------------------- small matrix maths
-type M4 = Float32Array;
-const ident = (): M4 => new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-function mul(a: M4, b: M4): M4 {
-  const o = new Float32Array(16);
-  for (let c = 0; c < 4; c++)
-    for (let r = 0; r < 4; r++)
-      o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
-  return o;
-}
-function trs(t?: number[], q?: number[], s?: number[]): M4 {
-  const [x, y, z, w] = q ?? [0, 0, 0, 1], [sx, sy, sz] = s ?? [1, 1, 1];
-  const m = new Float32Array([
-    (1 - 2 * (y * y + z * z)) * sx, 2 * (x * y + z * w) * sx, 2 * (x * z - y * w) * sx, 0,
-    2 * (x * y - z * w) * sy, (1 - 2 * (x * x + z * z)) * sy, 2 * (y * z + x * w) * sy, 0,
-    2 * (x * z + y * w) * sz, 2 * (y * z - x * w) * sz, (1 - 2 * (x * x + y * y)) * sz, 0,
-    t?.[0] ?? 0, t?.[1] ?? 0, t?.[2] ?? 0, 1,
-  ]);
-  return m;
-}
-function perspective(fovy: number, aspect: number, near: number, far: number): M4 {
-  const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
-  return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0]);
-}
-type V3 = [number, number, number];
-const sub3 = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const norm = (a: V3): V3 => {
-  const l = Math.hypot(...a) || 1;
-  return [a[0] / l, a[1] / l, a[2] / l];
-};
-const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 // ---------------------------------------------------------------------------- the board's colours
 // KiCad's stackup colour names (sRGB) and the copper finishes
@@ -119,30 +80,6 @@ async function surface(model: Model, side: Side, box: number[], px: number): Pro
   return out;
 }
 
-// ---------------------------------------------------------------------------- glTF
-interface Gltf {
-  nodes: { name?: string; mesh?: number; children?: number[]; matrix?: number[]; translation?: number[]; rotation?: number[]; scale?: number[] }[];
-  meshes: { primitives: { attributes: Record<string, number>; indices?: number; material?: number; mode?: number }[] }[];
-  accessors: { bufferView?: number; byteOffset?: number; componentType: number; count: number; type: string; min?: number[]; max?: number[] }[];
-  bufferViews: { byteOffset?: number; byteLength: number; byteStride?: number }[];
-  materials?: { pbrMetallicRoughness?: { baseColorFactor?: number[]; metallicFactor?: number } }[];
-  scenes: { nodes: number[] }[];
-  scene?: number;
-}
-function parseGlb(buf: ArrayBuffer): { json: Gltf; bin: Uint8Array } {
-  const dv = new DataView(buf);
-  if (dv.getUint32(0, true) !== 0x46546c67) throw new Error("not a glTF file");
-  let off = 12, json: Gltf | null = null, bin: Uint8Array | null = null;
-  while (off + 8 <= buf.byteLength) {
-    const len = dv.getUint32(off, true), type = dv.getUint32(off + 4, true);
-    if (type === 0x4e4f534a) json = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, off + 8, len)));
-    else if (type === 0x004e4942) bin = new Uint8Array(buf, off + 8, len);
-    off += 8 + len;
-  }
-  if (!json || !bin) throw new Error("incomplete glTF file");
-  return { json, bin };
-}
-
 // ---------------------------------------------------------------------------- shaders
 // one draw for everything: each vertex carries its colour (sRGB; alpha 1 on the board, 0.5 on
 // stand-ins, 0 on models) and its part (footprint index + 1, 0: none); which parts are selected
@@ -171,6 +108,16 @@ void main() {
 const LEAD = `
 bool metal(vec3 c) { return max(c.r, max(c.g, c.b)) > 0.45 && abs(c.r - c.b) < 0.35; }
 bool lead(vec3 c, float away) { return vBoard < 0.25 && (c.r > 0.4 && c.r - c.b > 0.35 || metal(c) && away < 1.5); }`;
+const LIGHT = `
+vec3 light(vec3 base, vec3 n, vec3 v, float spec, float shine, float lit) {
+  vec3 key = normalize(vec3(-0.35, 0.75, 0.55)), fill = normalize(vec3(0.55, -0.15, 0.6));
+  float hemi = dot(n, uSky) * 0.5 + 0.5;
+  vec3 c = base * (0.28 + 0.32 * hemi)
+         + base * (0.72 * max(dot(n, key), 0.0) + 0.22 * max(dot(n, fill), 0.0))
+         + vec3(spec) * pow(max(dot(n, normalize(key + v)), 0.0), shine);
+  // dimmed as the flat views are: by how it looks on the screen, not in linear light
+  return mix(pow(c, vec3(1.0 / 2.2)), vec3(0.02, 0.022, 0.03), uDim * (1.0 - lit) * 0.72);
+}`;
 const FS = `#version 300 es
 precision highp float;
 in vec3 vN; in vec3 vWN; in vec3 vWorld; in vec3 vView; in vec3 vColour;
@@ -179,6 +126,7 @@ uniform sampler2D uTexF, uTexB, uHiF, uHiB; uniform vec4 uTexBox, uHiBox; unifor
 uniform vec3 uSky; uniform vec3 uTint; uniform float uDim, uOpacity;
 out vec4 o;
 ${LEAD}
+${LIGHT}
 void main() {
   vec3 n = normalize(vN), wn = normalize(vWN);
   if (!gl_FrontFacing) { n = -n; wn = -wn; }
@@ -198,15 +146,38 @@ void main() {
     float over = vWorld.y - uFaces.x, under = uFaces.y - vWorld.y;
     if (lead(base, max(over, under))) lit = max(lit, smoothstep(0.3, 0.7, over > under ? front.g : back.g));
   }
-  base = mix(base, uTint, lit * 0.9);
-  vec3 v = normalize(-vView);
-  vec3 key = normalize(vec3(-0.35, 0.75, 0.55)), fill = normalize(vec3(0.55, -0.15, 0.6));
-  float hemi = dot(n, uSky) * 0.5 + 0.5;
-  vec3 c = base * (0.28 + 0.32 * hemi)
-         + base * (0.72 * max(dot(n, key), 0.0) + 0.22 * max(dot(n, fill), 0.0))
-         + vec3(spec) * pow(max(dot(n, normalize(key + v)), 0.0), shine);
-  // dimmed as the flat views are: by how it looks on the screen, not in linear light
-  o = vec4(mix(pow(c, vec3(1.0 / 2.2)), vec3(0.02, 0.022, 0.03), uDim * (1.0 - lit) * 0.72), 1.0) * (board ? mix(uOpacity, 1.0, lit) : uOpacity); // lit copper stays when the board fades
+  o = vec4(light(mix(base, uTint, lit * 0.9), n, normalize(-vView), spec, shine, lit), 1.0) * (board ? mix(uOpacity, 1.0, lit) : uOpacity); // lit copper stays when the board fades
+}`;
+// what is printed on the parts (see marking.ts), over their faces and lit like them: a patch in the
+// face's colour over the old marks (no picture: vAt.x is -1), and the text, from a picture of all texts
+const PRINT_VS = `#version 300 es
+in vec3 aPos; in vec2 aAt; in vec4 aColour; in float aPart;
+uniform mat4 uView, uProj; uniform sampler2D uSel; uniform int uSelW;
+out vec2 vAt; out vec3 vN; out vec3 vView; out vec3 vColour; flat out float vOn;
+void main() {
+  vec4 v = uView * vec4(aPos, 1.0);
+  vView = v.xyz;
+  vN = mat3(uView) * vec3(0.0, aColour.a > 0.5 ? 1.0 : -1.0, 0.0);
+  vColour = pow(aColour.rgb, vec3(2.2));
+  vAt = aAt;
+  int id = int(aPart + 0.5);
+  vOn = texelFetch(uSel, ivec2(id % uSelW, id / uSelW), 0).r;
+  gl_Position = uProj * v;
+}`;
+const PRINT_FS = `#version 300 es
+precision highp float;
+in vec2 vAt; in vec3 vN; in vec3 vView; in vec3 vColour; flat in float vOn;
+uniform sampler2D uTexts; uniform vec3 uSky; uniform vec3 uTint; uniform float uDim, uOpacity;
+out vec4 o;
+${LIGHT}
+void main() {
+  vec3 n = normalize(vN), v = normalize(-vView);
+  if (dot(n, v) < 0.0) discard; // from inside the part
+  float text = texture(uTexts, vAt).r;
+  bool patch_ = vAt.x < -0.5, metal = max(vColour.r, max(vColour.g, vColour.b)) > 0.45 && abs(vColour.r - vColour.b) < 0.35;
+  vec3 base = patch_ ? mix(vColour, uTint, vOn * 0.9) : mix(vColour, vec3(0.01), vOn); // dark on a selected part
+  float a = patch_ ? 1.0 : text;
+  o = vec4(light(base, n, v, patch_ ? (metal ? 0.45 : 0.18) : 0.05, metal ? 64.0 : 40.0, vOn), 1.0) * a * uOpacity;
 }`;
 // for picking: each part in its own colour (the board, part 0, in black: it hides what is behind
 // it), alpha less than 1 on its leads
@@ -288,52 +259,26 @@ function program(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgr
   return p;
 }
 
-const SIZES: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
-const BYTES: Record<number, number> = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 };
-
-/** Normals of a mesh from its faces: smooth where faces share vertices, sharp where they don't. */
-function faceNormals(P: ArrayLike<number>, I: ArrayLike<number>): Float32Array {
-  const N = new Float32Array(P.length);
-  for (let t = 0; t + 2 < I.length; t += 3) {
-    const i0 = I[t] * 3, i1 = I[t + 1] * 3, i2 = I[t + 2] * 3;
-    const f = cross([P[i1] - P[i0], P[i1 + 1] - P[i0 + 1], P[i1 + 2] - P[i0 + 2]], [P[i2] - P[i0], P[i2 + 1] - P[i0 + 1], P[i2 + 2] - P[i0 + 2]]);
-    for (const v of [i0, i1, i2]) for (let k = 0; k < 3; k++) N[v + k] += f[k];
-  }
-  for (let i = 0; i < N.length; i += 3) {
-    const l = Math.hypot(N[i], N[i + 1], N[i + 2]) || 1;
-    N[i] /= l;
-    N[i + 1] /= l;
-    N[i + 2] /= l;
-  }
-  return N;
-}
-
-type Source = { compact: ArrayBuffer } | { glb: { json: Gltf; bin: Uint8Array } };
-
 /** The scene as one piece for the GPU, drawn in one go: the model's pieces placed in mm (y up, x
  * and z as the board's x and y), plus the stand-in boxes. Returns it and the board's top and
  * bottom height. */
-function buildScene(gl: WebGL2RenderingContext, model: Model, source: Source) {
+function buildScene(gl: WebGL2RenderingContext, model: Model, { placed, boardTop, boardBottom }: Scene) {
   const b = model.data.board;
   interface Piece { pos: Float32Array; nrm: Float32Array; idx: Uint32Array; rgba: number[]; part: number }
   const pieces: Piece[] = [];
   const extents = new Map<number, number[]>(); // part -> min x, y, z, max x, y, z (mm)
-  let boardTop = -Infinity, boardBottom = Infinity;
-  // a mesh placed by matrix m; rgb as sRGB bytes
-  const place = (pos: ArrayLike<number>, nrm: ArrayLike<number> | null, idx: ArrayLike<number> | null, m: M4, rgb: number[], part: number, board: boolean, standin = false) => {
+  const normals = new Map<ArrayLike<number>, ArrayLike<number>>(); // worked out once per mesh
+  for (const { pos, nrm, idx, m, rgb, part, board, standin } of placed) {
     const n = pos.length / 3, P = new Float32Array(n * 3), N = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) {
       const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
       P[i * 3] = m[0] * x + m[4] * y + m[8] * z + m[12];
       P[i * 3 + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
       P[i * 3 + 2] = m[2] * x + m[6] * y + m[10] * z + m[14];
-      if (board) {
-        boardTop = Math.max(boardTop, P[i * 3 + 1]);
-        boardBottom = Math.min(boardBottom, P[i * 3 + 1]);
-      }
     }
     const I = idx ? Uint32Array.from(idx) : Uint32Array.from({ length: n }, (_, i) => i);
-    const local = nrm ?? faceNormals(pos, I);
+    let local = nrm ?? normals.get(pos);
+    if (!local) normals.set(pos, (local = faceNormals(pos, I)));
     for (let i = 0; i < n; i++) {
       const x = local[i * 3], y = local[i * 3 + 1], z = local[i * 3 + 2];
       const a = m[0] * x + m[4] * y + m[8] * z, c = m[1] * x + m[5] * y + m[9] * z, d = m[2] * x + m[6] * y + m[10] * z;
@@ -352,153 +297,12 @@ function buildScene(gl: WebGL2RenderingContext, model: Model, source: Source) {
         }
       extents.set(part, box);
     }
-  };
-
-  if ("compact" in source) {
-    // the compact form (compact_3d in viewer.py): pieces once, then where each is placed
-    const dv = new DataView(source.compact);
-    let at = 0;
-    const u32 = () => ((at += 4), dv.getUint32(at - 4, true));
-    const f32 = () => ((at += 4), dv.getFloat32(at - 4, true));
-    const pad = () => (at += (4 - (at % 4)) % 4);
-    if (String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3)) !== "BA3D") throw new Error("not BoardAtlas 3D data");
-    at = 4;
-    const version = u32();
-    if (version !== 4) throw new Error(`its 3D data (form ${version}) is newer than this viewer`);
-    const nc = u32(), np = u32(), nm = u32(), npl = u32();
-    const colours: number[][] = [];
-    for (let i = 0; i < nc; i++, at += 4) colours.push([dv.getUint8(at), dv.getUint8(at + 1), dv.getUint8(at + 2)]);
-    const kept: { pos: Float32Array; nrm: Float32Array; idx: Uint32Array; colour: number }[] = [];
-    for (let k = 0; k < np; k++) {
-      const nv = u32(), ni = u32(), colour = u32(), small = u32();
-      const lo = [f32(), f32(), f32()], step = [f32(), f32(), f32()];
-      const pos = new Float32Array(nv * 3), q = [0, 0, 0];
-      for (let i = 0; i < nv * 3; i++, at += 2) {
-        const a = i % 3;
-        q[a] = (q[a] + dv.getUint16(at, true)) & 0xffff;
-        pos[i] = lo[a] + q[a] * step[a];
-      }
-      pad();
-      const idx = new Uint32Array(ni);
-      let top = -1;
-      for (let i = 0; i < ni; i++) {
-        const z = small ? dv.getUint16(at, true) : dv.getUint32(at, true);
-        at += small ? 2 : 4;
-        const v = (z & 1 ? -((z + 1) / 2) : z / 2) + top + 1;
-        idx[i] = v;
-        if (v > top) top = v;
-      }
-      pad();
-      kept.push({ pos, nrm: faceNormals(pos, idx), idx, colour });
-    }
-    const where: M4[] = [];
-    for (let i = 0; i < nm; i++) {
-      const m = ident();
-      for (let c = 0; c < 4; c++) for (let r = 0; r < 3; r++) m[c * 4 + r] = f32();
-      where.push(m);
-    }
-    for (let i = 0; i < npl; i++) {
-      const k = u32(), w = u32(), part = u32(), flags = u32();
-      const p = kept[k];
-      place(p.pos, p.nrm, p.idx, where[w], colours[p.colour], part, (flags & 1) === 1);
-    }
-  } else {
-  const { json, bin } = source.glb;
-  const refIndex = new Map(b.footprints.map((f, i) => [f.ref, i]));
-  const bboxArea = Math.max((b.bbox[2] - b.bbox[0]) * (b.bbox[3] - b.bbox[1]), 1);
-  const dv = new DataView(bin.buffer, bin.byteOffset, bin.byteLength);
-  const read = new Map<number, Float32Array | Uint32Array>();
-  const accessor = (ai: number): Float32Array | Uint32Array => {
-    let out = read.get(ai);
-    if (out) return out;
-    const a = json.accessors[ai], bv = json.bufferViews[a.bufferView!], size = SIZES[a.type], bytes = BYTES[a.componentType];
-    const stride = bv.byteStride || size * bytes, start = (bv.byteOffset ?? 0) + (a.byteOffset ?? 0), float = a.componentType === 5126;
-    out = float ? new Float32Array(a.count * size) : new Uint32Array(a.count * size);
-    for (let i = 0; i < a.count; i++)
-      for (let k = 0; k < size; k++) {
-        const o = start + i * stride + k * bytes;
-        out[i * size + k] = float ? dv.getFloat32(o, true) : bytes === 4 ? dv.getUint32(o, true) : bytes === 2 ? dv.getUint16(o, true) : dv.getUint8(o);
-      }
-    read.set(ai, out);
-    return out;
-  };
-
-  const srgb = (c: number) => Math.round(255 * Math.pow(Math.min(1, Math.max(0, c)), 1 / 2.2));
-
-  const toMm = trs(undefined, undefined, [1000, 1000, 1000]);
-  const walk = (ni: number, parent: M4, part: number, board: boolean) => {
-    const n = json.nodes[ni];
-    const world = mul(parent, n.matrix ? new Float32Array(n.matrix) : trs(n.translation, n.rotation, n.scale));
-    if (n.mesh !== undefined)
-      for (const p of json.meshes[n.mesh].primitives) {
-        if ((p.mode ?? 4) !== 4 || p.attributes.POSITION === undefined) continue;
-        const f = json.materials?.[p.material ?? -1]?.pbrMetallicRoughness?.baseColorFactor ?? [0.6, 0.6, 0.6, 1];
-        place(accessor(p.attributes.POSITION), p.attributes.NORMAL !== undefined ? accessor(p.attributes.NORMAL) : null,
-              p.indices !== undefined ? accessor(p.indices) : null, world, [srgb(f[0]), srgb(f[1]), srgb(f[2])], part, board);
-      }
-    for (const c of n.children ?? []) walk(c, world, part, board);
-  };
-  // the scene's top nodes are the parts (named by reference) and the board; a node without a
-  // reference is a part if it sits where a footprint is, else the board when it is board-sized
-  const fpAt = new Map(b.footprints.map((f, i) => [`${f.x.toFixed(2)},${f.y.toFixed(2)}`, i]));
-  const extent = (ni: number): number => {
-    let area = 0;
-    const visit = (k: number) => {
-      const n = json.nodes[k];
-      if (n.mesh !== undefined)
-        for (const p of json.meshes[n.mesh].primitives) {
-          const a = json.accessors[p.attributes.POSITION];
-          if (a.min && a.max) area = Math.max(area, (a.max[0] - a.min[0]) * (a.max[2] - a.min[2]) * 1e6);
-        }
-      (n.children ?? []).forEach(visit);
-    };
-    visit(ni);
-    return area;
-  };
-  const roots = json.scenes[json.scene ?? 0].nodes;
-  const tops = roots.flatMap((r) => (json.nodes[r].mesh === undefined && !refIndex.has(json.nodes[r].name ?? "") ? json.nodes[r].children ?? [] : [r]));
-  const r0 = json.nodes[roots[0]];
-  const rootMatrix = r0.mesh === undefined && !refIndex.has(r0.name ?? "") ? (r0.matrix ? new Float32Array(r0.matrix) : trs(r0.translation, r0.rotation, r0.scale)) : ident();
-  const base = mul(toMm, rootMatrix);
-  for (const ni of tops) {
-    const n = json.nodes[ni];
-    let fp = refIndex.get(n.name ?? "");
-    if (fp === undefined && n.translation) fp = fpAt.get(`${(n.translation[0] * 1000).toFixed(2)},${(n.translation[2] * 1000).toFixed(2)}`);
-    walk(ni, base, fp === undefined ? 0 : fp + 1, fp === undefined && extent(ni) > bboxArea * 0.4);
-  }
-  }
-  const refIndex = new Map(b.footprints.map((f, i) => [f.ref, i]));
-  if (!isFinite(boardTop)) {
-    boardTop = b.look?.thickness ?? 1.6;
-    boardBottom = 0;
-  }
-  // stand-ins: a unit box, placed and sized per part (not where KiCad's export brings one already,
-  // as KiCad 10's does: two in the same place flicker)
-  if (b.standins?.length) {
-    const there = new Set(extents.keys());
-    const P: number[] = [], N: number[] = [], I: number[] = [];
-    const faces: [V3, V3, V3][] = [[[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 1, 0], [0, 0, -1]], [[0, 1, 0], [0, 0, 1], [1, 0, 0]],
-      [[0, -1, 0], [0, 0, -1], [1, 0, 0]], [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [-1, 0, 0], [0, 1, 0]]];
-    for (const [n, u, v] of faces) {
-      const k = P.length / 3;
-      for (const [su, sv] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-        P.push(...[0, 1, 2].map((i) => 0.5 * (n[i] + su * u[i] + sv * v[i])));
-        N.push(...n);
-      }
-      I.push(k, k + 1, k + 2, k, k + 2, k + 3);
-    }
-    for (const [ref, x, y, lx, ly, h, angle, side, colour] of b.standins) {
-      const part = (refIndex.get(ref) ?? -1) + 1;
-      if (there.has(part)) continue;
-      const a = (angle * Math.PI) / 180, yc = side === "B" ? boardBottom - h / 2 : boardTop + h / 2;
-      place(P, N, I, trs([x, yc, y], [0, Math.sin(a / 2), 0, Math.cos(a / 2)], [lx, h, ly]),
-            [1, 3, 5].map((i) => parseInt(colour.slice(i, i + 2), 16)), part, false, true);
-    }
   }
 
   // all of it in one set of buffers, in groups that can be drawn or left out on their own: the
   // board, the parts on the front and on the back, the stand-ins (KiCad's export brings them as
   // bodies like any other) on the front and on the back
+  const refIndex = new Map(b.footprints.map((f, i) => [f.ref, i]));
   const generated = new Set((b.standins ?? []).map(([ref]) => (refIndex.get(ref) ?? -1) + 1));
   generated.delete(0);
   const middle = (boardTop + boardBottom) / 2;
@@ -544,6 +348,88 @@ function buildScene(gl: WebGL2RenderingContext, model: Model, source: Source) {
   return { vao, groups, generated, boardTop, boardBottom, extents };
 }
 
+/** What is printed on the parts, for the GPU: one picture with all texts, and the patches and texts
+ * in the scene's groups (front, back, stand-ins on the front, on the back). */
+function buildPrints(gl: WebGL2RenderingContext, marks: Marking[], generated: Set<number>) {
+  const px = 56, margin = 10, wide = 2048; // the font's size in the picture
+  const paper = document.createElement("canvas"), ctx = paper.getContext("2d")!;
+  const font = (size: number) => `${WEIGHT} ${size}px ${FONT}`;
+  // each text once, in rows
+  const texts = new Map<string, { lines: string[]; x: number; y: number; w: number; h: number; px: number }>();
+  ctx.font = font(px);
+  let x = 0, y = 0, row = 0;
+  for (const m of [...marks].sort((p, q) => p.lines.length - q.lines.length)) {
+    const key = m.lines.join("\n");
+    if (texts.has(key)) continue;
+    const full = Math.max(...m.lines.map((l) => ctx.measureText(l).width)), size = Math.min(px, (px * (wide - 2 * margin)) / full);
+    const w = Math.ceil((full * size) / px) + 2 * margin, h = Math.ceil(m.lines.length * LINE * size) + 2 * margin;
+    if (x + w > wide) {
+      x = 0;
+      y += row;
+      row = 0;
+    }
+    texts.set(key, { lines: m.lines, x, y, w, h, px: size });
+    x += w;
+    row = Math.max(row, h);
+  }
+  paper.width = wide;
+  paper.height = Math.max(1, y + row);
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, paper.width, paper.height);
+  ctx.fillStyle = "#fff";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const t of texts.values()) {
+    ctx.font = font(t.px);
+    t.lines.forEach((l, i) => ctx.fillText(l, t.x + t.w / 2, t.y + t.h / 2 + (i - (t.lines.length - 1) / 2) * LINE * t.px + 0.04 * t.px));
+  }
+  const texture = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, paper);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
+  if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+
+  const v: number[] = [], colours: number[] = [], groups: [number, number][] = [];
+  const quad = (corners: number[][], height: number, at: number[][], rgb: number[], m: Marking) => {
+    for (const k of [0, 1, 2, 0, 2, 3]) {
+      v.push(corners[k][0], height, corners[k][1], at[k][0], at[k][1], m.part + 1);
+      colours.push(...rgb, m.back ? 0 : 255);
+    }
+  };
+  for (let g = 0; g < 4; g++) {
+    const from = v.length / 6, mine = marks.filter((m) => (generated.has(m.part + 1) ? 2 : 0) + +m.back === g), out = g % 2 ? -1 : 1;
+    // all patches first, so that no text lies under one
+    for (const m of mine) for (const p of m.patches) quad(p, m.height + out * 0.008, [[-1, 0], [-1, 0], [-1, 0], [-1, 0]], m.face, m);
+    for (const m of mine) {
+      const t = texts.get(m.lines.join("\n"))!, k = m.size / t.px / 2;
+      const corner = (a: number, b: number) => [m.at[0] + a * t.w * k * m.right[0] + b * t.h * k * m.down[0], m.at[1] + a * t.w * k * m.right[1] + b * t.h * k * m.down[1]];
+      const u1 = t.x / paper.width, u2 = (t.x + t.w) / paper.width, v1 = t.y / paper.height, v2 = (t.y + t.h) / paper.height;
+      quad([corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)], m.height + out * 0.016, [[u1, v1], [u2, v1], [u2, v2], [u1, v2]], ink(m.face), m);
+    }
+    groups.push([from, v.length / 6 - from]);
+  }
+  const prog = program(gl, PRINT_VS, PRINT_FS), vao = gl.createVertexArray()!;
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
+  for (const [name, size, at] of [["aPos", 3, 0], ["aAt", 2, 12], ["aPart", 1, 20]] as const) {
+    const loc = gl.getAttribLocation(prog, name);
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 24, at);
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(colours), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, "aColour");
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+  gl.bindVertexArray(null);
+  return { prog, vao, texture, groups };
+}
+
 // ---------------------------------------------------------------------------- the view
 interface Camera {
   target: V3;
@@ -552,14 +438,16 @@ interface Camera {
   phi: number; // above the board (positive) or below
 }
 const FOV = (32 * Math.PI) / 180;
+const TINT = [0.96, 0.36, 0.01]; // of what is selected: amber, in linear light
 
-export function Board3D({ model, selection, onSelect, handle, dim, labels, generated, opacity, boardOpacity, pick, autoZoom }: {
+export function Board3D({ model, selection, onSelect, handle, dim, labels, numbers, generated, opacity, boardOpacity, pick, autoZoom }: {
   model: Model;
   selection: Selection | null;
   onSelect: (s: Selection) => void;
   handle: RefObject<Board3DHandle | null>;
   dim: boolean; // fade what is not selected
   labels: boolean; // the parts' references over them
+  numbers: boolean; // the chips' part numbers printed on them, in place of the makers' logos
   generated: boolean; // show the bodies given to parts without a 3D model
   opacity: number; // of the parts: 1 solid, 0 hidden
   boardOpacity: number; // of the board itself; what is selected stays, on the inner layers too
@@ -570,6 +458,8 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
   const overlay = useRef<HTMLCanvasElement>(null);
   const labelsRef = useRef(labels);
   labelsRef.current = labels;
+  const numbersRef = useRef(numbers);
+  numbersRef.current = numbers;
   const generatedRef = useRef(generated);
   generatedRef.current = generated;
   const opacityRef = useRef(opacity);
@@ -598,11 +488,11 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
     let alive = true, frame = 0;
     const cleanups: (() => void)[] = [];
     (async () => {
-      const source: Source = window.KV_3D ? { compact: await gunzipBytes(window.KV_3D) } : { glb: parseGlb(await gunzipBytes(window.KV_GLB!)) };
+      const read = await loadScene(model), marks = await partMarkings(model);
       if (!alive) return;
       const prog = program(gl, VS, FS), pick = program(gl, VS, PICK_FS), place = program(gl, VS, PLACE_FS), through = program(gl, THROUGH_VS, THROUGH_FS), innerProg = program(gl, INNER_VS, INNER_FS);
       const U = (p: WebGLProgram, n: string) => gl.getUniformLocation(p, n);
-      const scene = buildScene(gl, model, source), { boardTop, boardBottom } = scene;
+      const scene = buildScene(gl, model, read), { boardTop, boardBottom } = scene, prints = buildPrints(gl, marks, scene.generated);
       const b = model.data.board;
       const box = [b.bbox[0] - 1, b.bbox[1] - 1, b.bbox[2] + 1, b.bbox[3] + 1];
       const span = Math.max(box[2] - box[0], box[3] - box[1]);
@@ -829,7 +719,7 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
       };
       // the picture, or (picking) each part in its own colour
       const drawScene = (p: WebGLProgram, picking: boolean) => {
-        const { w, h, view, proj } = matrices();
+        const { w, h, view, proj } = matrices(), dimmed = dimRef.current && selected.size + nets.size > 0 ? 1 : 0;
         gl.viewport(0, 0, w, h);
         gl.enable(gl.DEPTH_TEST);
         gl.disable(gl.CULL_FACE);
@@ -856,9 +746,34 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
             gl.uniform1i(U(p, s === "F" ? "uHiF" : "uHiB"), 3 + i);
           });
           gl.uniform4fv(U(p, "uHiBox"), litBox);
-          gl.uniform3fv(U(p, "uTint"), [0.96, 0.36, 0.01]); // amber, in linear light
-          gl.uniform1f(U(p, "uDim"), dimRef.current && selected.size + nets.size > 0 ? 1 : 0);
+          gl.uniform3fv(U(p, "uTint"), TINT);
+          gl.uniform1f(U(p, "uDim"), dimmed);
         }
+        // what is printed on these groups' parts, over them
+        const label = (list: [number, number][], opacity: number) => {
+          const on = numbersRef.current ? list.map((g) => prints.groups[scene.groups.indexOf(g) - 1]).filter((g) => g?.[1]) : [];
+          if (!on.length || opacity <= 0) return;
+          const q = prints.prog;
+          gl.useProgram(q);
+          gl.uniformMatrix4fv(U(q, "uView"), false, view);
+          gl.uniformMatrix4fv(U(q, "uProj"), false, proj);
+          gl.uniform1i(U(q, "uSel"), 2);
+          gl.uniform1i(U(q, "uSelW"), selW);
+          gl.uniform3fv(U(q, "uSky"), [view[4], view[5], view[6]]);
+          gl.uniform3fv(U(q, "uTint"), TINT);
+          gl.uniform1f(U(q, "uDim"), dimmed);
+          gl.uniform1f(U(q, "uOpacity"), opacity);
+          gl.uniform1i(U(q, "uTexts"), 5);
+          gl.activeTexture(gl.TEXTURE5);
+          gl.bindTexture(gl.TEXTURE_2D, prints.texture);
+          gl.bindVertexArray(prints.vao);
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          gl.depthMask(false);
+          for (const [from, n] of on) gl.drawArrays(gl.TRIANGLES, from, n);
+          gl.depthMask(true);
+          gl.disable(gl.BLEND);
+        };
         const [board, front, back, madeFront, madeBack] = scene.groups;
         const parts = opacityRef.current, base = boardOpacityRef.current;
         const shown = parts <= 0 ? [] : generatedRef.current ? [front, back, madeFront, madeBack] : [front, back];
@@ -875,6 +790,7 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
         else if ((parts >= 1 || !shown.length) && base >= 1) {
           gl.uniform1f(U(p, "uOpacity"), 1);
           put([board, ...shown]);
+          label(shown, 1);
         } else {
           // see-through, from the far side to the near one: first how far away the group is, then
           // the nearest of it over what is behind, so that its own inside does not show
@@ -895,6 +811,7 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
           const above = eyeOf(cam)[1] > (boardTop + boardBottom) / 2;
           const onFront = shown.filter((g) => g === front || g === madeFront), onBack = shown.filter((g) => g === back || g === madeBack);
           if (shown.length) fade(above ? onBack : onFront, parts);
+          label(above ? onBack : onFront, parts);
           fade([board], base);
           if (base < 1) drawThrough(0, 1 - base); // what the board lets through
           if (shown.length) {
@@ -902,6 +819,7 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
             gl.activeTexture(gl.TEXTURE0);
             gl.bindTexture(gl.TEXTURE_2D, textures[0]);
             fade(above ? onFront : onBack, parts);
+            label(above ? onFront : onBack, parts);
           }
         }
         gl.bindVertexArray(null);
@@ -915,6 +833,11 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
         const back = f.side === "B";
         return [{ ref: f.ref, i, back, at: [(e[0] + e[3]) / 2, back ? e[1] : e[4], (e[2] + e[5]) / 2] as V3, size: (e[3] - e[0]) * (e[5] - e[2]) }];
       }).sort((p, q) => q.size - p.size);
+      // over the number printed on a part, not on it: the middles of its sides
+      const printed = new Map(marks.map((m) => {
+        const w = m.size / 2 + (m.wide * m.size) / 2, h = (m.lines.length * LINE * m.size) / 2;
+        return [m.part, [[0, -h], [0, h], [-w, 0], [w, 0]].map(([p, q]): V3 => [m.at[0] + p * m.right[0] + q * m.down[0], m.height, m.at[1] + p * m.right[1] + q * m.down[1]])];
+      }));
       const widths = new Map<string, number>();
       const drawLabels = () => {
         const ov = overlay.current;
@@ -940,7 +863,13 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
           const y = bare ? (a.back ? boardBottom : boardTop) : a.at[1];
           const cw = vp[3] * x + vp[7] * y + vp[11] * z + vp[15];
           if (cw <= 1e-3) continue;
-          const sx = (vp[0] * x + vp[4] * y + vp[8] * z + vp[12]) / cw, sy = (vp[1] * x + vp[5] * y + vp[9] * z + vp[13]) / cw;
+          let sx = (vp[0] * x + vp[4] * y + vp[8] * z + vp[12]) / cw, sy = (vp[1] * x + vp[5] * y + vp[9] * z + vp[13]) / cw;
+          if (numbersRef.current && !bare)
+            for (const [px, py, pz] of printed.get(a.i) ?? []) {
+              const pw = vp[3] * px + vp[7] * py + vp[11] * pz + vp[15];
+              const above = (vp[1] * px + vp[5] * py + vp[9] * pz + vp[13]) / pw;
+              if (pw > 1e-3 && above > sy) [sx, sy] = [(vp[0] * px + vp[4] * py + vp[8] * pz + vp[12]) / pw, above];
+            }
           if (Math.abs(sx) > 1.05 || Math.abs(sy) > 1.05) continue;
           let tw = widths.get(a.ref);
           if (tw === undefined) widths.set(a.ref, (tw = ctx.measureText(a.ref).width / dpr));
@@ -1187,7 +1116,7 @@ export function Board3D({ model, selection, onSelect, handle, dim, labels, gener
   useEffect(() => {
     api.current?.setSelected(selection, autoZoom && !!selection && selection.origin !== "board" && selection.jump !== false);
   }, [selection]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => api.current?.draw(), [dim, labels, generated, opacity, boardOpacity]);
+  useEffect(() => api.current?.draw(), [dim, labels, numbers, generated, opacity, boardOpacity]);
 
   return (
     <div className="relative min-h-0 min-w-0 flex-1 bg-[radial-gradient(ellipse_at_50%_35%,#262b33_0%,#0b0d10_75%)]">
