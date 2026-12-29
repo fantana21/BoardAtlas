@@ -155,6 +155,7 @@ def load_schematic(root: Path, aliases: dict | None = None) -> tuple[list[Sheet]
     Bus aliases kept in the sheets (KiCad 6 to 9) go into `aliases` {name: [members]}."""
     cache: dict[str, list] = {}
     parts: dict[str, dict] = {}
+    unit_of: dict[str, int] = {}  # the unit each part's details are from
 
     def tree(file: str) -> list:
         if file not in cache:
@@ -218,7 +219,8 @@ def load_schematic(root: Path, aliases: dict | None = None) -> tuple[list[Sheet]
             if pts:
                 xs, ys = [p[0] for p in pts], [p[1] for p in pts]
                 sh.symbols.append([ref, min(xs), min(ys), max(xs), max(ys)])
-            if ref not in parts:
+            if unit < unit_of.get(ref, sys.maxsize):  # the lowest, wherever the file has it: units can differ
+                unit_of[ref] = unit
                 fields = {p[1]: p[2] for p in children(sym, "property") if len(p) > 2}
                 info = {"value": resolve_vars(fields.get("Value", ""), fields),
                         "footprint": fields.get("Footprint", "")}

@@ -99,6 +99,29 @@ def _unnamed(footprints: list) -> set[str]:
     return {r for r, n in seen.items() if n > 1 or r in ("", "?")}
 
 
+def _pair_nets(old_sets: dict[str, set], new_sets: dict[str, set], old_pad: dict[str, str]) -> tuple[dict, dict]:
+    """The old net each new net was: the one most of its pads were on. Where several share as many,
+    the one of the same name, else one that no other net was, else the most alike. Returns it by
+    the new net, and by the old net the one new net that carries it on (a net split in two was the
+    same net twice); neither depends on the order the files list things in."""
+    likely = {}
+    for name, pads in new_sets.items():
+        votes = Counter(old_pad[p] for p in pads if p in old_pad)
+        if votes:
+            most = max(votes.values())
+            # shared pads, and those out of all the pads of both
+            likely[name] = most, {was: most / len(pads | old_sets[was]) for was, n in votes.items() if n == most}
+    was_net: dict[str, str] = {}
+    carried_on: dict[str, str] = {}
+    # the surest first, so that the others see which old nets are taken
+    for name in sorted(likely, key=lambda n: (-likely[n][0], n not in likely[n][1], -max(likely[n][1].values()), n)):
+        alike = likely[name][1]
+        was = min(alike, key=lambda w: (w != name, w in carried_on, -alike[w], w))
+        was_net[name] = was
+        carried_on.setdefault(was, name)
+    return was_net, carried_on
+
+
 def _length(data: dict, name: str, index: dict[str, int]) -> float | None:
     c = data["board"].get("copper", {}).get(str(index.get(name, -1)))
     return sum(c["len"].values()) if c else None
@@ -361,14 +384,13 @@ def compare(old: dict, new: dict) -> dict:
     new_sets: dict[str, set] = {}
     for p, n in new_pad.items():
         new_sets.setdefault(n, set()).add(p)
-    rewired, renamed, added_nets, matched = [], [], [], {}
+    was_net, matched = _pair_nets(old_sets, new_sets, old_pad)
+    rewired, renamed, added_nets = [], [], []
     for name, pads in sorted(new_sets.items()):
-        votes = Counter(old_pad[p] for p in pads if p in old_pad)
-        if not votes:
+        was = was_net.get(name)
+        if was is None:
             added_nets.append(name)
             continue
-        was = votes.most_common(1)[0][0]
-        matched.setdefault(was, name)
         joined, left = sorted(pads - old_sets[was]), sorted(old_sets[was] - pads)
         if joined or left:
             rewired.append([name, joined, left] + ([was] if was != name else []))
@@ -421,10 +443,14 @@ LAYER_NAMES = {"cu": "copper", "mask": "solder mask", "silk": "silkscreen", "fab
                "crtyd": "courtyards", "edge": "board outline"}
 
 
-def _shapes(b64: str) -> Counter:
+def _shapes(b64: str, made: str = "") -> Counter:
     """What a drawing shows, as a set of its elements: not their order, not the export's title
-    and date, not invisible texts (KiCad places hidden designators anew on each export)."""
-    svg = re.sub(r"<title>.*?</title>|<desc>.*?</desc>", "", gzip.decompress(base64.b64decode(b64)).decode("utf-8"), flags=re.S)
+    and date, not invisible texts (KiCad places hidden designators anew on each export), and not
+    the time and day it was made (`made`) where a title block prints them."""
+    svg = gzip.decompress(base64.b64decode(b64)).decode("utf-8")
+    now = r"\d\d:\d\d:\d\d" + (f"|{re.escape(made)}" if made else "")
+    svg = re.sub(rf'<g class="stroked-text"><desc>(?:{now})</desc>.*?</g>', "", svg, flags=re.S)
+    svg = re.sub(r"<title>.*?</title>|<desc>.*?</desc>", "", svg, flags=re.S)
     return Counter(m.group(0) for m in _ELEMENT.finditer(svg) if 'opacity="0"' not in m.group(0))
 
 
@@ -475,13 +501,15 @@ def drawing_changes(old: dict, old_svgs: list[str], new: dict, new_svgs: list[st
     board layers share is listed once, as ["sheet", "*"] (e.g. the title block) or
     ["board", "*", "*"] (e.g. drill holes, drawn on every layer). Catches what the other lists do
     not cover: text, graphics, silkscreen, drills, pour outlines."""
+    made_old, made_new = (d.get("generated", "")[:10] for d in (old, new))
+
     def diff(a: str, b: str):
-        x, y = _shapes(a), _shapes(b)
+        x, y = _shapes(a, made_old), _shapes(b, made_new)
         return x - y, y - x
 
     sheets, layers = [], []
     olds = {s["path"]: s for s in old.get("schematic", {}).get("sheets", [])}
-    for s in new.get("schematic", {}).get("sheets", []):
+    for s in sorted(new.get("schematic", {}).get("sheets", []), key=lambda s: _natural(str(s.get("page", "")))):
         o = olds.get(s["path"])
         if o is not None and o["svg"] < len(old_svgs) and s["svg"] < len(new_svgs):
             sheets.append((["sheet", s["path"]], *diff(old_svgs[o["svg"]], new_svgs[s["svg"]])))

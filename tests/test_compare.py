@@ -92,3 +92,68 @@ def test_where_a_drawing_changed():
     far = _changed_at([[(0, 0)], [(100, 100)]], [[(0.5, 0)], [(100, 101)]], 1.0)
     assert far == [[0, 0, 0.5, 0], [100, 100, 100, 101]] or far == [[100, 100, 100, 101], [0, 0, 0.5, 0]]
     assert len(_changed_at([[(i * 10.0, 0)] for i in range(500)], [], 1.0, most=20)) <= 20  # few enough to step through
+
+
+def netlist(nets: dict[str, list[str]]) -> dict:
+    """A design of one part per letter, its pins on these nets."""
+    names = list(nets)
+    pins = {}
+    for i, name in enumerate(names):
+        for pin in nets[name]:
+            pins.setdefault(pin[0], []).append([i, pin[1:], "rect", 0, 0, 1, 1, 0, "F"])
+    return {"title": "Demo", "version": "v1", "parts": {ref: {"value": ""} for ref in pins},
+            "board": {"nets": names, "tracks": [], "vias": [], "zones": [], "footprints": [
+                {"ref": ref, "side": "F", "x": 0, "y": 0, "rot": 0, "box": [0, 0, 1, 1], "pads": pads} for ref, pads in pins.items()]}}
+
+
+def test_nets_paired_alike_whatever_the_order():
+    # CLK's pads were on three nets, one each: it was the one of its name, not a part of GND
+    old = {"GND": ["A1", "A2", "A3", "B1", "B2"], "CLK": ["C1", "C2"], "NetC3_1": ["C3"]}
+    new = {"GND": ["A1", "A2", "A3", "B1"], "CLK": ["B2", "C1", "C3"], "NetC2_1": ["C2"]}
+    want = {"rewired": [["CLK", ["B.2", "C.3"], ["C.2"]], ["GND", [], ["B.2"]], ["NetC2_1", [], ["C.1"], "CLK"]],
+            "renamed": [], "added": [], "removed": ["NetC3_1"]}
+    turned = {k: new[k][::-1] for k in reversed(new)}
+    assert compare(netlist(old), netlist(new))["nets"] == compare(netlist(old), netlist(turned))["nets"] == want
+
+
+def test_a_net_without_its_name_was_the_most_alike():
+    # one pad from each: the small net, not GND with its many other pads
+    old = {"GND": ["A1", "A2", "A3", "A4", "B1"], "NetB2_1": ["B2"], "SIG": ["C1", "C2"]}
+    new = {"GND": ["A1", "A2", "A3", "A4"], "NetB1_1": ["B1", "B2"], "SIG": ["C1", "C2"]}
+    assert compare(netlist(old), netlist(new))["nets"]["rewired"] == [
+        ["GND", [], ["B.1"]], ["NetB1_1", ["B.1"], [], "NetB2_1"]]
+
+
+def test_a_split_net_goes_on_under_its_name():
+    old = {"SIG": ["A1", "B1"], "GND": ["A2", "B2"]}
+    new = {"ASIG": ["A1"], "SIG": ["B1"], "GND": ["A2", "B2"]}
+    a, b = netlist(old), netlist(new)
+    a["board"]["tracks"] = [[0, "F", 0, 0, 9, 0, 0.2]]
+    b["board"]["tracks"] = [[0, "F", 0, 0, 2, 0, 0.2], [1, "F", 4, 0, 9, 0, 0.2]]
+    ch = compare(a, b)
+    assert ch["routing"] == [["SIG", 9.0, 5.0]] and ch["nets"]["removed"] == []
+
+
+def test_time_and_day_of_the_export_are_no_change():
+    def text(s: str, at: int) -> str:
+        return f'<g class="stroked-text"><desc>{s}</desc>\n<path d="M{at} 1 L{at} 2" />\n</g>'
+    def page(made: str, time: str, name: str) -> dict:
+        d = design(SIG, POUR)
+        d["generated"], d["schematic"] = made + " 10:00", {"sheets": [{"path": "/", "page": "1", "svg": 0}]}
+        return d, [drawing(text(made, 3 + len(time) % 7), text(time, int(time[-1])), text(name, len(name)))]
+    a, b = page("2026-01-01", "09:59:01", "Amp"), page("2026-02-02", "11:12:13", "Amp")
+    assert drawing_changes(*a, *b) == []
+    c = page("2026-02-02", "11:12:13", "Filter")
+    assert [d[0] for d in drawing_changes(*a, *c)] == [["sheet", "/"]]
+
+
+def test_a_part_of_several_units_is_read_from_the_first(tmp_path):
+    """The units of a part converted from Altium can differ, and the file has them in any order."""
+    from boardatlas.viewer import load_schematic
+    lib = '(lib_symbols (symbol "L:AMP" (symbol "AMP_1_1") (symbol "AMP_2_1")))'
+    unit = '(symbol (lib_id "L:AMP") (at 0 0 0) (unit {}) (property "Reference" "U1") (property "Value" "AMP") (property "Footprint" "{}"))'
+    units = [unit.format(1, "SO-8"), unit.format(2, "Lib:SO-8")]
+    for i, order in enumerate((units, units[::-1])):
+        sch = tmp_path / f"{i}.kicad_sch"
+        sch.write_text(f'(kicad_sch (uuid "r") {lib} {" ".join(order)})', encoding="utf-8")
+        assert load_schematic(sch)[1]["U1"]["footprint"] == "SO-8"
