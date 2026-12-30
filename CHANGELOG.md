@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1
+
+- **The server checks a program's GitHub token itself.** In 0.5.0 a token that another site got when
+  a member signed in there with GitHub could read the server's atlases too: any such token where the
+  server's own may see the organisation's members, otherwise one for the member's profile (`user`).
+  Now the token has to be allowed to read the organisation or its repositories (`read:org` or
+  `repo`; `gh auth login` asks for both), or as a fine-grained token the organisation's members.
+  A server on 0.5.0 should be updated. Signing in on the page works as before.
+
 ## 0.5.0
 
 - **An MCP server**, `boardatlas-mcp` (`pip install "boardatlas[mcp]"`), lets an AI assistant read
