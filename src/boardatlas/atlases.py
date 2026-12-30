@@ -7,37 +7,27 @@ import difflib
 import json
 import os
 import re
-import subprocess
-import sys
 from collections import Counter
 from pathlib import Path
 from urllib.parse import quote
 
 from boardatlas import altium
 from boardatlas.compare import compare, page_data, svgs_of
-from boardatlas.system import MAPPINGS, Board, Connection, Joined, System, _end, _natural, leaf, mate, suggest
+from boardatlas.portal import Portal, gh
+from boardatlas.system import MAPPINGS, Board, Connection, Joined, System, _end, _natural, leaf, mate, parse_system, suggest
 
 RELEASE = re.compile(r"([A-Za-z0-9][\w.-]*/[A-Za-z0-9_][\w.-]*)@([\w][\w./+-]*)")
 VIEWER = re.compile(r"viewer\.html$|atlas\.html$", re.I)
 CACHE = Path(os.environ.get("BOARDATLAS_CACHE") or Path.home() / ".cache" / "boardatlas")
 _IMGS = re.compile(r"window\.KV_IMGS=(\[.*?\]);", re.S)
 _MPN = re.compile(r"(?:manufacturer part number|mpn|manufacturer_part_number)\s*(\d*)", re.I)
+SERVER = re.compile(r"server:\s*([^@]+?)\s*(?:@\s*(.+?))?\s*", re.I)  # server:PROJECT or server:PROJECT@VERSION
 SIDES = {"F": "front", "B": "back"}
 
 
 # ------------------------------------------------------------------ GitHub releases
 def _gh(*args: str) -> bytes:
-    """GitHub's answer through its command line tool, which has the user's login."""
-    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
-    try:  # stdin: ours is the MCP client's
-        r = subprocess.run(["gh", "api", *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=180, **flags)
-    except FileNotFoundError:
-        raise ValueError("reading releases needs GitHub's command line tool: https://cli.github.com, then gh auth login") from None
-    except subprocess.TimeoutExpired:
-        raise ValueError("GitHub did not answer in 3 minutes") from None
-    if r.returncode:
-        raise ValueError(f"GitHub: {r.stderr.decode('utf-8', 'replace').strip()[:300]}")
-    return r.stdout
+    return gh("api", *args)
 
 
 def fetch_release(repo: str, tag: str) -> tuple[str, str]:
@@ -172,12 +162,25 @@ class Atlases:
 
     # ------------------------------------------------------------ opening
     def load(self, name: str, source: str, altium_project: str = "", variant: str = "") -> dict:
-        """Open an atlas: a file, or a GitHub release as owner/repo@tag (or @latest)."""
+        """Open an atlas: a file, a GitHub release as owner/repo@tag (or @latest), or a version on
+        the BoardAtlas server as server:project@version."""
         if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
             raise ValueError(f"{name!r}: board names may use letters, digits, - and _")
         project, note, path = None, "", Path(source).expanduser()
-        release = None if path.is_file() else RELEASE.fullmatch(source.strip())
-        if release:
+        server = SERVER.fullmatch(source.strip())
+        release = None if server or path.is_file() else RELEASE.fullmatch(source.strip())
+        if server:
+            portal = Portal.from_environment()
+            version = portal.find(server[1], server[2] or "latest")
+            page = portal.page(version, CACHE)
+            source = f"server:{version['project']}@{version['name'] or version['label']}"
+            # its design is on GitHub, unless it was uploaded or put in the server's folder
+            if not altium_project and version["kind"] != "file" and not version["uploaded"] and version["project"].count("/") == 1:
+                try:
+                    project = fetch_altium_project(version["project"], version["sha"] or version["ref"] or version["label"])
+                except ValueError as e:
+                    note = f"the version's Altium project could not be read: {e}"
+        elif release:
             page, tag = fetch_release(*release.groups())
             source = f"{release[1]}@{tag}"
             if not altium_project:
@@ -188,7 +191,7 @@ class Atlases:
         elif path.is_file():
             page = path.read_text(encoding="utf-8", errors="replace")
         else:
-            raise ValueError(f"{source}: no such file, and not a release (owner/repo@tag)")
+            raise ValueError(f"{source}: no such file, and not a release (owner/repo@tag) or a version on the server (server:project@version)")
         atlas = Atlas(name, page, source)
         if altium_project:
             p = Path(altium_project).expanduser()
@@ -216,6 +219,42 @@ class Atlases:
             self.connections = [c for c in kept if all(end[0] != name or same and end[1] in atlas.fps for end in (c.a, c.b))]
         dropped = [c.label for c in kept if c not in self.connections]
         return {**self.about(atlas), **({"connections_dropped": dropped} if dropped else {})}
+
+    def on_server(self, project: str = "", limit: int = 10) -> dict:
+        """The server's projects with their versions, newest first, and its systems."""
+        portal = Portal.from_environment()
+        projects: dict[str, list[dict]] = {}
+        for v in portal.versions():
+            if project.strip().lower() in v["project"].lower():
+                projects.setdefault(v["project"], []).append(
+                    {"version": v["name"] or v["label"], "kind": "built here" if v["built"] else v["kind"], "created": v["created"],
+                     **({"tags": v["tags"]} if v["tags"] else {})})
+        return {"server": portal.url, "projects": [{"project": p, "versions": _some(vs, limit)} for p, vs in projects.items()],
+                "systems": [{"system": s["slug"], "name": s["name"], "boards": {n: f"{b['project']}@{b.get('version') or 'latest'}" for n, b in s["boards"].items()},
+                             "connections": s["connections"]} for s in portal.systems()]}
+
+    def load_system(self, name: str) -> dict:
+        """Open a system of the server: its boards under its names for them, and its connections.
+        What was connected to boards of these names is let go."""
+        found = Portal.from_environment().system(name)
+        system = parse_system(found["definition"])
+        missing = [n for n, b in found["boards"].items() if not b["resolved"]]
+        if missing:
+            raise ValueError(f"the server has no version for {', '.join(missing)}")
+        fresh = Atlases()  # all of it, or nothing
+        boards = [fresh.load(n, "server:{project}@{at}".format(project=b["project"], at=b["resolved"]["name"] or b["resolved"]["label"]))
+                  for n, b in found["boards"].items()]
+        links, failed = [], []
+        for c in system.connections:
+            try:
+                links.append(fresh.connect(".".join(c.a), ".".join(c.b), c.pins))
+            except ValueError as e:  # a connector that this version does not have: the rest is still good
+                failed.append(f"{c.label}: {e}")
+        self.connections = [c for c in self.connections if not {c.a[0], c.b[0]} & fresh.open.keys()] + fresh.connections
+        self.open.update(fresh.open)
+        return {"system": system.name, "boards": [{k: v for k, v in b.items() if k != "sheets"} for b in boards],
+                "connections": [{"a": x["a"], "b": x["b"], "pins": x["pins"], "agreement": next((m["score"] for m in x["agreement"] if m["pins"] == x["pins"]), None)}
+                                for x in links], **({"connections_failed": failed} if failed else {})}
 
     def about(self, atlas: Atlas) -> dict:
         d, fitting = atlas.data, atlas.data.get("fitting")

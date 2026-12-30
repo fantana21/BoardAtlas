@@ -61,12 +61,25 @@ def build(atlases: Atlases | None = None) -> MCPServer:
     @tool("Load a board", web=True)
     def load_board(
         name: Annotated[str, Field(description="short name to use for it from now on, e.g. MAIN or MAIN_v2 (letters, digits, - and _)")],
-        source: Annotated[str, Field(description="path of a BoardAtlas HTML page, or a GitHub release: owner/repo@tag or owner/repo@latest")],
+        source: Annotated[str, Field(description="path of a BoardAtlas HTML page, a GitHub release (owner/repo@tag or owner/repo@latest), or a version on the BoardAtlas server (server:project@version or server:project@latest)")],
         altium_project: Annotated[str, Field(description="path of the design's .PrjPcb, which tells the parts that are not fitted; a release's own is found by itself")] = "",
         variant: Annotated[str, Field(description="which of the Altium project's variants, if it has several")] = "",
     ):
         """Open a board's atlas. Says what is in it, its schematic sheets, and how it knows which parts are fitted."""
         return atlases.load(name, source, altium_project, variant)
+
+    @tool("What the server has", web=True)
+    def list_server(
+        project: Annotated[str, Field(description="only projects with this in their name")] = "",
+        limit: Annotated[int, Field(ge=1, le=500, description="the most versions per project")] = 10,
+    ):
+        """The projects, versions and systems on the BoardAtlas server, if one is set up. Open them with load_board or load_system."""
+        return atlases.on_server(project, limit)
+
+    @tool("Load a system", web=True)
+    def load_system(system: Annotated[str, Field(description="a system of the BoardAtlas server, by its name as list_server gives it")]):
+        """Open all boards of a system on the BoardAtlas server with the connections people entered there, ready for trace."""
+        return atlases.load_system(system)
 
     @tool("Loaded boards")
     def list_boards():

@@ -18,6 +18,7 @@ from urllib.parse import quote, urlencode
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -32,6 +33,8 @@ from .store import Store, Version, preferred
 from .systems import Systems
 
 GITHUB_WEB = os.environ.get("GITHUB_WEB", "https://github.com")
+# what a program with a member's GitHub token may read: the lists of versions and systems, a system, and a version's atlas
+READABLE = re.compile(r"/api/versions|/api/systems(/[a-z0-9-]+)?|/v/\d+")
 OPEN = {"/healthz", "/login", "/auth/callback", "/logout"}  # reachable without signing in
 
 CSS = """
@@ -149,9 +152,40 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
     app = FastAPI(title="BoardAtlas", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.store, app.state.poller, app.state.settings = store, poller, s
 
+    async def reads(request: Request) -> bool:
+        """A program reading something it may, with the GitHub token of a member of the organisation."""
+        kind, _, token = request.headers.get("authorization", "").partition(" ")
+        token = token.strip()
+        return (request.method == "GET" and kind.lower() == "bearer" and READABLE.fullmatch(request.url.path) is not None
+                and re.fullmatch(r"[A-Za-z0-9_.-]{20,1000}", token) is not None and await run_in_threadpool(token_of_member, token))
+
+    checked: dict[str, tuple[float, bool]] = {}  # a token's hash: until when, and whether it is a member's
+
+    def token_of_member(token: str) -> bool:
+        key, now = hashlib.sha256(token.encode()).hexdigest(), time.time()
+        until, ok = checked.get(key, (0.0, False))
+        if until > now:
+            return ok
+        gh = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+        try:
+            with httpx.Client(timeout=30) as http:
+                who = http.get(f"{s.github_api}/user", headers=gh)
+                name = who.json().get("login", "") if who.status_code == 200 else ""
+                ok = bool(name) and server_says_member(http, name)
+                if name and not ok:  # the server cannot tell: the person's own membership decides
+                    own = http.get(f"{s.github_api}/user/memberships/orgs/{quote(s.org)}", headers=gh)
+                    ok = own.status_code == 200 and own.json().get("state") == "active"
+        except (httpx.HTTPError, ValueError):
+            return False  # GitHub does not answer: not remembered
+        for old in [k for k, (t, _) in list(checked.items()) if t <= now]:
+            checked.pop(old, None)
+        if len(checked) < 1000:
+            checked[key] = (now + (600 if ok else 60), ok)
+        return ok
+
     @app.middleware("http")
     async def signed_in(request: Request, call_next):
-        if s.no_auth or request.url.path in OPEN or request.session.get("user"):
+        if s.no_auth or request.url.path in OPEN or request.session.get("user") or await reads(request):
             return await call_next(request)
         if request.method == "GET" and not request.url.path.startswith("/api/"):
             return RedirectResponse("/login?" + urlencode({"next": str(request.url.path)}))

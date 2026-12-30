@@ -279,6 +279,152 @@ def test_release(monkeypatch, tmp_path):
         a.load("M", "not a release")
 
 
+# ------------------------------------------------------------------ the BoardAtlas server as a source
+MEMBER, OUTSIDER = "gho_member0123456789abcdef", "gho_outsider0123456789abcdef"  # made up
+
+
+@pytest.fixture
+def github():
+    """A made-up GitHub that knows two people, one of them in the organisation o."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    people = {f"Bearer {MEMBER}": "ann", f"Bearer {OUTSIDER}": "bob"}
+    asked: list = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            who = people.get(self.headers.get("Authorization", ""))
+            asked.append((self.path, who))
+            if self.path == "/moved":
+                self.send_response(302)
+                self.send_header("Location", "/stolen")
+                return self.end_headers()
+            found = {"/user": {"login": who}, "/user/memberships/orgs/o": {"state": "active"} if who == "ann" else None}.get(self.path)
+            self.send_response(401 if who is None else 200 if found else 404)
+            self.end_headers()
+            self.wfile.write(json.dumps(found or {}).encode())
+
+        def log_message(self, *_args):
+            pass
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    server.url, server.asked = f"http://127.0.0.1:{server.server_port}", asked
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.shutdown()
+
+
+@pytest.fixture
+def portal(tmp_path, monkeypatch, github):
+    """A BoardAtlas server that asks for a sign-in, running, with two projects and a system."""
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+    from boardatlas import portal as client
+    from boardatlas.server.config import Settings
+    from boardatlas.server.sources import scan_folder
+    from boardatlas.server.web import create_app
+    folder = tmp_path / "in" / "demo"
+    for name, label, parts in (("main", "v1", MAIN), ("main", "v2", {**MAIN, "R8": {"pads": {"1": "CLK"}}}), ("sensor", "v1", SENSOR)):
+        (folder / name).mkdir(parents=True, exist_ok=True)
+        (folder / name / f"{label}.html").write_text(page(parts, name, label), encoding="utf-8")
+    s = Settings()
+    s.data, s.folder, s.repos, s.no_auth, s.builds, s.uploads = tmp_path / "data", tmp_path / "in", [], False, False, True
+    s.org, s.client_id, s.client_secret, s.secret = "o", "id", "secret", "x" * 40
+    s.github_api, s.github_token, s.asked = github.url, "", github.asked
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    s.public_url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+    app = create_app(s, poll=False)
+    scan_folder(app.state.store, s)
+    (s.data / "systems" / "camera.json").write_text(json.dumps({
+        "name": "Camera", "boards": {"MAIN": {"project": "demo/main", "version": "v1"}, "SENSOR": {"project": "demo/sensor"}},
+        "connections": [{"a": "MAIN.J1", "b": "SENSOR.J2", "pins": "reverse"}, {"a": "MAIN.J5", "b": "SENSOR.J2"}]}), encoding="utf-8")
+    server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
+    thread = threading.Thread(target=server.run, args=([sock],), daemon=True)
+    thread.start()
+    while not server.started:
+        assert thread.is_alive()
+        time.sleep(0.02)
+    monkeypatch.setenv("BOARDATLAS_SERVER", s.public_url + "/")
+    monkeypatch.setattr(client, "github_token", lambda: MEMBER)
+    monkeypatch.delenv("BOARDATLAS_SERVER_CA", raising=False)
+    monkeypatch.setattr(at, "CACHE", tmp_path / "cache")
+    yield s
+    server.should_exit = True
+    thread.join(10)
+
+
+def test_versions_from_the_server(portal, monkeypatch, tmp_path):
+    a = Atlases()
+    listed = a.on_server()
+    assert {p["project"]: [v["version"] for v in p["versions"]["items"]] for p in listed["projects"]} == {"demo/main": ["v2", "v1"], "demo/sensor": ["v1"]}
+    assert listed["systems"][0]["system"] == "camera"
+    assert a.load("NEW", "server:demo/main")["source"] == "server:demo/main@v2"  # the latest
+    assert a.load("OLD", "server:MAIN@V1")["source"] == "server:demo/main@v1"  # without the owner
+    assert [p["ref"] for p in a.compare("OLD", "NEW")["parts"]["added"]["items"]] == ["R8"]
+    assert a.draw_board("NEW", ["R8"], look="photo")[1].startswith(b"\x89PNG")
+    assert len(list((tmp_path / "cache").iterdir())) == 2
+    with pytest.raises(ValueError, match="no version 'v9' on the server; versions: v2, v1"):
+        a.load("X", "server:demo/main@v9")
+    with pytest.raises(ValueError, match="projects: demo/main, demo/sensor"):
+        a.load("X", "server:nothing")
+    assert len(portal.asked) == 2  # the server asked GitHub who it is once, not at each question
+    from boardatlas import portal as client
+    monkeypatch.setattr(client, "github_token", lambda: OUTSIDER)
+    with pytest.raises(ValueError, match="does not accept your GitHub login") as e:
+        a.on_server()
+    assert OUTSIDER not in str(e.value)
+    monkeypatch.setenv("BOARDATLAS_SERVER", "http://atlas.example")  # not in the clear
+    with pytest.raises(ValueError, match="has to be an https"):
+        a.on_server()
+    monkeypatch.delenv("BOARDATLAS_SERVER")
+    with pytest.raises(ValueError, match="no BoardAtlas server is set up"):
+        a.load("X", "server:demo/main")
+
+
+def test_system_from_the_server(portal):
+    a = Atlases()
+    s = a.load_system("Camera")
+    assert [b["source"] for b in s["boards"]] == ["server:demo/main@v1", "server:demo/sensor@v1"]
+    assert s["connections"] == [{"a": "MAIN.J1", "b": "SENSOR.J2", "pins": "reverse", "agreement": 1.0}]
+    assert "MAIN has no part 'J5'" in s["connections_failed"][0]
+    assert a.trace("MAIN:CLK_OUT")["nets"][1]["ends_at"][0]["pin"] == "U7.A1"
+    with pytest.raises(ValueError, match="systems: camera"):
+        a.load_system("other")
+
+
+def test_a_members_github_token_only_reads_atlases(portal):
+    import httpx
+    with httpx.Client(base_url=portal.public_url, headers={"Authorization": f"Bearer {MEMBER}"}) as http:
+        for path in ("/api/versions", "/api/systems", "/api/systems/camera", "/v/1"):
+            assert http.get(path).status_code == 200, path
+        for path in ("/api/log", "/api/sources", "/api/status", "/api/explore", "/api/builds/1/log", "/api/projects", "/api/systems/camera/check", "/api/versions/1"):
+            assert http.get(path).status_code == 401, path
+        assert http.get("/").status_code == 307  # to the sign-in
+        for method, path in (("POST", "/api/systems"), ("PUT", "/api/systems/camera"), ("DELETE", "/api/systems/camera"),
+                             ("DELETE", "/api/versions/1"), ("POST", "/api/refresh"), ("POST", "/api/upload?project=a/b")):
+            assert http.request(method, path, content="{}").status_code == 401, path
+        before = len(portal.asked)
+        for bad in ("Bearer", "Bearer short", f"Basic {MEMBER}", MEMBER, "Bearer a b" * 5):  # GitHub is not even asked
+            assert http.get("/api/versions", headers={"Authorization": bad}).status_code == 401, bad
+        assert len(portal.asked) == before
+        for bad in (OUTSIDER, MEMBER + "x"):  # not in the organisation; unknown to GitHub
+            assert http.get("/api/versions", headers={"Authorization": f"Bearer {bad}"}).status_code == 401
+        portal.github_api = "http://127.0.0.1:9"  # GitHub is away
+        assert http.get("/api/versions", headers={"Authorization": f"Bearer {MEMBER}y"}).status_code == 401
+        assert http.get("/api/versions").status_code == 200  # known for ten minutes
+
+
+def test_the_login_does_not_follow_a_redirect(github, monkeypatch):
+    from boardatlas import portal as client
+    monkeypatch.setattr(client, "github_token", lambda: MEMBER)
+    with pytest.raises(ValueError, match="does not accept"):
+        client.Portal(github.url)._get("/moved")
+    assert [path for path, _ in github.asked] == ["/moved"]
+
+
 # ------------------------------------------------------------------ the server itself
 def test_server_on_stdio(tmp_path):
     from mcp.client import Client

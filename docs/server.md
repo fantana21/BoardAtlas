@@ -206,3 +206,9 @@ Every release publishes the server's images to the GitHub container registry:
 | `GITHUB_API`, `GITHUB_WEB` | for GitHub Enterprise Server |
 
 Membership is checked when someone signs in; a sign-in lasts up to seven days.
+
+**Programs** (the MCP server, [mcp.md](mcp.md)) can read without the page's sign-in: they show the
+GitHub token of the person using them (`Authorization: Bearer ...`). The server asks GitHub whose it
+is and whether they are a member of the organisation, as at a sign-in, and remembers the answer for
+ten minutes by the token's hash; the token itself is not kept. It opens the lists of versions and
+systems and the atlases, only for reading. Serve the page over HTTPS for this.

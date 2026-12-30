@@ -17,7 +17,9 @@ A system file is the one `boardatlas-system` reads ([systems.md](systems.md)).
 
 | Tool | Answers |
 | --- | --- |
-| `load_board` | opens a page from a file or a GitHub release (`owner/repo@tag`), under a short name |
+| `load_board` | opens a page from a file, a GitHub release (`owner/repo@tag`) or the server (`server:project@version`), under a short name |
+| `list_server` | the projects, versions and systems on the BoardAtlas server |
+| `load_system` | opens a system of the server: its boards and connections |
 | `list_boards` | what is open, and which connectors are said to mate |
 | `search` | parts and nets by a text in them (`*` stands for anything) |
 | `get_part` | value, part numbers, side, position, fitted or not, sheets, the net on each pin |
@@ -55,9 +57,29 @@ These are read with GitHub's command line tool (`gh auth login` once), so privat
 Pages are kept in `~/.cache/boardatlas` (or `BOARDATLAS_CACHE`) by their number at GitHub, so a file
 that was replaced under the same tag is fetched again.
 
+## The BoardAtlas server
+
+A [BoardAtlas server](server.md) can be a source too: every version it has, also builds without a
+release, and the systems people set up there, with their connections. Say where it is, in the
+environment the MCP server starts in:
+
+| Variable | |
+| --- | --- |
+| `BOARDATLAS_SERVER` | the server's address, `https://...` |
+| `BOARDATLAS_SERVER_CA` | a file with your certificate authority, if the server's certificate is from one of your own |
+
+There is nothing to set up on the server (it has to be newer than 0.4.2). Who you are it learns from
+your login in GitHub's command line tool (`gh auth login`): your GitHub token is sent to the server,
+only over HTTPS, and the server lets members of its organisation read ([server.md](server.md)). Name
+only a server you trust with it.
+
+Then `load_board` takes `server:project@version`: the version as in the server's links (a label, a tag
+or a commit), or `latest`. The repository's owner may be left out of the project.
+
 ## How it is built
 
 - `atlases.py`: the questions and answers, in plain Python; it builds on `system.py` (boards joined)
   and `compare.py`.
 - `altium.py`: variants. `draw.py`: pictures (resvg for the page's own SVGs, Pillow for the marks).
+- `portal.py`: reads the BoardAtlas server.
 - `mcp_server.py`: the tools' names, descriptions and arguments, on top of `atlases.py`.
