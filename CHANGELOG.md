@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - **An MCP server**, `boardatlas-mcp` (`pip install "boardatlas[mcp]"`), lets an AI assistant read
   atlases: parts and nets, search, a signal traced across mated boards, two versions compared, and

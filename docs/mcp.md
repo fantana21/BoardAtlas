@@ -68,7 +68,7 @@ environment the MCP server starts in:
 | `BOARDATLAS_SERVER` | the server's address, `https://...` |
 | `BOARDATLAS_SERVER_CA` | a file with your certificate authority, if the server's certificate is from one of your own |
 
-There is nothing to set up on the server (it has to be newer than 0.4.2). Who you are it learns from
+There is nothing to set up on the server (it has to be 0.5.0 or newer). Who you are it learns from
 your login in GitHub's command line tool (`gh auth login`): your GitHub token is sent to the server,
 only over HTTPS, and the server lets members of its organisation read ([server.md](server.md)). Name
 only a server you trust with it.

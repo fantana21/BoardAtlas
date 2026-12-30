@@ -74,7 +74,7 @@ class Portal:
         except urllib.error.HTTPError as e:
             if e.code in (302, 303, 307, 401):
                 raise ValueError(f"{self.url} does not accept your GitHub login: are you signed in (gh auth status) as a member "
-                                 "of its organisation, and is the server newer than 0.4.2?") from None
+                                 "of its organisation, and is the server 0.5.0 or newer?") from None
             if e.code == 404:
                 raise ValueError(f"{self.url} has no {path}") from None
             raise ValueError(f"{self.url}{path}: error {e.code}") from None
