@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **An MCP server**, `boardatlas-mcp` (`pip install "boardatlas[mcp]"`), lets an AI assistant read
+  atlases: parts and nets, search, a signal traced across mated boards, two versions compared, and
+  PNGs of the schematic or the board with parts and a net marked. See [docs/mcp.md](docs/mcp.md).
+- **Parts an Altium project leaves unfitted:** the MCP server reads them from the project's
+  variants, as an atlas of a converted design does not have them.
+- **Tracing stops at parts that are not fitted** (DNP); it used to go through them.
+
 ## 0.4.2
 
 - **The changes are the same every time:** where a net's pads had been spread evenly over several

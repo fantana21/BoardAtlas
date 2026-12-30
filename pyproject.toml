@@ -22,7 +22,9 @@ dependencies = []  # only the standard library; needs KiCad 10's kicad-cli
 [project.optional-dependencies]
 # the server (docs/server.md): pip install "boardatlas[server]"
 server = ["fastapi>=0.110", "uvicorn>=0.27", "httpx>=0.27", "itsdangerous>=2.1"]
-test = ["boardatlas[server]", "pytest>=8"]
+# the MCP server (docs/mcp.md): pip install "boardatlas[mcp]"
+mcp = ["mcp>=2,<3", "resvg-py>=0.6", "pillow>=10.1"]
+test = ["boardatlas[server,mcp]", "pytest>=8"]
 
 [project.urls]
 Homepage = "https://github.com/fantana21/boardatlas"
@@ -31,6 +33,7 @@ Homepage = "https://github.com/fantana21/boardatlas"
 boardatlas = "boardatlas.viewer:main"
 boardatlas-server = "boardatlas.server.__main__:main"
 boardatlas-system = "boardatlas.system:main"
+boardatlas-mcp = "boardatlas.mcp_server:main"
 
 [tool.setuptools.dynamic]
 version = { attr = "boardatlas.__version__" }

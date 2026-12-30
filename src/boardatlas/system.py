@@ -133,6 +133,10 @@ class Board:
                     self.net_of[(f["ref"], p[1])] = p[0]
                     self.pins_of[p[0]].append((f["ref"], p[1]))
 
+    def fitted(self, ref: str) -> bool:
+        """False for a part marked "do not populate"."""
+        return (self.data["parts"].get(ref) or {}).get("dnp") != "yes"
+
     def value(self, ref: str) -> str:
         return (self.data["parts"].get(ref) or {}).get("value", "")
 
@@ -327,6 +331,8 @@ class Joined:
         for name, board in boards.items():
             for ref, f in board.fps.items():
                 nets = [p[0] for p in f["pads"] if p[0] >= 0]
+                if not board.fitted(ref):
+                    continue  # nothing goes through a part that is not there
                 if prefix(ref) in through and len(f["pads"]) == 2 and len(nets) == 2 and nets[0] != nets[1]:
                     via = {"kind": "part", "board": name, "ref": ref, "value": board.value(ref)}
                     self.links[(name, nets[0])].append(((name, nets[1]), via))
@@ -352,15 +358,19 @@ class Joined:
             return name, matches[0], None
         raise ValueError(f"{name} has no pin or net {what!r}" + (" (several nets end so)" if matches else ""))
 
-    def trace(self, spec: str) -> dict:
+    def trace(self, spec: str, past_supplies: bool = True) -> dict:
         """Everything a pin or net reaches across the boards: its nets in the order they are
-        reached, each with its pins, and the connectors and parts that join them."""
+        reached, each with its pins, and the connectors and parts that join them. Without
+        `past_supplies` it ends at a supply or ground it reaches (a pull-up's, say), rather than
+        going on to everything else on it."""
         board, net, pin = self.find(spec)
         start = (board, net)
         order, came = [start], {start: None}
         queue = deque([start])
         while queue:
             node = queue.popleft()
+            if not past_supplies and node != start and is_power(self.boards[node[0]].nets[node[1]]):
+                continue
             for other, via in self.links.get(node, []):
                 if other not in came:
                     came[other] = (node, via)

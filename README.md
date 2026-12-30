@@ -166,6 +166,10 @@ connectors (straight, turned around, mirrored) and lists every sensor pin with t
 lands on. The server does the same in the
 browser. See [docs/systems.md](docs/systems.md).
 
+**For AI assistants:** `boardatlas-mcp` is an MCP server that answers questions about atlases:
+what is on a net, where an FPGA's ball ends up two boards further, what changed between two
+versions, and pictures with parts marked. See [docs/mcp.md](docs/mcp.md).
+
 ## Server (optional)
 
 Every version of every board's atlas in one place inside your network, in Docker. The atlas
