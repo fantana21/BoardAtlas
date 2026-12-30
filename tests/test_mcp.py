@@ -281,6 +281,10 @@ def test_release(monkeypatch, tmp_path):
 
 # ------------------------------------------------------------------ the BoardAtlas server as a source
 MEMBER, OUTSIDER = "gho_member0123456789abcdef", "gho_outsider0123456789abcdef"  # made up
+# the member's too, but made out to other sites: one that asked who they are, one for their profile
+SIGN_IN_ELSEWHERE, PROFILE_ELSEWHERE = "gho_signin0123456789abcdef", "gho_profile0123456789abcdef"
+FINE_GRAINED = "github_pat_member0123456789abcdef"  # may read the organisation's members; names no scopes
+SERVERS_OWN = "github_pat_server0123456789abcdef"
 
 
 @pytest.fixture
@@ -288,21 +292,29 @@ def github():
     """A made-up GitHub that knows two people, one of them in the organisation o."""
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
-    people = {f"Bearer {MEMBER}": "ann", f"Bearer {OUTSIDER}": "bob"}
+    people = {MEMBER: ("ann", "gist, read:org, repo"), OUTSIDER: ("bob", "gist, read:org, repo"), SIGN_IN_ELSEWHERE: ("ann", ""),
+              PROFILE_ELSEWHERE: ("ann", "user"), FINE_GRAINED: ("ann", None), SERVERS_OWN: ("robot", None)}
     asked: list = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            who = people.get(self.headers.get("Authorization", ""))
+            token = self.headers.get("Authorization", "").removeprefix("Bearer ")
+            who, scopes = people.get(token, (None, None))
             asked.append((self.path, who))
             if self.path == "/moved":
                 self.send_response(302)
                 self.send_header("Location", "/stolen")
                 return self.end_headers()
+            if self.path == "/orgs/o/members/ann" and token == SERVERS_OWN:
+                self.send_response(204)
+                return self.end_headers()
             found = {"/user": {"login": who}, "/user/memberships/orgs/o": {"state": "active"} if who == "ann" else None}.get(self.path)
-            self.send_response(401 if who is None else 200 if found else 404)
+            refused = self.path.startswith("/user/memberships/") and scopes == ""
+            self.send_response(401 if who is None else 403 if refused else 200 if found else 404)
+            if scopes is not None:
+                self.send_header("X-OAuth-Scopes", scopes)
             self.end_headers()
-            self.wfile.write(json.dumps(found or {}).encode())
+            self.wfile.write(json.dumps({} if refused else found or {}).encode())
 
         def log_message(self, *_args):
             pass
@@ -370,7 +382,7 @@ def test_versions_from_the_server(portal, monkeypatch, tmp_path):
         a.load("X", "server:demo/main@v9")
     with pytest.raises(ValueError, match="projects: demo/main, demo/sensor"):
         a.load("X", "server:nothing")
-    assert len(portal.asked) == 2  # the server asked GitHub who it is once, not at each question
+    assert len(portal.asked) == 1  # the server asked GitHub once, not at each question
     from boardatlas import portal as client
     monkeypatch.setattr(client, "github_token", lambda: OUTSIDER)
     with pytest.raises(ValueError, match="does not accept your GitHub login") as e:
@@ -415,6 +427,16 @@ def test_a_members_github_token_only_reads_atlases(portal):
         portal.github_api = "http://127.0.0.1:9"  # GitHub is away
         assert http.get("/api/versions", headers={"Authorization": f"Bearer {MEMBER}y"}).status_code == 401
         assert http.get("/api/versions").status_code == 200  # known for ten minutes
+
+
+@pytest.mark.parametrize("servers_own", ["", SERVERS_OWN])
+def test_a_token_made_out_to_another_site_does_not_open_the_server(portal, servers_own):
+    """Also where the server's own token could tell that its owner is a member."""
+    import httpx
+    portal.github_token = servers_own
+    with httpx.Client(base_url=portal.public_url) as http:
+        for token, status in ((SIGN_IN_ELSEWHERE, 401), (PROFILE_ELSEWHERE, 401), (OUTSIDER, 401), (MEMBER, 200), (FINE_GRAINED, 200)):
+            assert http.get("/api/versions", headers={"Authorization": f"Bearer {token}"}).status_code == status, token
 
 
 def test_the_login_does_not_follow_a_redirect(github, monkeypatch):

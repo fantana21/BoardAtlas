@@ -35,6 +35,8 @@ from .systems import Systems
 GITHUB_WEB = os.environ.get("GITHUB_WEB", "https://github.com")
 # what a program with a member's GitHub token may read: the lists of versions and systems, a system, and a version's atlas
 READABLE = re.compile(r"/api/versions|/api/systems(/[a-z0-9-]+)?|/v/\d+")
+# and what that token must have been allowed: the organisation or its repositories
+ORG_SCOPES = {"repo", "read:org", "write:org", "admin:org"}
 OPEN = {"/healthz", "/login", "/auth/callback", "/logout"}  # reachable without signing in
 
 CSS = """
@@ -162,6 +164,10 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
     checked: dict[str, tuple[float, bool]] = {}  # a token's hash: until when, and whether it is a member's
 
     def token_of_member(token: str) -> bool:
+        """Whether GitHub shows this very token an active membership in the organisation, and it was
+        allowed to read it (`gh auth login` asks for that). The server's own word that its owner is a
+        member, as at a sign-in, is not enough: any token tells who its owner is, also one made out to
+        some other site they signed in to with GitHub, and that site could then read here."""
         key, now = hashlib.sha256(token.encode()).hexdigest(), time.time()
         until, ok = checked.get(key, (0.0, False))
         if until > now:
@@ -169,12 +175,12 @@ def create_app(s: Settings | None = None, poll: bool = True) -> FastAPI:
         gh = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
         try:
             with httpx.Client(timeout=30) as http:
-                who = http.get(f"{s.github_api}/user", headers=gh)
-                name = who.json().get("login", "") if who.status_code == 200 else ""
-                ok = bool(name) and server_says_member(http, name)
-                if name and not ok:  # the server cannot tell: the person's own membership decides
-                    own = http.get(f"{s.github_api}/user/memberships/orgs/{quote(s.org)}", headers=gh)
-                    ok = own.status_code == 200 and own.json().get("state") == "active"
+                own = http.get(f"{s.github_api}/user/memberships/orgs/{quote(s.org)}", headers=gh)
+                ok = own.status_code == 200 and own.json().get("state") == "active"
+                # GitHub answers a token for the profile ("user") too. Fine-grained tokens name no
+                # scopes: they get an answer only with the organisation's Members: read
+                scopes = set(re.findall(r"[\w:]+", own.headers.get("x-oauth-scopes", "")))
+                ok = ok and (not scopes or not scopes.isdisjoint(ORG_SCOPES))
         except (httpx.HTTPError, ValueError):
             return False  # GitHub does not answer: not remembered
         for old in [k for k, (t, _) in list(checked.items()) if t <= now]:
